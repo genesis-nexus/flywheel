@@ -23,6 +23,26 @@ def private_json(path, value):
     os.replace(tmp, path)
 
 
+def resolve_hermes(runtimes, mode, model, overrides):
+    if "hermes" not in runtimes:
+        if mode or model:
+            raise ValueError("Hermes options require --runtime hermes")
+        return None
+    if mode == "gateway" and model:
+        raise ValueError("--hermes-model is a CLI override. Configure gateway models with --adapters.")
+    if mode == "cli" or model:
+        return "cli"
+    if "hermes" in overrides:
+        if mode == "gateway" and overrides["hermes"].get("type") != "openai":
+            raise ValueError("Hermes gateway mode requires an OpenAI-compatible registry entry")
+        return "registry"
+    if os.environ.get("HERMES_API_SERVER_KEY"):
+        return "gateway"
+    if mode == "gateway":
+        raise ValueError("Set HERMES_API_SERVER_KEY for gateway mode or use --hermes-mode cli")
+    return "cli"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -37,17 +57,30 @@ def main():
     )
     parser.add_argument("--runtime", action="append", default=[], choices=["hermes", "pi", "opencode"],
                         help="Enable an installed agent runtime (repeatable)")
+    parser.add_argument(
+        "--hermes-mode", choices=["cli", "gateway"],
+        help="Use local Hermes CLI settings or a running Hermes API gateway",
+    )
+    parser.add_argument(
+        "--hermes-model", help="Override the configured Hermes CLI model for this worker",
+    )
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
     parser.add_argument("--adapter-port", type=int, default=7410)
     args = parser.parse_args()
     runtimes = list(dict.fromkeys(args.runtime))
-    for runtime in runtimes:
-        if runtime == "hermes" and not os.environ.get("HERMES_API_SERVER_KEY"):
-            parser.error("Set HERMES_API_SERVER_KEY and start your Hermes API server")
-        if runtime in ("pi", "opencode") and not shutil.which(runtime):
-            parser.error(f"Install and authenticate {runtime} before enabling it")
+    overrides = json.loads(args.adapters.read_text()) if args.adapters else {}
+    try:
+        hermes_mode = resolve_hermes(runtimes, args.hermes_mode, args.hermes_model, overrides)
+    except ValueError as error:
+        parser.error(str(error))
+    shim_routes = [r for r in runtimes if r in ("pi", "opencode")]
+    if hermes_mode == "cli":
+        shim_routes.append("hermes")
+    for runtime in shim_routes:
+        if not shutil.which(runtime):
+            parser.error(f"Install {runtime} on PATH and configure its model before enabling it")
     if args.with_browser:
         try:
             import playwright.sync_api  # noqa: F401
@@ -90,13 +123,18 @@ def main():
     creds = json.loads(keys.read_text())
     registry = {"demo": {"type": "demo"}}
     runtime_defaults = json.loads((ROOT / "examples/adapters.json").read_text())
-    shim_routes = [r for r in runtimes if r in ("pi", "opencode")]
     for runtime in runtimes:
         registry[runtime] = runtime_defaults[runtime].copy()
         if runtime in shim_routes:
             registry[runtime]["endpoint"] = f"http://127.0.0.1:{args.adapter_port}/{runtime}"
-    if args.adapters:
-        registry.update(json.loads(args.adapters.read_text()))
+    registry.update(overrides)
+    if "hermes" in shim_routes:
+        registry["hermes"] = {
+            "type": "http",
+            "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes",
+            "charge_cents": registry["hermes"]["charge_cents"],
+            "key_env": "FLYWHEEL_SHIM_TOKEN",
+        }
     if args.with_browser:
         registry["browser"] = {
             "type": "http",
@@ -135,6 +173,8 @@ def main():
             command = [sys.executable, str(ROOT / "examples/shim.py"), "--port", str(args.adapter_port)]
             for route in shim_routes:
                 command.extend(["--enable", route])
+            if args.hermes_model:
+                command.extend(["--hermes-model", args.hermes_model])
             start(command)
         start(
             [str(binary), "hub"],

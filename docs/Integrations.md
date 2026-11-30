@@ -20,11 +20,23 @@ Copy `examples/adapters.json`, set the desired base URL, model ID, credential en
 python3 scripts/dev.py --adapters examples/adapters.json
 ```
 
-Supply `MODEL_API_KEY` in the environment and replace the example model ID before launching **Assisted delivery review**. To use Hermes, enable its API server and set `HERMES_API_SERVER_KEY` to the configured server key. The example points at its default API base and advertised model name. Customize a template to use `hermes` and a ceiling at least as large as its flat charge. Check the resulting tool profile and execution permissions on the Hermes side. [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server)
+Supply `MODEL_API_KEY` in the environment and replace the example model ID before launching **Assisted delivery review**. To use the example Hermes gateway adapter, enable its API server and set `HERMES_API_SERVER_KEY` to the configured server key. The example points at its default API base and advertised model name. Customize a template to use `hermes` and a ceiling at least as large as its flat charge. Check the resulting tool profile and execution permissions on the Hermes side. [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server)
+
+## Hermes with your own model or provider key
+
+On the worker that will execute the step, run `hermes model` to choose the provider and model. For a hosted provider, configure your own credential through Hermes. For an unauthenticated local model server such as Ollama, select the custom OpenAI-compatible endpoint, enter the server’s `/v1` URL and choose an installed model. Hermes can use an empty provider key for a local endpoint that accepts unauthenticated requests. Verify the selection with `hermes chat --quiet -q "Reply with OK"`. [Hermes provider configuration](https://hermes-agent.nousresearch.com/docs/integrations/providers)
+
+```sh
+python3 scripts/dev.py --runtime hermes --hermes-mode cli
+```
+
+Choose **Hermes** in the Flywheel runtime picker. The worker invokes `hermes chat --quiet --query-file -` and sends the step context on stdin. Install a Hermes CLI that supports these flags. The CLI loads its normal user configuration and environment, including `HERMES_HOME` if set. The launcher creates the loopback shim credential. Flywheel does not ask for a model-provider secret. To use a different model from the configured provider for this worker, append `--hermes-model MODEL_ID`. [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands)
+
+With just `--runtime hermes`, Flywheel honors an explicit `hermes` adapter in `--adapters` first. Otherwise an existing `HERMES_API_SERVER_KEY` selects the gateway, and an environment without that variable selects the CLI. Explicit `--hermes-mode cli` selects the CLI even when a gateway key is present. For an existing Hermes HTTP deployment, use `--hermes-mode gateway` and its server key. Flywheel’s configured per-step charge and ceilings apply in either mode.
 
 ## Runtime selection and shared instructions
 
-The development launcher accepts repeated `--runtime hermes|pi|opencode` arguments. Hermes uses its configured OpenAI-compatible API. Pi and OpenCode share the launcher's authenticated loopback shim. OpenCode receives a one-shot request through `opencode run --agent plan`; Pi uses its existing print-mode adapter. The worker passes the assembled instruction, brief, previous artifact and reviewer feedback on stdin. Configure provider credentials on the runtime host. A registered runtime shows its configured charge. The operator configures local and cloud worker registries separately. [OpenCode CLI](https://opencode.ai/docs/cli/)
+The development launcher accepts repeated `--runtime hermes|pi|opencode` arguments. Hermes supports the local CLI or a configured API gateway. Pi and OpenCode share the launcher's authenticated loopback shim. OpenCode receives a one-shot request through `opencode run --agent plan`; Pi uses its existing print-mode adapter. The worker passes the assembled instruction, brief, previous artifact and reviewer feedback on stdin. Configure provider credentials on the runtime host. A registered runtime shows its configured charge. The operator configures local and cloud worker registries separately. [OpenCode CLI](https://opencode.ai/docs/cli/)
 
 The example registry charges 10 cents for Hermes and 5 cents for Pi or OpenCode per agent step. To change these accounting values or use another endpoint, supply your own registry with `--adapters`. Named runtimes continue to use the normal queue, lease, budget and evidence paths.
 

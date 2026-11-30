@@ -117,13 +117,35 @@ def check_cli_shims():
     shim = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shim)
     job = dict(instruction="Pinned instruction", brief="Review inventory", feedback="Include evidence", previous=None)
-    for runtime in ("pi", "opencode"):
+    for runtime in ("hermes", "pi", "opencode"):
         with patch.object(shim.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="CLI evidence")) as run:
             result = shim.cli_artifact(runtime, job)
             assert result["body"] == "CLI evidence"
             args, kwargs = run.call_args
             assert args[0][0] == runtime and json.loads(kwargs["input"]) == job
             assert kwargs["check"] and kwargs["timeout"] == 60
+            if runtime == "hermes":
+                assert args[0] == ["hermes", "chat", "--quiet", "--query-file", "-"]
+                shim.cli_artifact(runtime, job, "local-model")
+                assert run.call_args.args[0][-2:] == ["--model", "local-model"]
+                assert "--model" not in shim.CLI_COMMANDS["hermes"]
+
+    spec = importlib.util.spec_from_file_location("flywheel_dev", ROOT / "scripts/dev.py")
+    dev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dev)
+    with patch.dict(os.environ, {}, clear=True):
+        assert dev.resolve_hermes(["hermes"], None, None, {}) == "cli"
+        assert dev.resolve_hermes(["hermes"], None, None, {"hermes": {"type": "openai"}}) == "registry"
+        try:
+            dev.resolve_hermes(["hermes"], "gateway", None, {})
+        except ValueError as error:
+            assert "HERMES_API_SERVER_KEY" in str(error)
+        else:
+            raise AssertionError("Default gateway requires a configured credential")
+        os.environ["HERMES_API_SERVER_KEY"] = "fixture"
+        assert dev.resolve_hermes(["hermes"], None, None, {}) == "gateway"
+        assert dev.resolve_hermes(["hermes"], "cli", None, {}) == "cli"
+        assert dev.resolve_hermes(["hermes"], None, "local-model", {}) == "cli"
 
 
 def main():

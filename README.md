@@ -54,7 +54,7 @@ With your preferred runtimes installed and authenticated, enable them when start
 python3 scripts/dev.py --runtime hermes --runtime pi --runtime opencode
 ```
 
-Pass only the flags you need. Hermes requires its running API server and `HERMES_API_SERVER_KEY`. Pi and OpenCode require their executables on `PATH`. The picker marks unregistered runtimes as requiring setup. See [runtime configuration](docs/Integrations.md) for adapter settings and charges.
+Pass only the flags you need. Hermes can use your own local or hosted model. Run `hermes model` on the worker, then start Flywheel with `python3 scripts/dev.py --runtime hermes --hermes-mode cli`. Supply any hosted provider key through Hermes. A local endpoint can run keyless. Existing Hermes API gateway configurations remain supported. Pi and OpenCode require their executables on `PATH`. The picker marks unregistered runtimes as requiring setup. See [runtime configuration](docs/Integrations.md) for adapter settings and charges.
 
 ## Verify
 

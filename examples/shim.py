@@ -34,25 +34,29 @@ def browser_artifact(job):
 
 
 CLI_COMMANDS = {
+    "hermes": ["hermes", "chat", "--quiet", "--query-file", "-"],
     "pi": ["pi", "--print", "--no-tools", "--no-session"],
     "opencode": ["opencode", "run", "--agent", "plan"],
 }
 
 
-def cli_artifact(runtime, job):
+def cli_artifact(runtime, job, hermes_model=None):
     prompt = json.dumps(
         {k: job[k] for k in ["instruction", "brief", "feedback", "previous"]},
         ensure_ascii=False,
     )
+    command = CLI_COMMANDS[runtime]
+    if runtime == "hermes" and hermes_model:
+        command = [*command, "--model", hermes_model]
     result = subprocess.run(
-        CLI_COMMANDS[runtime],
+        command,
         input=prompt,
         text=True,
         capture_output=True,
         timeout=60,
         check=True,
     )
-    return {"label": {"pi": "Pi review brief", "opencode": "OpenCode review brief"}[runtime], "body": result.stdout.strip(), "url": None}
+    return {"label": {"hermes": "Hermes review brief", "pi": "Pi review brief", "opencode": "OpenCode review brief"}[runtime], "body": result.stdout.strip(), "url": None}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,7 +84,7 @@ class Handler(BaseHTTPRequestHandler):
             if request["protocol"] != "flywheel.agent.v1":
                 return self.reply(400, {"error": "Unsupported protocol"})
             job = request["job"]
-            artifact = browser_artifact(job) if route == "browser" else cli_artifact(route, job)
+            artifact = browser_artifact(job) if route == "browser" else cli_artifact(route, job, self.server.hermes_model)
             return self.reply(200, {"artifact": artifact})
         except Exception as exc:
             print(f"Adapter failure: {type(exc).__name__}", flush=True)
@@ -89,6 +93,7 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--hermes-model", help="Model override for the Hermes CLI route")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
         "--enable", choices=["browser", *CLI_COMMANDS], action="append", required=True
@@ -100,6 +105,7 @@ if __name__ == "__main__":
             "Set FLYWHEEL_SHIM_TOKEN to a random credential of 24 or more characters"
         )
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.hermes_model = args.hermes_model
     server.token = token
     server.routes = set(args.enable)
     server.serve_forever()
