@@ -2,7 +2,7 @@
 
 Flywheel runs a workflow on a developer machine or a shared runner, collects its evidence, and routes the result to a named reviewer. The local and central consoles share one authoritative run history. The included delivery and research examples run without an AI account or cloud credentials.
 
-[Read the project design](docs/Flywheel-Design.md) · [Configure agents and workers](docs/Integrations.md) · [UI design and assets](DESIGN.md)
+[Read the project design](docs/Flywheel-Design.md) · [Jira intake proposal](docs/Jira-Intake.md) · [Configure agents and workers](docs/Integrations.md) · [UI design and assets](DESIGN.md)
 
 ## Run the two consoles
 
