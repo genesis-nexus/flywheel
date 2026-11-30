@@ -1,0 +1,124 @@
+use flywheel_engine::*;
+
+fn workflow() -> Workflow {
+    Workflow {
+        name: "Review".into(),
+        description: String::new(),
+        steps: vec![
+            Step::Agent {
+                name: "Draft".into(),
+                adapter: "demo".into(),
+                instruction: "Build evidence".into(),
+                ceiling_cents: 3,
+            },
+            Step::Evaluate {
+                name: "Check".into(),
+                min_chars: 5,
+                terms: vec!["evidence".into()],
+            },
+            Step::Approval {
+                name: "Decide".into(),
+                nudge_after_seconds: 10,
+            },
+        ],
+        rework_from: 0,
+        max_attempts: 2,
+        budget_cents: 6,
+    }
+}
+fn run() -> Run {
+    Run::new(
+        workflow(),
+        "dev".into(),
+        "reviewer".into(),
+        "central".into(),
+        "Evidence please".into(),
+        10,
+    )
+    .unwrap()
+}
+fn receipt(body: &str) -> Receipt {
+    Receipt {
+        cost_cents: 2,
+        artifact: Artifact {
+            label: "Draft".into(),
+            body: body.into(),
+            url: None,
+        },
+    }
+}
+#[test]
+fn revision_preserves_artifacts_and_stale_decision_cannot_approve() {
+    let mut r = run();
+    let j = r.claim(11, 6).unwrap();
+    r.complete(12, &j.lease_id, Ok(receipt("the evidence")))
+        .unwrap();
+    assert_eq!(r.review_due, Some(22));
+    assert!(r
+        .decide(12, "dev", 1, 2, Decision::Approve, String::new())
+        .is_err());
+    r.decide(
+        13,
+        "reviewer",
+        1,
+        2,
+        Decision::Revise,
+        "Explain the evidence".into(),
+    )
+    .unwrap();
+    let second = r.claim(14, 4).unwrap();
+    assert_eq!(second.feedback, "Explain the evidence");
+    assert_eq!(second.previous.unwrap().body, "the evidence");
+    r.complete(
+        15,
+        &second.lease_id,
+        Ok(receipt("here is stronger evidence")),
+    )
+    .unwrap();
+    assert!(r
+        .decide(16, "reviewer", 1, 2, Decision::Approve, String::new())
+        .is_err());
+    r.decide(16, "reviewer", 2, 2, Decision::Approve, String::new())
+        .unwrap();
+    assert_eq!(r.status, Status::Completed);
+    assert_eq!(r.artifacts.len(), 2);
+    assert_eq!(r.grades.len(), 2);
+    assert_eq!(r.spent_cents, 4);
+}
+#[test]
+fn failing_rubric_reworks_and_terminates_at_limit() {
+    let mut r = run();
+    for t in [20, 30] {
+        let job = r.claim(t, 10).unwrap();
+        r.complete(t + 1, &job.lease_id, Ok(receipt("too little")))
+            .unwrap();
+    }
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(r.attempt, 2);
+    assert!(r.feedback.contains("Missing term"));
+}
+#[test]
+fn reservations_and_stale_receipts_are_bounded() {
+    let mut r = run();
+    assert!(r.claim(10, 2).is_none());
+    assert_eq!(r.status, Status::BudgetBlocked);
+    let mut r = run();
+    let job = r.claim(10, 3).unwrap();
+    assert!(r.claim(10, 3).is_none());
+    assert!(r.complete(12, "wrong", Ok(receipt("evidence"))).is_err());
+    assert!(r
+        .complete(130, &job.lease_id, Ok(receipt("evidence")))
+        .is_err());
+    r.fail_lease(131, "Expired");
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(r.spent_cents, 3);
+}
+#[test]
+fn invalid_rework_graph_is_rejected() {
+    let mut w = workflow();
+    w.rework_from = 1;
+    assert!(w.validate().is_err());
+    w.rework_from = 0;
+    w.max_attempts = 0;
+    assert!(w.validate().is_err());
+}

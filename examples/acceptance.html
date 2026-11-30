@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Release acceptance fixture</title>
+  <h1>Release preparation</h1>
+  <form>
+    <label>Release name <input required /></label>
+    <button>Prepare release</button>
+  </form>
+  <p role="status"></p>
+  <script>
+    document.querySelector("form").onsubmit = (e) => {
+      e.preventDefault();
+      document.querySelector("[role=status]").textContent =
+        document.querySelector("input").value + " is ready for review.";
+    };
+  </script>
+</html>

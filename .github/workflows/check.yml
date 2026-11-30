@@ -1,0 +1,24 @@
+name: Check scaffold
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  workspace:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.90.0 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.90.0 fmt --all -- --check
+      - run: cargo +1.90.0 clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo +1.90.0 test --locked --workspace
+      - run: cargo +1.90.0 build --locked
+      - run: python tests/smoke.py

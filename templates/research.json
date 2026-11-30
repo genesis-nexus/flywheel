@@ -1,0 +1,30 @@
+{
+  "name": "Research synthesis",
+  "description": "Draft a decision memo, check the evidence and route it to the person making the decision.",
+  "steps": [
+    {
+      "kind": "agent",
+      "name": "Draft decision memo",
+      "adapter": "demo",
+      "instruction": "Organize the brief into Objective, Deliverable and Evidence sections. Distinguish sourced observations from questions that still need investigation.",
+      "ceiling_cents": 0
+    },
+    {
+      "kind": "evaluate",
+      "name": "Check evidence",
+      "min_chars": 80,
+      "terms": [
+        "objective",
+        "evidence"
+      ]
+    },
+    {
+      "kind": "approval",
+      "name": "Owner sign-off",
+      "nudge_after_seconds": 300
+    }
+  ],
+  "rework_from": 0,
+  "max_attempts": 3,
+  "budget_cents": 0
+}

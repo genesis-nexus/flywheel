@@ -1,0 +1,38 @@
+{
+  "family": "flywheel-worker",
+  "requiresCompatibilities": [
+    "FARGATE"
+  ],
+  "networkMode": "awsvpc",
+  "cpu": "256",
+  "memory": "512",
+  "executionRoleArn": "REPLACE_WITH_TASK_EXECUTION_ROLE_ARN",
+  "containerDefinitions": [
+    {
+      "name": "worker",
+      "image": "REPLACE_WITH_ECR_IMAGE_DIGEST",
+      "essential": true,
+      "readonlyRootFilesystem": true,
+      "environment": [
+        {
+          "name": "FLYWHEEL_CENTRAL_URL",
+          "value": "https://flywheel.example.org"
+        }
+      ],
+      "secrets": [
+        {
+          "name": "FLYWHEEL_WORKER_TOKEN",
+          "valueFrom": "REPLACE_WITH_OWNER_CLOUD_TOKEN_SECRET_ARN"
+        }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/flywheel/workers",
+          "awslogs-region": "REPLACE_WITH_REGION",
+          "awslogs-stream-prefix": "task"
+        }
+      }
+    }
+  ]
+}

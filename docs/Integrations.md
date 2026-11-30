@@ -1,0 +1,105 @@
+# Integration guide
+
+## Server commands and credentials
+
+| Command | Required inputs | Behavior |
+| --- | --- | --- |
+| `flywheel hub` | `FLYWHEEL_CONFIG` | Starts the authority, UI and built-in central runner. `FLYWHEEL_DB` defaults to `.flywheel/hub.sqlite`. |
+| `flywheel local` | `FLYWHEEL_CENTRAL_URL` for a remote hub | Serves a local UI and forwards each user's credential to the configured hub. Add `FLYWHEEL_WORKER_TOKEN` to poll the paired queue. |
+| `flywheel task` | `FLYWHEEL_CENTRAL_URL`, `FLYWHEEL_WORKER_TOKEN`, `FLYWHEEL_RUN_ID` | Claims the named run, executes one agent step, returns a receipt and exits. |
+
+`FLYWHEEL_BIND` selects a loopback socket address for either server mode. Serve a remote hub through a TLS reverse proxy on the same host. The user credential in the local browser authorizes UI actions. The separately provisioned worker credential authorizes execution for its assigned owner. Multiple local installations with the same worker token compete for that owner's work. Use separate users for isolation in this version.
+
+The launcher generates a complete example in `.flywheel/hub.json`. For a shared installation, copy its structure to a protected config file and manage it separately from the development launcher. It contains `users` and an `adapters` object. Each user has a unique `id`, `role`, random `token` and integer `budget_cents`. Optional `worker_token` and `cloud_token` pair separate execution targets. Optional `read_owners` grants access to those owners’ run records. Restart the hub after changing configuration. Local and cloud workers load their own registry from `FLYWHEEL_LOCAL_ADAPTERS` and default to the zero-cost demo adapter.
+
+## OpenAI-compatible endpoints and Hermes
+
+Copy `examples/adapters.json`, set the desired base URL, model ID, credential environment variable and flat charge. Use the provider’s API base, including any `/v1` path. The adapter appends `/chat/completions`, sends system and user messages and reads `choices[0].message.content`. It currently requests up to 1,200 output tokens with `max_tokens`. Providers with different token parameters or response shapes can use the HTTP shim below. HTTPS endpoints and loopback HTTP endpoints are accepted. Keys stay in the worker environment.
+
+```sh
+python3 scripts/dev.py --adapters examples/adapters.json
+```
+
+Supply `MODEL_API_KEY` in the environment and replace the example model ID before launching **Assisted delivery review**. To use Hermes, enable its API server and set `HERMES_API_SERVER_KEY` to the configured server key. The example points at its default API base and advertised model name. Customize a template to use `hermes` and a ceiling at least as large as its flat charge. Check the resulting tool profile and execution permissions on the Hermes side. [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server)
+
+## Bring your own agent or provider shim
+
+A workflow step contains an adapter ID, instruction and maximum reservation. Register a trusted `http` adapter with a fixed `endpoint`, optional `key_env` and a `charge_cents` value. The same adapter ID must be configured on the hub and the executing runner. Central execution uses the hub registry. Local workers advertise the adapter IDs they support. A run stays queued until a matching worker is available.
+
+The runner POSTs this JSON to the registered endpoint. It supplies the lease ID in the `Idempotency-Key` header. The example identifiers below are illustrative.
+
+```json
+{
+  "protocol": "flywheel.agent.v1",
+  "job": {
+    "run_id": "run-uuid",
+    "lease_id": "lease-uuid",
+    "adapter": "my-agent",
+    "instruction": "Summarize the proposed change and its evidence.",
+    "brief": "Review the inventory fix",
+    "attempt": 2,
+    "feedback": "Include the regression test result.",
+    "previous": {"label":"Previous draft","body":"Earlier evidence","url":null},
+    "ceiling_cents": 8
+  }
+}
+```
+
+Return HTTP 200 with one artifact. The optional HTTPS URL opens in the run’s evidence panel. Supply the actual PR, trace or report URL returned by your integration.
+
+```json
+{
+  "artifact": {
+    "label": "Inventory fix PR",
+    "body": "Describe the change, acceptance evidence and open questions here.",
+    "url": "https://github.com/OWNER/REPOSITORY/pull/123"
+  }
+}
+```
+
+The runner caps the response at 128 KB and the text artifact at 32 KB. A step request times out after 75 seconds. The hub lease lasts 120 seconds. A custom shim can translate any provider request and normalize its result into this envelope. For operations with side effects, persist the idempotency key and resulting external ID before returning the artifact. Gate publication separately when a workflow requires approval before it can publish.
+
+**Pi.** The included `examples/shim.py --enable pi` route feeds the task to Pi’s one-shot text mode. It uses an in-memory session and disables tools for this review example. Install and authenticate Pi, make its executable available on the shim host, set the same random `FLYWHEEL_SHIM_TOKEN` in the shim and launcher environments, then run the following in two terminals. [Pi CLI](https://docs.pi.dev/latest/cli)
+
+```sh
+python3 examples/shim.py --enable pi
+python3 scripts/dev.py --adapters examples/adapters.json
+```
+
+**Browser acceptance.** Install Playwright and its Chromium binary, then run the paired setup. The example fills and submits the bundled release form and checks the resulting status. The artifact records the title, action, expected result and observed result. The workflow brief cannot select arbitrary browser destinations. Replace the fixture with a registered test journey for your application. Optional `FLYWHEEL_CHROMIUM` selects an installed Chromium executable.
+
+```sh
+python3 -m pip install playwright
+python3 -m playwright install chromium
+python3 scripts/dev.py --with-browser
+```
+
+## Fargate on demand
+
+The repository includes a worker image, task definition, example dispatcher settings and a one-pass reconciliation script. Running the development launcher incurs no AWS usage. Supply the following infrastructure in your own AWS account before enabling dispatch.
+
+1. Add a unique `cloud_token` to the relevant hub user. Store the same credential in Secrets Manager. Point the account’s worker task definition at this secret. The UI now offers **AWS Fargate** to that user.
+2. Build the worker image from the repository root using `docker build -f infra/fargate/Dockerfile .`. Push it to your ECR registry and fill in the image digest, execution role, central URL and log group in `task-definition.example.json`. Register and pin the task definition revision. The default image runs the demo adapter. Package an operator-owned registry and inject its provider secrets for other adapters.
+3. Provide private subnets, network access to the hub and provider endpoints, a security group, ECR access and CloudWatch Logs access. Scope the ECS execution role to its task dependencies. Give the dispatcher permission for the pinned ECS task and the required `iam:PassRole` resources.
+4. Copy `dispatcher.example.json` and supply your cluster, revision, private subnets and security group. Set `FLYWHEEL_CENTRAL_URL` and the owner’s `FLYWHEEL_WORKER_TOKEN` in the dispatcher environment. Queue a Fargate-targeted run. Preview the requests with `python3 infra/fargate/dispatch.py CONFIG.json`.
+5. With boto3 and AWS credentials configured, `python3 infra/fargate/dispatch.py CONFIG.json --apply` submits the planned tasks. Schedule the command at your desired polling interval. The dispatcher caps launches per pass and derives an ECS client token from run ID, attempt, step and a ten-minute retry window. One task claims one step after startup, so image pull time is outside the engine lease. An empty claim exits cleanly.
+
+The scaffold does not provision AWS resources. The dispatcher limit controls requests per pass. A fleet-wide concurrent-task limit and cloud billing reconciliation are production milestones. A duplicate task can still incur startup cost even if it finds no work. [ECS RunTask API](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_RunTask.html)
+
+## HTTP surface
+
+All `/api/` endpoints require a bearer credential. The local UI forwards human API requests and its worker connects outbound to the central worker API.
+
+| Method and path | Input or result |
+| --- | --- |
+| `GET /mode` | Public server mode |
+| `GET /api/state` | Current user, available reviewers, adapter tariffs, templates, recent visible runs and pending assigned reviews |
+| `POST /api/templates` | Validated workflow definition. Returns a new immutable template ID |
+| `POST /api/runs` | `template_id`, `brief`, `reviewer` and `target` (`central`, `local`, `fargate`) |
+| `GET /api/runs/{id}` | Authorized run, pinned workflow, evidence, costs and events |
+| `POST /api/runs/{id}/decision` | `attempt`, `cursor`, `decision` (`approve`, `revise`, `reject`) and `note` |
+| `GET /api/worker/demand` | Queue identifiers for the credential’s specific owner and execution target |
+| `POST /api/worker/claim` | Supported `adapters` plus optional `run_id`. Returns a job or JSON null |
+| `POST /api/worker/{id}/finish` | `lease_id` and either `{"result":{"Ok":{"artifact":{...},"cost_cents":0}}}` or an `Err` string inside `result` |
+
+The hub resolves remote charges from its own registry. A server-side decision conflict returns HTTP 409. The local UI reports a connection error when it cannot reach the hub. Workflow state and pending approvals persist across restarts.

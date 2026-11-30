@@ -1,0 +1,99 @@
+"""Operator-owned HTTP adapter examples. Only explicitly enabled routes run."""
+
+import argparse
+import hmac
+import json
+import os
+import subprocess
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+def browser_artifact(job):
+    from playwright.sync_api import sync_playwright
+
+    fixture = Path(__file__).with_name("acceptance.html")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            executable_path=os.environ.get("FLYWHEEL_CHROMIUM")
+        )
+        page = browser.new_page()
+        page.goto(fixture.as_uri(), timeout=10000)
+        page.get_by_label("Release name").fill("Flywheel preview")
+        page.get_by_role("button", name="Prepare release").click()
+        result = page.get_by_role("status").inner_text()
+        if result != "Flywheel preview is ready for review.":
+            raise ValueError("The acceptance journey failed")
+        title = page.title()
+        browser.close()
+    return {
+        "label": "Browser acceptance evidence",
+        "body": f"Page title: {title}\nAction: submitted the release form.\nExpected result: Flywheel preview is ready for review.\nObserved result: {result}\nAttempt: {job['attempt']}",
+        "url": None,
+    }
+
+
+def pi_artifact(job):
+    prompt = json.dumps(
+        {k: job[k] for k in ["instruction", "brief", "feedback", "previous"]},
+        ensure_ascii=False,
+    )
+    result = subprocess.run(
+        ["pi", "--print", "--no-tools", "--no-session"],
+        input=prompt,
+        text=True,
+        capture_output=True,
+        timeout=60,
+        check=True,
+    )
+    return {"label": "Pi review brief", "body": result.stdout.strip(), "url": None}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def reply(self, code, value):
+        body = json.dumps(value).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        if not hmac.compare_digest(
+            self.headers.get("Authorization", ""), "Bearer " + self.server.token
+        ):
+            return self.reply(401, {"error": "Unauthorized"})
+        route = self.path.strip("/")
+        if route not in self.server.routes:
+            return self.reply(404, {"error": "Adapter unavailable"})
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 160000:
+                return self.reply(400, {"error": "Invalid body size"})
+            request = json.loads(self.rfile.read(length))
+            if request["protocol"] != "flywheel.agent.v1":
+                return self.reply(400, {"error": "Unsupported protocol"})
+            job = request["job"]
+            artifact = {"browser": browser_artifact, "pi": pi_artifact}[route](job)
+            return self.reply(200, {"artifact": artifact})
+        except Exception as exc:
+            print(f"Adapter failure: {type(exc).__name__}", flush=True)
+            return self.reply(502, {"error": "Adapter failed"})
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=7410)
+    parser.add_argument(
+        "--enable", choices=["browser", "pi"], action="append", required=True
+    )
+    args = parser.parse_args()
+    token = os.environ.get("FLYWHEEL_SHIM_TOKEN", "")
+    if len(token) < 24:
+        parser.error(
+            "Set FLYWHEEL_SHIM_TOKEN to a random credential of 24 or more characters"
+        )
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.token = token
+    server.routes = set(args.enable)
+    server.serve_forever()

@@ -1,0 +1,327 @@
+"""Black-box test of the built binary. No dependency beyond Python's standard library."""
+
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = Path(
+    sys.argv[1]
+    if len(sys.argv) > 1
+    else ROOT / "target/debug" / ("flywheel.exe" if os.name == "nt" else "flywheel")
+).resolve()
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def wait(fn):
+    for _ in range(120):
+        try:
+            result = fn()
+            if result:
+                return result
+        except OSError:
+            pass
+        time.sleep(0.1)
+    raise AssertionError("Timed out waiting for service state")
+
+
+def api(base, path, token, body=None, status=200):
+    req = Request(
+        base + path,
+        data=None if body is None else json.dumps(body).encode(),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + token,
+        },
+    )
+    try:
+        with urlopen(req, timeout=5) as res:
+            assert res.status == status, (res.status, status)
+            return json.load(res)
+    except HTTPError as error:
+        assert error.code == status, (path, error.code, error.read().decode())
+        return None
+
+
+class Model(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        assert self.headers["Authorization"] == "Bearer fixture-secret"
+        assert self.headers["Idempotency-Key"]
+        if self.path == "/v1/chat/completions":
+            assert (
+                payload["model"] == "test-model"
+                and payload["messages"][1]["role"] == "user"
+            )
+            body = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": "Objective and evidence. "
+                            + "Test evidence for reviewer. " * 5
+                        }
+                    }
+                ]
+            }
+        else:
+            assert self.path == "/agent" and payload["protocol"] == "flywheel.agent.v1"
+            body = {
+                "artifact": {
+                    "label": "Fixture pull request",
+                    "body": "Objective and evidence. "
+                    + "Mock change set verified. " * 5,
+                    "url": "https://github.com/example/widgets/pull/7",
+                }
+            }
+        raw = json.dumps(body).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+def main():
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        hub_port = port()
+        local_port = port()
+        hub = f"http://127.0.0.1:{hub_port}"
+        local = f"http://127.0.0.1:{local_port}"
+        tokens = {
+            k: secrets.token_urlsafe(32)
+            for k in (
+                "editor",
+                "reviewer",
+                "viewer",
+                "stranger",
+                "worker",
+                "cloud",
+                "admin",
+            )
+        }
+        fake = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=fake.serve_forever, daemon=True).start()
+        origin = f"http://127.0.0.1:{fake.server_port}"
+        adapters = {
+            "demo": {"type": "demo"},
+            "model": {
+                "type": "openai",
+                "endpoint": origin + "/v1",
+                "model": "test-model",
+                "key_env": "TEST_MODEL_KEY",
+                "charge_cents": 3,
+            },
+            "custom": {
+                "type": "http",
+                "endpoint": origin + "/agent",
+                "key_env": "TEST_MODEL_KEY",
+                "charge_cents": 3,
+            },
+        }
+        users = [
+            {"id": k, "role": role, "token": tokens[k], "budget_cents": 7}
+            for k, role in [
+                ("editor", "editor"),
+                ("reviewer", "reviewer"),
+                ("viewer", "viewer"),
+                ("stranger", "editor"),
+                ("admin", "admin"),
+            ]
+        ]
+        users[0].update(worker_token=tokens["worker"], cloud_token=tokens["cloud"])
+        users[2]["read_owners"] = ["editor"]
+        (root / "config.json").write_text(
+            json.dumps({"users": users, "adapters": adapters})
+        )
+        (root / "registry.json").write_text(json.dumps(adapters))
+        env = dict(
+            os.environ,
+            FLYWHEEL_CONFIG=str(root / "config.json"),
+            FLYWHEEL_DB=str(root / "db"),
+            FLYWHEEL_CENTRAL_URL=hub,
+            FLYWHEEL_LOCAL_ADAPTERS=str(root / "registry.json"),
+            TEST_MODEL_KEY="fixture-secret",
+        )
+        procs = []
+
+        def start(mode, **overrides):
+            p = subprocess.Popen(
+                [str(BIN), mode],
+                env=dict(env, **overrides),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            procs.append(p)
+            return p
+
+        def get(r):
+            return api(hub, "/api/runs/" + r["id"], tokens["editor"])
+
+        def at(r, s):
+            def check():
+                value = get(r)
+                return value if value["status"] == s else None
+
+            return wait(check)
+
+        def launch(template, target="central"):
+            return api(
+                local,
+                "/api/runs",
+                tokens["editor"],
+                {
+                    "template_id": template,
+                    "target": target,
+                    "reviewer": "reviewer",
+                    "brief": "Prepare acceptance evidence",
+                },
+            )
+
+        def review(r, decision, note="", base=hub, status=200):
+            return api(
+                base,
+                "/api/runs/" + r["id"] + "/decision",
+                tokens["reviewer"],
+                dict(
+                    attempt=r["attempt"],
+                    cursor=r["cursor"],
+                    decision=decision,
+                    note=note,
+                ),
+                status,
+            )
+
+        try:
+            central = start("hub", FLYWHEEL_BIND=f"127.0.0.1:{hub_port}")
+            start(
+                "local",
+                FLYWHEEL_BIND=f"127.0.0.1:{local_port}",
+                FLYWHEEL_WORKER_TOKEN=tokens["worker"],
+            )
+            wait(lambda: api(local, "/mode", ""))
+            wait(lambda: api(hub, "/mode", ""))
+            api(hub, "/api/state", "invalid", status=401)
+            api(hub, "/api/worker/claim", tokens["editor"], {"adapters": ["demo"]}, 401)
+            r = at(launch("delivery", "local"), "review")
+            api(hub, "/api/runs/" + r["id"], tokens["stranger"], status=404)
+            assert (
+                api(hub, "/api/runs/" + r["id"], tokens["viewer"])["owner"] == "editor"
+            )
+            api(
+                hub,
+                "/api/runs/" + r["id"] + "/decision",
+                tokens["editor"],
+                {"attempt": 1, "cursor": 2, "decision": "approve", "note": ""},
+                403,
+            )
+            api(hub, "/api/templates", tokens["viewer"], r["workflow"], 403)
+            review(r, "revise", "Include release evidence")
+            v = at(r, "review")
+            assert (
+                len(v["artifacts"]) == 2
+                and "Include release evidence" in v["artifacts"][1]["artifact"]["body"]
+            )
+            review(r, "approve", status=409)
+            assert review(v, "approve", base=local)["status"] == "completed"
+            central.terminate()
+            central.wait()
+            central = start("hub", FLYWHEEL_BIND=f"127.0.0.1:{hub_port}")
+            wait(lambda: get(r)["status"] == "completed")
+            # Real HTTP round trips against local fixture implementations of both protocols.
+            for adapter in ("model", "custom"):
+                w = json.loads(json.dumps(r["workflow"]))
+                w["steps"][0].update(adapter=adapter, ceiling_cents=3)
+                w["budget_cents"] = 3
+                id = api(hub, "/api/templates", tokens["editor"], w)["id"]
+                result = at(launch(id), "review")
+                assert result["spent_cents"] == 3
+                if adapter == "custom":
+                    assert result["artifacts"][0]["artifact"]["url"].endswith("/pull/7")
+            assert at(launch(id), "budget_blocked")["artifacts"] == []
+            # Real one-shot worker in the Fargate execution mode, running on this host.
+            cloud = launch("delivery", "fargate")
+            jobs = api(hub, "/api/worker/demand", tokens["cloud"])
+            assert [j["id"] for j in jobs] == [cloud["id"]]
+            preview = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(ROOT / "infra/fargate/dispatch.py"),
+                    str(ROOT / "infra/fargate/dispatcher.example.json"),
+                ],
+                env=dict(env, FLYWHEEL_WORKER_TOKEN=tokens["cloud"]),
+                text=True,
+                timeout=10,
+            )
+            (request,) = json.loads(preview)
+            assert request["launchType"] == "FARGATE" and request["count"] == 1
+            override = request["overrides"]["containerOverrides"][0]["environment"]
+            assert override == [{"name": "FLYWHEEL_RUN_ID", "value": cloud["id"]}]
+
+            assert api(hub, "/api/worker/demand", tokens["worker"]) == []
+            p = start(
+                "task",
+                FLYWHEEL_WORKER_TOKEN=tokens["cloud"],
+                FLYWHEEL_RUN_ID=cloud["id"],
+            )
+            assert p.wait(timeout=6) == 0
+            final = at(cloud, "review")
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+
+                def race(_):
+                    req = Request(
+                        hub + "/api/runs/" + final["id"] + "/decision",
+                        data=json.dumps(
+                            {
+                                "cursor": 2,
+                                "attempt": 1,
+                                "decision": "approve",
+                                "note": "",
+                            }
+                        ).encode(),
+                        headers={
+                            "Authorization": "Bearer " + tokens["reviewer"],
+                            "Content-Type": "application/json",
+                        },
+                    )
+                    try:
+                        with urlopen(req) as res:
+                            return res.status
+                    except HTTPError as e:
+                        return e.code
+
+                assert sorted(pool.map(race, range(2))) == [200, 409]
+            print(
+                "PASS · paired execution, permissions, revision, duplicate decisions, restart, model + HTTP adapters, budgets, Fargate worker contract"
+            )
+        finally:
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+            for p in procs:
+                p.wait()
+            fake.shutdown()
+            fake.server_close()
+
+
+if __name__ == "__main__":
+    main()

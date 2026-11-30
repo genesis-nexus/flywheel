@@ -1,0 +1,30 @@
+{
+  "name": "Browser acceptance",
+  "description": "Capture a browser journey through a registered browser worker, evaluate its evidence and review the result.",
+  "steps": [
+    {
+      "kind": "agent",
+      "name": "Capture browser evidence",
+      "adapter": "browser",
+      "instruction": "Run the operator-approved acceptance journey and return evidence including the tested page title and the expected and observed results. Add an HTTPS trace link when one is available.",
+      "ceiling_cents": 5
+    },
+    {
+      "kind": "evaluate",
+      "name": "Check evidence",
+      "min_chars": 80,
+      "terms": [
+        "expected",
+        "title"
+      ]
+    },
+    {
+      "kind": "approval",
+      "name": "Owner sign-off",
+      "nudge_after_seconds": 300
+    }
+  ],
+  "rework_from": 0,
+  "max_attempts": 3,
+  "budget_cents": 15
+}

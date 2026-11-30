@@ -1,0 +1,11 @@
+{
+  "cluster": "REPLACE_WITH_CLUSTER_ARN",
+  "task_definition": "REPLACE_WITH_PINNED_TASK_DEFINITION_ARN_AND_REVISION",
+  "subnets": [
+    "REPLACE_WITH_PRIVATE_SUBNET"
+  ],
+  "security_groups": [
+    "REPLACE_WITH_WORKER_SECURITY_GROUP"
+  ],
+  "max_dispatch_per_pass": 4
+}

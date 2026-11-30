@@ -1,0 +1,705 @@
+import {
+  branches,
+  stack,
+  exploded,
+  relay,
+  hub,
+  loupe,
+  plot,
+} from "./assets/figures.js";
+
+const $ = (s) => document.querySelector(s);
+const esc = (value) =>
+  String(value ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const paths = {
+  grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  layers: "m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
+  branch:
+    "M6 6v11m0-5c6 0 10 0 10-6 M8.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M18.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M8.5 19.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
+  browser: "M3 5h18v14H3z M3 9h18 M6 7h.1 M9 7h.1",
+  assist:
+    "m12 3 1.8 5.3L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.7z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
+  check: "m5 12 4 4L19 6",
+  review: "M4 4h16v12H9l-5 4z M8 9h8 M8 12h5",
+  eval: "M4 19h16 M7 15v-4 M12 15V5 M17 15V8",
+  search: "M15 15l5 5 M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0",
+  plus: "M12 5v14 M5 12h14",
+  right: "M4 12h15 m-6-6 6 6-6 6",
+  forward: "m9 5 7 7-7 7",
+  down: "m6 9 6 6 6-6",
+  play: "m7 4 13 8-13 8z",
+  runs: "M3 12h4l3-7 4 14 3-7h4",
+  agent: "m12 3 8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 5 8-5 M12 12.5V21",
+  edit: "m4 16 11-11 4 4L8 20l-5 1z M13 7l4 4",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2",
+  doc: "M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8 M8 16h7",
+  external: "M14 4h6v6 M20 4l-10 10 M10 5H4v15h15v-6",
+  repeat: "M5 8h12l3 3 M5 8l3-3 M19 16H7l-3-3 M19 16l-3 3",
+  lock: "M5 10h14v10H5z M8 10V7a4 4 0 0 1 8 0v3",
+  alert: "m12 3 10 17H2z M12 8v5 M12 16h.1",
+};
+function icon(name) {
+  return `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[name] || paths.layers}"/></svg>`;
+}
+const pages = {
+  Workflows: "grid",
+  Runs: "runs",
+  Approvals: "review",
+  Evaluation: "eval",
+};
+const states = {
+  queued: "Queued",
+  running: "Running",
+  review: "Needs review",
+  completed: "Completed",
+  failed: "Failed",
+  rejected: "Rejected",
+  budget_blocked: "Budget blocked",
+};
+const catalog = {
+  delivery: ["branch", "branches"],
+  research: ["layers", "stack"],
+  browser: ["browser", "exploded"],
+  assisted: ["assist", "relay"],
+};
+const figures = { branches, stack, exploded, relay, hub, loupe, plot };
+const figureInstances = new Map();
+const reduced = matchMedia("(prefers-reduced-motion: reduce)");
+const stamp = (t) =>
+  new Date(t * 1000).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+const money = (c) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(
+    c / 100,
+  );
+const now = () => Math.floor(Date.now() / 1000);
+let state = null,
+  mode = "",
+  page = "Workflows",
+  selected = "delivery",
+  query = "",
+  pickerOpen = false,
+  runId = null,
+  lastRun = "",
+  busy = false,
+  formBusy = false;
+const token = () => sessionStorage.getItem("fw-token") || "";
+const canStart = () => ["admin", "editor"].includes(state.user.role);
+const inbox = () =>
+  state.runs.filter(
+    (r) => r.status === "review" && r.reviewer === state.user.id,
+  );
+const styleFor = (id) => catalog[id] || ["layers", "hub"];
+const missing = (w) => [
+  ...new Set(
+    w.steps
+      .filter(
+        (s) => s.kind === "agent" && !Object.hasOwn(state.adapters, s.adapter),
+      )
+      .map((s) => s.adapter),
+  ),
+];
+const canFund = (w) =>
+  w.steps.every(
+    (s) => s.kind !== "agent" || state.adapters[s.adapter] <= s.ceiling_cents,
+  );
+const canLaunch = (w) => !missing(w).length && canFund(w);
+const btn = (action, label, id = "", cls = "subtle") =>
+  `<button type="button" class="${cls}" data-action="${action}" data-id="${esc(id)}">${label}</button>`;
+const pill = (s) =>
+  `<span class="pill ${esc(s)}"><i></i>${esc(states[s] || s)}</span>`;
+const tip = (text) =>
+  `<p class="inline-note">${icon("alert")}<span>${esc(text)}</span></p>`;
+const formToken = new URLSearchParams(location.hash.slice(1)).get("token");
+if (formToken) {
+  sessionStorage.setItem("fw-token", formToken);
+  history.replaceState(null, "", location.pathname + location.search);
+}
+function syncFigures() {
+  for (const [el, instance] of figureInstances) {
+    if (!el.isConnected) {
+      instance.destroy();
+      figureInstances.delete(el);
+    }
+  }
+  const playAllowed = !reduced.matches && !document.hidden;
+  for (const el of document.querySelectorAll("[data-figure]")) {
+    if (figureInstances.has(el)) continue;
+    const mount = figures[el.dataset.figure];
+    if (mount) {
+      const instance = mount(el, {
+        theme: "dark",
+        intensity: 0.6,
+        play: playAllowed && el.dataset.play === "true",
+      });
+      figureInstances.set(el, instance);
+    }
+  }
+}
+function updateMotion() {
+  for (const [el, instance] of figureInstances)
+    instance.update({
+      play: !reduced.matches && !document.hidden && el.dataset.play === "true",
+    });
+}
+reduced.addEventListener("change", updateMotion);
+document.addEventListener("visibilitychange", updateMotion);
+function notice(msg) {
+  $("#notice").textContent = msg;
+  $("#notice").hidden = !msg;
+}
+async function api(path, body) {
+  const current = token();
+  const response = await fetch("/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: {
+      Authorization: "Bearer " + current,
+      "Content-Type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await response.text();
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    value = { error: text || "Request failed" };
+  }
+  if (response.status === 401 && token() === current) {
+    sessionStorage.removeItem("fw-token");
+    state = null;
+    login();
+  }
+  if (!response.ok) throw new Error(value?.error || "Request failed");
+  return value;
+}
+function reminder() {
+  const due = state ? inbox().filter((r) => r.review_due <= now()) : [];
+  const el = $("#nudge");
+  el.hidden = !due.length || page === "Approvals";
+  const html = el.hidden
+    ? ""
+    : `${icon("clock")}<span>${due.length} ${due.length === 1 ? "approval is" : "approvals are"} due.</span>${btn("inbox", "Open approvals")}`;
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+function shell() {
+  reminder();
+  const nav = $("nav");
+  const html = state
+    ? Object.entries(pages)
+        .map(
+          ([name, glyph]) =>
+            `<button type="button" data-page="${name}" ${name === page ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${name}</span>${name === "Approvals" && inbox().length ? `<b>${inbox().length}</b>` : ""}</button>`,
+        )
+        .join("")
+    : "";
+  if (nav.dataset.markup !== html) {
+    nav.innerHTML = html;
+    nav.dataset.markup = html;
+  }
+  $("#account").hidden = !state;
+  if (state) {
+    $("#account").textContent = state.user.id.slice(0, 2).toUpperCase();
+    $("#account").title = `${state.user.id} · ${state.user.role}`;
+  }
+  document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} · Flywheel`;
+}
+function login() {
+  if ($("#modal").open) $("#modal").close();
+  shell();
+  $("#view").replaceChildren($("#login").content.cloneNode(true));
+  syncFigures();
+}
+function heading(title, subtitle, action = "") {
+  return `<header class="page-head"><div><h1>${title}</h1><p>${esc(subtitle)}</p></div>${action}</header>`;
+}
+function empty(title, copy, glyph) {
+  return `<div class="empty">${icon(glyph)}<div><strong>${esc(title)}</strong><p>${esc(copy)}</p></div></div>`;
+}
+function sectionHead(title, action = "") {
+  return `<div class="section-head"><h2>${title}</h2>${action}</div>`;
+}
+function recent(runs) {
+  if (!runs.length)
+    return empty(
+      "No runs yet",
+      "Launch a workflow to see its progress here.",
+      "runs",
+    );
+  return `<div class="table-scroll"><table class="runs-table"><thead><tr><th>Workflow</th><th>Status</th><th>Owner</th><th>Attempt</th><th>Started</th></tr></thead><tbody>
+    ${runs.map((r) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}<small class="mobile-meta">${esc(r.owner)} · Attempt ${r.attempt}<br>${esc(stamp(r.created_at))}</small></td><td>${pill(r.status)}</td><td>${esc(r.owner)}</td><td class="numeric">${r.attempt}</td><td class="time">${esc(stamp(r.created_at))}</td></tr>`).join("")}
+    </tbody></table></div>`;
+}
+function choices(items) {
+  return (
+    items
+      .map((t) => {
+        const [glyph] = styleFor(t.id);
+        return `<button type="button" class="choice" data-template="${esc(t.id)}" aria-pressed="${t.id === selected}">
+      <span class="tile">${icon(glyph)}</span><span class="choice-text"><strong>${esc(t.workflow.name)}</strong><small>${t.workflow.steps.length} steps${canLaunch(t.workflow) ? "" : " · Setup needed"}</small></span>${icon("forward")}</button>`;
+      })
+      .join("") || '<p class="no-match">No matching templates.</p>'
+  );
+}
+function matching() {
+  const q = query.trim().toLocaleLowerCase();
+  return state.templates.filter((t) =>
+    t.workflow.name.toLocaleLowerCase().includes(q),
+  );
+}
+function flow(workflow, cursor = -1) {
+  const kinds = {
+    agent: ["agent", "Agent"],
+    evaluate: ["eval", "Evaluation"],
+    approval: ["review", "Approval"],
+  };
+  return `<ol class="flow">${workflow.steps
+    .map((s, i) => {
+      const [glyph, label] = kinds[s.kind] || ["layers", s.kind];
+      return `<li ${i === cursor ? 'aria-current="step"' : ""}><span class="flow-node">${icon(glyph)}</span><span><small>${esc(label)}</small><strong>${esc(s.name)}</strong></span></li>`;
+    })
+    .join("")}</ol>`;
+}
+function inspector(t) {
+  if (!t)
+    return empty(
+      "Choose a template",
+      "Select a workflow from the library.",
+      "layers",
+    );
+  const w = t.workflow,
+    [, fig] = styleFor(t.id),
+    needs = missing(w);
+  const note = needs.length
+    ? `Register ${needs.join(", ")} to run this template.`
+    : !canFund(w)
+      ? "The configured adapter charge exceeds a step ceiling. Customize the template to launch."
+      : "";
+  return `<div class="inspector-main">
+    <div class="inspector-copy"><h2 id="selected-name">${esc(w.name)}</h2><p>${esc(w.description)}</p>
+      <dl class="specs"><div><dt>Run ceiling</dt><dd>${money(w.budget_cents)}</dd></div><div><dt>Attempt limit</dt><dd>${w.max_attempts}</dd></div></dl>
+      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'disabled aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}</div>
+    </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
+    ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
+    <div class="sequence"><h3>Workflow steps <span>${String(w.steps.length).padStart(2, "0")}</span></h3>${flow(w)}</div>`;
+}
+function selectTemplate(id) {
+  const t = state.templates.find((x) => x.id === id);
+  if (!t) return;
+  selected = id;
+  pickerOpen = false;
+  const rail = $("#picker");
+  rail.dataset.open = "false";
+  $("#picker-toggle").setAttribute("aria-expanded", "false");
+  $("#picker-title").textContent = "Choose workflow";
+  for (const b of document.querySelectorAll("[data-template]"))
+    b.setAttribute("aria-pressed", String(b.dataset.template === id));
+  $("#inspector").innerHTML = inspector(t);
+  if (!reduced.matches)
+    $("#inspector .inspector-main").animate(
+      [
+        { opacity: 0.78, transform: "translateX(3px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 180, easing: "cubic-bezier(.2,.75,.2,1)" },
+    );
+  syncFigures();
+  if (matchMedia("(max-width: 760px)").matches)
+    $("#picker-toggle").focus({ preventScroll: true });
+}
+function libraryView() {
+  const t =
+    state.templates.find((x) => x.id === selected) || state.templates[0];
+  selected = t?.id || "";
+  return (
+    heading(
+      "Workflow <em>library.</em>",
+      "Choose a workflow, inspect its steps, and launch a run.",
+      canStart()
+        ? btn("import", icon("plus") + "Create workflow", "", "secondary")
+        : "",
+    ) +
+    `<div class="library-workbench"><section id="picker" data-open="${pickerOpen}" aria-label="Choose a workflow">
+      <div class="picker-heading"><h2>Templates</h2><span class="count">${String(state.templates.length).padStart(2, "0")}</span></div>
+      <button id="picker-toggle" type="button" aria-expanded="${pickerOpen}" aria-controls="picker-controls">${icon("layers")}<span id="picker-title">Choose workflow</span>${icon("down")}</button>
+      <div id="picker-controls"><label class="search">${icon("search")}<input id="filter" type="search" aria-label="Search templates" placeholder="Search templates" value="${esc(query)}"></label>
+      <div class="choice-list">${choices(matching())}</div></div>
+    </section><section id="inspector" aria-label="Selected workflow">${inspector(t)}</section></div>
+    ${sectionHead("Recent runs", btn("runs", "View all runs " + icon("right")))}${recent(state.runs.slice(0, 5))}`
+  );
+}
+function approvalsView() {
+  return (
+    heading("Approvals", "Review the evidence for decisions assigned to you.") +
+    (inbox().length
+      ? `<div class="review-list">${inbox()
+          .map(
+            (r) =>
+              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small>Attempt ${r.attempt} · ${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</small></div>${btn("detail", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
+          )
+          .join("")}</div>`
+      : empty(
+          "You're up to date",
+          "New decisions assigned to you will appear here.",
+          "check",
+        ))
+  );
+}
+function evaluationsView() {
+  const rows = state.runs.flatMap((run) =>
+    run.grades.map((grade) => ({ run, grade })),
+  );
+  const passed = rows.filter(
+    ({ grade }) => grade.passed === grade.total,
+  ).length;
+  return (
+    heading(
+      "Evaluation",
+      "Compare rubric results and rework across visible runs.",
+    ) +
+    `<dl class="metrics">${[
+      ["Rubrics evaluated", rows.length],
+      ["Rubrics passed", passed],
+      ["Reworked runs", state.runs.filter((r) => r.attempt > 1).length],
+    ]
+      .map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`)
+      .join("")}</dl>` +
+    sectionHead("Evaluation history") +
+    (rows.length
+      ? `<div class="table-scroll"><table><thead><tr><th>Workflow</th><th>Attempt</th><th>Rubric score</th><th>Finding</th></tr></thead><tbody>
+      ${rows.map(({ run: r, grade: g }) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}</td><td>${g.attempt}</td><td>${g.passed} / ${g.total}</td><td>${esc(g.misses.join(" · ") || "All checks met")}</td></tr>`).join("")}</tbody></table></div>`
+      : empty(
+          "No evaluation results yet",
+          "A finished evaluator adds its checks to this history.",
+          "eval",
+        ))
+  );
+}
+function render(animate = false) {
+  if (!state) return;
+  const v = $("#view");
+  const active = document.activeElement;
+  const restoreFilter = active?.id === "filter";
+  const restoreTemplate = active?.dataset.template;
+  shell();
+  v.innerHTML =
+    page === "Workflows"
+      ? libraryView()
+      : page === "Runs"
+        ? heading(
+            "Runs",
+            "Inspect outcomes, costs, and the history of each run.",
+          ) + recent(state.runs)
+        : page === "Approvals"
+          ? approvalsView()
+          : evaluationsView();
+  syncFigures();
+  if (animate && !reduced.matches)
+    v.animate(
+      [
+        { opacity: 0.77, transform: "translateY(3px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 160, easing: "ease-out" },
+    );
+  if (restoreFilter) $("#filter")?.focus({ preventScroll: true });
+  if (restoreTemplate)
+    document
+      .querySelector(`[data-template="${CSS.escape(restoreTemplate)}"]`)
+      ?.focus({ preventScroll: true });
+}
+function navigate(dest) {
+  if (!Object.hasOwn(pages, dest)) return;
+  page = dest;
+  pickerOpen = false;
+  render(true);
+}
+document.addEventListener("keydown", (e) => {
+  if (
+    !e.target.matches("[data-template]") ||
+    !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)
+  )
+    return;
+  if (matchMedia("(max-width: 760px)").matches) return;
+  const items = [...document.querySelectorAll("[data-template]")];
+  const i = items.indexOf(e.target);
+  const next =
+    e.key === "Home"
+      ? 0
+      : e.key === "End"
+        ? items.length - 1
+        : (i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+  e.preventDefault();
+  items[next].focus();
+  selectTemplate(items[next].dataset.template);
+});
+document.addEventListener("input", (e) => {
+  if (e.target.id === "filter") {
+    query = e.target.value;
+    $(".choice-list").innerHTML = choices(matching());
+  }
+});
+function modal(title, html, kind = "form") {
+  const d = $("#modal");
+  d.dataset.kind = kind;
+  $("#modal-title").textContent = title;
+  $("#modal-body").innerHTML = html;
+  $("#modal-error").textContent = "";
+  if (!d.open) d.showModal();
+  syncFigures();
+}
+function launch(id) {
+  const t = state.templates.find((x) => x.id === id);
+  if (!t || !canStart()) return;
+  const w = t.workflow;
+  const reviewers = [...state.reviewers].sort(
+    (a, b) => Number(b === state.user.id) - Number(a === state.user.id),
+  );
+  modal(
+    "Configure run",
+    `<div class="form-context">${icon(styleFor(id)[0])}<strong>${esc(w.name)}</strong><span>${w.steps.length} steps</span></div>
+    <form id="launch" data-id="${esc(id)}"><label>Run brief<textarea name="brief" maxlength="8000" placeholder="Describe the outcome you need…" required></textarea></label>
+    <div class="grid2"><label>Execution target<select name="target"><option value="central">Central runner</option>${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
+    <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
+    <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
+    <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
+  );
+  if (mode === "Local" && state.user.has_runner)
+    $("#launch").elements.target.value = "local";
+  $("#launch textarea").focus({ preventScroll: true });
+}
+function edit(id) {
+  if (!canStart()) return;
+  const t = state.templates.find((x) => x.id === id) || state.templates[0];
+  if (!t) return;
+  const w = structuredClone(t.workflow);
+  w.name += " copy";
+  modal(
+    "Create workflow",
+    `<form id="import"><label>Workflow definition<textarea class="code" name="definition" spellcheck="false" required>${esc(JSON.stringify(w, null, 2))}</textarea></label>
+    <p class="hint">Use agent, evaluate and approval steps. The rework index starts at zero. Available adapters: ${esc(Object.keys(state.adapters).join(", "))}.</p>
+    <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary">Save template</button></div></form>`,
+  );
+}
+function evidence(r) {
+  if (!r.artifacts.length)
+    return `<p class="muted">${["running", "queued"].includes(r.status) ? "Waiting for the runner to return an artifact." : "This run has no recorded artifact."}</p>`;
+  return r.artifacts
+    .map(
+      (a, i) =>
+        `<details class="artifact" ${i === r.artifacts.length - 1 ? "open" : ""}><summary>${icon("doc")}<span>${esc(a.artifact.label)}</span><small>Attempt ${a.attempt}</small></summary><pre>${esc(a.artifact.body)}</pre>${
+          a.artifact.url && /^https:\/\//i.test(a.artifact.url)
+            ? `<a href="${esc(a.artifact.url)}" target="_blank" rel="noopener noreferrer">Open linked outcome ${icon("external")}</a>`
+            : ""
+        }</details>`,
+    )
+    .join("");
+}
+function detail(id, force = false) {
+  const r = state.runs.find((v) => v.id === id);
+  if (!r) return;
+  const identity = JSON.stringify(r);
+  if (!force && runId === id && lastRun === identity) return;
+  const saved = runId === id ? $("#decision textarea")?.value || "" : "";
+  runId = id;
+  lastRun = identity;
+  const canReview = r.status === "review" && r.reviewer === state.user.id;
+  const figure =
+    r.status === "review"
+      ? "loupe"
+      : r.status === "running"
+        ? "relay"
+        : r.status === "completed"
+          ? "stack"
+          : "branches";
+  const review = canReview
+    ? `<form id="decision" data-id="${esc(id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`
+    : "";
+  modal(
+    r.workflow.name,
+    `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small>Attempt ${r.attempt} / ${r.workflow.max_attempts} · ${esc(r.target)}</small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
+    <div class="detail-flow">${flow(r.workflow, r.cursor)}</div><dl class="ledger">${[
+      ["Owner", r.owner],
+      ["Reviewer", r.reviewer],
+      ["Accounted", money(r.spent_cents)],
+      ["Reserved", money(r.lease?.reserved_cents || 0)],
+      ["Ceiling", money(r.workflow.budget_cents)],
+    ]
+      .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
+      .join("")}</dl>
+    <section><h3>Outcome evidence</h3>${evidence(r)}</section>
+    <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span>Attempt ${g.attempt} · ${g.passed} / ${g.total} checks met${g.misses.length ? " · " + esc(g.misses.join(" · ")) : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
+    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small>${esc(stamp(e.at))} · ${esc(e.actor)}</small></li>`).join("")}</ol></details></div>`,
+    "run",
+  );
+}
+async function refresh() {
+  if (!token()) {
+    state = null;
+    login();
+    return;
+  }
+  if (busy || formBusy) return;
+  busy = true;
+  try {
+    const requested = token();
+    const fresh = await api("state");
+    if (token() !== requested || formBusy) return;
+    const changed = JSON.stringify(state) !== JSON.stringify(fresh);
+    state = fresh;
+    if (changed) render();
+    else reminder();
+    if (runId && $("#modal").open) detail(runId);
+    notice("");
+  } catch (e) {
+    notice(e.message);
+  } finally {
+    busy = false;
+  }
+}
+$("#account").onclick = () =>
+  modal(
+    "Workspace account",
+    `<p>Signed in as <strong>${esc(state.user.id)}</strong> with the ${esc(state.user.role)} role.</p><p class="hint">User budget ceiling ${money(state.user.budget_cents)}</p><div class="actions">${btn("signout", "Sign out", "", "secondary")}</div>`,
+  );
+let opener = null;
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.page) {
+    navigate(b.dataset.page);
+    document
+      .querySelector(`[data-page="${b.dataset.page}"]`)
+      ?.focus({ preventScroll: true });
+    return;
+  }
+  if (b.id === "picker-toggle") {
+    pickerOpen = !pickerOpen;
+    $("#picker").dataset.open = String(pickerOpen);
+    b.setAttribute("aria-expanded", String(pickerOpen));
+    if (pickerOpen) $("#filter").focus();
+    return;
+  }
+  if (b.dataset.template) {
+    selectTemplate(b.dataset.template);
+    return;
+  }
+  if (b.classList.contains("close")) {
+    $("#modal").close();
+    return;
+  }
+  const { action, id } = b.dataset;
+  if (!action) return;
+  e.preventDefault();
+  if (!$("#modal").open) opener = b;
+  if (action === "close") $("#modal").close();
+  if (action === "launch") launch(id);
+  if (action === "detail") detail(id, true);
+  if (action === "import" || action === "edit") edit(id);
+  if (action === "inbox") navigate("Approvals");
+  if (action === "runs") navigate("Runs");
+  if (action === "signout") {
+    sessionStorage.removeItem("fw-token");
+    state = null;
+    page = "Workflows";
+    selected = "delivery";
+    query = "";
+    login();
+    notice("");
+  }
+});
+$("#modal").addEventListener("close", () => {
+  runId = null;
+  lastRun = "";
+  $("#modal-body").replaceChildren();
+  syncFigures();
+  if (opener?.isConnected) opener.focus({ preventScroll: true });
+  else if (state)
+    document
+      .querySelector('[aria-current="page"]')
+      ?.focus({ preventScroll: true });
+  opener = null;
+});
+document.addEventListener("submit", async (e) => {
+  const form = e.target;
+  e.preventDefault();
+  if (form.id === "signin") {
+    sessionStorage.setItem("fw-token", new FormData(form).get("token").trim());
+    await refresh();
+    return;
+  }
+  if (formBusy || !["launch", "import", "decision"].includes(form.id)) return;
+  const fields = Object.fromEntries(new FormData(form)),
+    action = e.submitter?.value;
+  if (form.id === "decision" && action === "revise" && !fields.note.trim()) {
+    $("#modal-error").textContent =
+      "Add a reviewer note so the agent knows what to change.";
+    form.elements.note.focus();
+    return;
+  }
+  const controls = [...form.querySelectorAll("button")].filter(
+    (b) => !b.disabled,
+  );
+  controls.forEach((b) => (b.disabled = true));
+  formBusy = true;
+  form.setAttribute("aria-busy", "true");
+  if (e.submitter) e.submitter.dataset.busy = "true";
+  try {
+    let next, created;
+    if (form.id === "launch")
+      next = (await api("runs", { template_id: form.dataset.id, ...fields }))
+        .id;
+    if (form.id === "import")
+      created = (await api("templates", JSON.parse(fields.definition))).id;
+    if (form.id === "decision") {
+      next = form.dataset.id;
+      await api(`runs/${next}/decision`, {
+        attempt: Number(form.dataset.attempt),
+        cursor: Number(form.dataset.cursor),
+        decision: action,
+        note: fields.note,
+      });
+    }
+    state = await api("state");
+    if (created) {
+      selected = created;
+      query = "";
+      page = "Workflows";
+    }
+    render();
+    if (next) detail(next, true);
+    else $("#modal").close();
+  } catch (e) {
+    $("#modal-error").textContent = e.message;
+  } finally {
+    formBusy = false;
+    form.removeAttribute("aria-busy");
+    controls.forEach((b) => {
+      b.disabled = false;
+      delete b.dataset.busy;
+    });
+  }
+});
+async function start() {
+  try {
+    mode = (await (await fetch("/mode")).json()).mode;
+    $("#mode").textContent = `${mode} workspace`;
+  } catch {
+    $("#mode").textContent = "Workspace";
+  }
+  await refresh();
+  setInterval(() => {
+    if (token() && !document.hidden) refresh();
+  }, 2200);
+}
+start();

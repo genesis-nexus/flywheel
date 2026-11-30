@@ -1,0 +1,5 @@
+target
+.flywheel
+.git
+.env
+**/__pycache__

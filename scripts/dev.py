@@ -1,0 +1,185 @@
+"""Start a persistent two-process development workspace. Python 3.9+, standard library."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / ".flywheel"
+
+
+def private_json(path, value):
+    tmp = path.with_suffix(".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        json.dump(value, out, indent=2)
+    os.replace(tmp, path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--with-browser",
+        action="store_true",
+        help="Start the included Playwright fixture adapter",
+    )
+    parser.add_argument(
+        "--adapters",
+        type=Path,
+        help="Merge trusted adapter definitions into the development registry",
+    )
+    parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
+    parser.add_argument("--hub-port", type=int, default=7400)
+    parser.add_argument("--local-port", type=int, default=7401)
+    parser.add_argument("--adapter-port", type=int, default=7410)
+    args = parser.parse_args()
+    if args.with_browser:
+        try:
+            import playwright.sync_api  # noqa: F401
+        except ImportError:
+            parser.error(
+                "Install Playwright with python -m pip install playwright, then python -m playwright install chromium"
+            )
+    if args.bin:
+        binary = args.bin.resolve()
+    else:
+        if not shutil.which("cargo"):
+            parser.error("Install Rust 1.90 or newer with Cargo, or supply --bin")
+        subprocess.run(
+            ["cargo", "build", "--locked", "-p", "flywheel"], cwd=ROOT, check=True
+        )
+        build_dir = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+        binary = (
+            ROOT
+            / build_dir
+            / "debug"
+            / ("flywheel.exe" if os.name == "nt" else "flywheel")
+        ).resolve()
+    STATE.mkdir(mode=0o700, exist_ok=True)
+    keys = STATE / "dev-credentials.json"
+    if not keys.exists():
+        private_json(
+            keys,
+            {
+                k: secrets.token_urlsafe(32)
+                for k in [
+                    "developer",
+                    "reviewer",
+                    "viewer",
+                    "operator",
+                    "runner",
+                    "shim",
+                ]
+            },
+        )
+    creds = json.loads(keys.read_text())
+    registry = {"demo": {"type": "demo"}}
+    if args.adapters:
+        registry.update(json.loads(args.adapters.read_text()))
+    if args.with_browser:
+        registry["browser"] = {
+            "type": "http",
+            "endpoint": f"http://127.0.0.1:{args.adapter_port}/browser",
+            "charge_cents": 0,
+            "key_env": "FLYWHEEL_SHIM_TOKEN",
+        }
+    users = [
+        {"id": name, "role": role, "token": creds[name], "budget_cents": 5000}
+        for name, role in [
+            ("developer", "editor"),
+            ("reviewer", "reviewer"),
+            ("viewer", "viewer"),
+            ("operator", "admin"),
+        ]
+    ]
+    users[2]["read_owners"] = ["developer"]
+    users[0]["worker_token"] = creds["runner"]
+    private_json(STATE / "hub.json", {"users": users, "adapters": registry})
+    private_json(STATE / "local-adapters.json", registry)
+    hub = f"http://127.0.0.1:{args.hub_port}"
+    local = f"http://127.0.0.1:{args.local_port}"
+    common = dict(
+        os.environ,
+        FLYWHEEL_SHIM_TOKEN=os.environ.get("FLYWHEEL_SHIM_TOKEN", creds["shim"]),
+    )
+    procs = []
+
+    def start(command, **env):
+        procs.append(subprocess.Popen(command, cwd=ROOT, env=dict(common, **env)))
+
+    try:
+        if args.with_browser:
+            start(
+                [
+                    sys.executable,
+                    str(ROOT / "examples/shim.py"),
+                    "--port",
+                    str(args.adapter_port),
+                    "--enable",
+                    "browser",
+                ]
+            )
+        start(
+            [str(binary), "hub"],
+            FLYWHEEL_CONFIG=str(STATE / "hub.json"),
+            FLYWHEEL_DB=str(STATE / "hub.sqlite"),
+            FLYWHEEL_BIND=f"127.0.0.1:{args.hub_port}",
+        )
+        start(
+            [str(binary), "local"],
+            FLYWHEEL_BIND=f"127.0.0.1:{args.local_port}",
+            FLYWHEEL_CENTRAL_URL=hub,
+            FLYWHEEL_WORKER_TOKEN=creds["runner"],
+            FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"),
+        )
+        for origin in [hub, local]:
+            for _ in range(50):
+                if any(proc.poll() is not None for proc in procs):
+                    raise SystemExit(
+                        "A service exited during startup. Check the log and port settings."
+                    )
+                try:
+                    with urlopen(origin + "/mode", timeout=1) as response:
+                        response.read()
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            else:
+                raise SystemExit("Service readiness timed out.")
+        print(
+            "Local developer     " + local + "/#token=" + creds["developer"], flush=True
+        )
+        print(
+            "Central developer   " + hub + "/#token=" + creds["developer"], flush=True
+        )
+        print("Central reviewer    " + hub + "/#token=" + creds["reviewer"], flush=True)
+        print(
+            "Ctrl+C stops both services. Run history persists in .flywheel/.",
+            flush=True,
+        )
+        while all(p.poll() is None for p in procs):
+            time.sleep(0.4)
+        raise SystemExit("A service stopped. See its log above.")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for p in reversed(procs):
+            if p.poll() is None:
+                p.terminate()
+        for p in procs:
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+if __name__ == "__main__":
+    main()

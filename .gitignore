@@ -1,0 +1,5 @@
+/target/
+/.flywheel/
+__pycache__/
+*.pyc
+.env

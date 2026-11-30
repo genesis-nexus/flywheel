@@ -1,0 +1,9 @@
+[package]
+name = "flywheel-engine"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+serde.workspace = true
+anyhow.workspace = true
+uuid.workspace = true

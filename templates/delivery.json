@@ -1,0 +1,30 @@
+{
+  "name": "Delivery review",
+  "description": "Turn a change request into a review brief with an explicit evidence check and owner sign-off.",
+  "steps": [
+    {
+      "kind": "agent",
+      "name": "Prepare change proposal",
+      "adapter": "demo",
+      "instruction": "Prepare a change proposal with Objective, Deliverable and Evidence sections. Inspect the scope, identify the acceptance criteria and describe how the change will be verified.",
+      "ceiling_cents": 0
+    },
+    {
+      "kind": "evaluate",
+      "name": "Check evidence",
+      "min_chars": 80,
+      "terms": [
+        "objective",
+        "evidence"
+      ]
+    },
+    {
+      "kind": "approval",
+      "name": "Owner sign-off",
+      "nudge_after_seconds": 300
+    }
+  ],
+  "rework_from": 0,
+  "max_attempts": 3,
+  "budget_cents": 0
+}

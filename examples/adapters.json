@@ -1,0 +1,25 @@
+{
+  "demo": {
+    "type": "demo"
+  },
+  "advisor": {
+    "type": "openai",
+    "endpoint": "https://api.openai.com/v1",
+    "model": "replace-with-enabled-model",
+    "key_env": "MODEL_API_KEY",
+    "charge_cents": 5
+  },
+  "hermes": {
+    "type": "openai",
+    "endpoint": "http://127.0.0.1:8642/v1",
+    "model": "hermes-agent",
+    "key_env": "HERMES_API_SERVER_KEY",
+    "charge_cents": 10
+  },
+  "pi": {
+    "type": "http",
+    "endpoint": "http://127.0.0.1:7410/pi",
+    "key_env": "FLYWHEEL_SHIM_TOKEN",
+    "charge_cents": 5
+  }
+}
