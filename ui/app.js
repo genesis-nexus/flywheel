@@ -1,3 +1,5 @@
+import { mountDesigner } from "./assets/designer.js";
+import { mountOutcomes, readOutcomeRoute } from "./assets/outcomes.js";
 import {
   branches,
   stack,
@@ -33,6 +35,9 @@ const paths = {
   right: "M4 12h15 m-6-6 6 6-6 6",
   forward: "m9 5 7 7-7 7",
   down: "m6 9 6 6 6-6",
+  up: "m6 15 6-6 6 6",
+  grip: "M7 7h1m6 0h1m-8 5h1m6 0h1m-8 5h1m6 0h1",
+  repo: "M5 3h14v18H7a2 2 0 0 1-2-2z M5 16h14 M9 7h6",
   play: "m7 4 13 8-13 8z",
   runs: "M3 12h4l3-7 4 14 3-7h4",
   agent: "m12 3 8 4.5v9L12 21l-8-4.5v-9z M4 7.5l8 5 8-5 M12 12.5V21",
@@ -50,6 +55,7 @@ function icon(name) {
 const pages = {
   Workflows: "grid",
   Runs: "runs",
+  Outcomes: "branch",
   Approvals: "review",
   Evaluation: "eval",
 };
@@ -385,6 +391,7 @@ function evaluationsView() {
         ))
   );
 }
+let designer, refreshOutcomes, historicalRun;
 function render(animate = false) {
   if (!state) return;
   const v = $("#view");
@@ -392,6 +399,7 @@ function render(animate = false) {
   const restoreFilter = active?.id === "filter";
   const restoreTemplate = active?.dataset.template;
   shell();
+  refreshOutcomes = null;
   v.innerHTML =
     page === "Workflows"
       ? libraryView()
@@ -402,7 +410,12 @@ function render(animate = false) {
           ) + recent(state.runs)
         : page === "Approvals"
           ? approvalsView()
-          : evaluationsView();
+          : page === "Outcomes"
+            ? heading("Outcomes", "Find pull requests and artifacts by repository, then inspect the run that produced them.") + '<div id="outcome-view"><p class="loading">Loading outcomes…</p></div>'
+            : evaluationsView();
+  if (page === "Outcomes") {
+    refreshOutcomes = mountOutcomes($("#outcome-view"), {api, esc, icon, stamp, inspect: inspectOutcome});
+  }
   syncFigures();
   if (animate && !reduced.matches)
     v.animate(
@@ -418,11 +431,42 @@ function render(animate = false) {
       .querySelector(`[data-template="${CSS.escape(restoreTemplate)}"]`)
       ?.focus({ preventScroll: true });
 }
+function routePage() {
+  if (readOutcomeRoute(location.hash)) return "Outcomes";
+  return Object.keys(pages).find(p => location.hash === "#/" + p.toLowerCase()) || "Workflows";
+}
 function navigate(dest) {
   if (!Object.hasOwn(pages, dest)) return;
-  page = dest;
+  const hash = "#/" + dest.toLowerCase();
+  if (location.hash !== hash) location.hash = hash;
+  else {
+    page = dest;
+    pickerOpen = false;
+    render(true);
+  }
+}
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#view") return;
+  page = routePage();
   pickerOpen = false;
-  render(true);
+  if ($("#modal").open) $("#modal").close();
+  if (state) render(true);
+});
+async function inspectOutcome(id, ordinal, button) {
+  const userToken = token();
+  try {
+    const run = await api("runs/" + encodeURIComponent(id));
+    if (userToken !== token() || page !== "Outcomes" || !button.isConnected) return;
+    opener = button;
+    historicalRun = run;
+    detail(id, true, run);
+    const evidence = $("#modal-body").querySelectorAll("details.artifact")[ordinal];
+    if (evidence) {
+      evidence.open = true;
+      evidence.querySelector("summary").focus({preventScroll:true});
+      evidence.scrollIntoView({block:"nearest"});
+    }
+  } catch (e) {notice(e.message);}
 }
 document.addEventListener("keydown", (e) => {
   if (
@@ -480,16 +524,14 @@ function launch(id) {
 }
 function edit(id) {
   if (!canStart()) return;
-  const t = state.templates.find((x) => x.id === id) || state.templates[0];
-  if (!t) return;
-  const w = structuredClone(t.workflow);
-  w.name += " copy";
-  modal(
-    "Create workflow",
-    `<form id="import"><label>Workflow definition<textarea class="code" name="definition" spellcheck="false" required>${esc(JSON.stringify(w, null, 2))}</textarea></label>
-    <p class="hint">Use agent, evaluate and approval steps. The rework index starts at zero. Available adapters: ${esc(Object.keys(state.adapters).join(", "))}.</p>
-    <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary">Save template</button></div></form>`,
-  );
+  const template = state.templates.find(t => t.id === id);
+  const w = template ? structuredClone(template.workflow) : {
+    name: "Untitled workflow", description: "", budget_cents: 0, max_attempts: 2, rework_from: 0,
+    steps: [{kind:"agent", name:"Prepare outcome", adapter:"demo", instruction:"Prepare an outcome with supporting evidence.", ceiling_cents:0}],
+  };
+  if (template) w.name += " copy";
+  modal("Workflow designer", '<div id="workflow-designer"></div>', "designer");
+  designer = mountDesigner($("#workflow-designer"), w, state.adapters, {esc,icon});
 }
 function evidence(r) {
   if (!r.artifacts.length)
@@ -505,8 +547,8 @@ function evidence(r) {
     )
     .join("");
 }
-function detail(id, force = false) {
-  const r = state.runs.find((v) => v.id === id);
+function detail(id, force = false, supplied = null) {
+  const r = supplied || state.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
   if (!r) return;
   const identity = JSON.stringify(r);
   if (!force && runId === id && lastRun === identity) return;
@@ -558,7 +600,10 @@ async function refresh() {
     const changed = JSON.stringify(state) !== JSON.stringify(fresh);
     state = fresh;
     if (changed) render();
-    else reminder();
+    else {
+      reminder();
+      refreshOutcomes?.();
+    }
     if (runId && $("#modal").open) detail(runId);
     notice("");
   } catch (e) {
@@ -620,6 +665,8 @@ document.addEventListener("click", (e) => {
 });
 $("#modal").addEventListener("close", () => {
   runId = null;
+  historicalRun = null;
+  designer = null;
   lastRun = "";
   $("#modal-body").replaceChildren();
   syncFigures();
@@ -655,15 +702,15 @@ document.addEventListener("submit", async (e) => {
   form.setAttribute("aria-busy", "true");
   if (e.submitter) e.submitter.dataset.busy = "true";
   try {
-    let next, created;
+    let next, created, changedRun;
     if (form.id === "launch")
       next = (await api("runs", { template_id: form.dataset.id, ...fields }))
         .id;
     if (form.id === "import")
-      created = (await api("templates", JSON.parse(fields.definition))).id;
+      created = (await api("templates", designer())).id;
     if (form.id === "decision") {
       next = form.dataset.id;
-      await api(`runs/${next}/decision`, {
+      changedRun = await api(`runs/${next}/decision`, {
         attempt: Number(form.dataset.attempt),
         cursor: Number(form.dataset.cursor),
         decision: action,
@@ -677,7 +724,8 @@ document.addEventListener("submit", async (e) => {
       page = "Workflows";
     }
     render();
-    if (next) detail(next, true);
+    if (changedRun && historicalRun?.id === next) historicalRun = changedRun;
+    if (next) detail(next, true, changedRun);
     else $("#modal").close();
   } catch (e) {
     $("#modal-error").textContent = e.message;
@@ -697,6 +745,7 @@ async function start() {
   } catch {
     $("#mode").textContent = "Workspace";
   }
+  page = routePage();
   await refresh();
   setInterval(() => {
     if (token() && !document.hidden) refresh();

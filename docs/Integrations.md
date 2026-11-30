@@ -57,6 +57,8 @@ Return HTTP 200 with one artifact. The optional HTTPS URL opens in the run’s e
 }
 ```
 
+The optional artifact field `repository` accepts an `owner/repository` for reports and other outputs. A GitHub.com PR URL automatically supplies both the repository and PR number. A supplied repository must agree with the URL. The hub indexes received artifacts in the same transaction as the step receipt and backfills existing runs on upgrade. Counts represent recorded artifacts, so a PR can have evidence from several runs or attempts.
+
 The runner caps the response at 128 KB and the text artifact at 32 KB. A step request times out after 75 seconds. The hub lease lasts 120 seconds. A custom shim can translate any provider request and normalize its result into this envelope. For operations with side effects, persist the idempotency key and resulting external ID before returning the artifact. Gate publication separately when a workflow requires approval before it can publish.
 
 **Pi.** The included `examples/shim.py --enable pi` route feeds the task to Pi’s one-shot text mode. It uses an in-memory session and disables tools for this review example. Install and authenticate Pi, make its executable available on the shim host, set the same random `FLYWHEEL_SHIM_TOKEN` in the shim and launcher environments, then run the following in two terminals. [Pi CLI](https://docs.pi.dev/latest/cli)
@@ -94,6 +96,7 @@ All `/api/` endpoints require a bearer credential. The local UI forwards human A
 | --- | --- |
 | `GET /mode` | Public server mode |
 | `GET /api/state` | Current user, available reviewers, adapter tariffs, templates, recent visible runs and pending assigned reviews |
+| `GET /api/outcomes` | Visible repository counts and paginated artifact records. Filter by `repo=owner%2Frepo`, `kind=pr` or `kind=all`, `pr` and `offset`. `repo=~` selects unassigned artifacts. Each page contains up to 30 results. |
 | `POST /api/templates` | Validated workflow definition. Returns a new immutable template ID |
 | `POST /api/runs` | `template_id`, `brief`, `reviewer` and `target` (`central`, `local`, `fargate`) |
 | `GET /api/runs/{id}` | Authorized run, pinned workflow, evidence, costs and events |

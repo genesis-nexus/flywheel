@@ -124,6 +124,8 @@ pub enum Status {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     pub label: String,
     pub body: String,
     pub url: Option<String>,

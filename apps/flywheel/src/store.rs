@@ -37,8 +37,9 @@ fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.execute_batch(include_str!("../../../db/schema.sql"))?;
+        crate::outcomes::migrate(&mut db)?;
         for (id, src) in [
             ("delivery", include_str!("../../../templates/delivery.json")),
             ("research", include_str!("../../../templates/research.json")),
@@ -116,6 +117,15 @@ impl Store {
             rows.map(|row| decode(row?)).collect()
         })
     }
+    pub fn outcomes(
+        &self,
+        user: &str,
+        admin: bool,
+        owners: &[String],
+        filter: &crate::outcomes::Filter,
+    ) -> Result<serde_json::Value> {
+        self.tx(|tx| crate::outcomes::query(tx, user, admin, owners, filter))
+    }
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {
             let mut r = load(tx, id)?;
@@ -180,7 +190,9 @@ impl Store {
         self.tx(|tx| {
             let mut r = load(tx, id)?;
             anyhow::ensure!(r.target == target, "Runner target mismatch");
+            let previous = r.artifacts.len();
             r.complete(now, lease, out)?;
+            crate::outcomes::index(tx, &r, previous)?;
             write(tx, &r)
         })
     }

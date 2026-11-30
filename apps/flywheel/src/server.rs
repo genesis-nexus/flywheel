@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use axum::{
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -110,6 +110,14 @@ fn worker_target(u: &User, headers: &HeaderMap) -> String {
 }
 async fn ui_asset(Path(name): Path<String>) -> Response {
     let (kind, bytes): (&str, &[u8]) = match name.as_str() {
+        "designer.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/designer.js"),
+        ),
+        "outcomes.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/outcomes.js"),
+        ),
         "figures.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/figures.js"),
@@ -179,6 +187,19 @@ async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
         json!({"user":{"id":u.id,"role":u.role,"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
         "templates":h.store.templates().map_err(db_error)?,"runs":runs,"reviewers":users,"adapters":adapters}),
     ))
+}
+async fn outcomes(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Query(filter): Query<crate::outcomes::Filter>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    filter.validate().map_err(bad)?;
+    let rows = h
+        .store
+        .outcomes(&u.id, u.role == Role::Admin, &u.read_owners, &filter)
+        .map_err(db_error)?;
+    Ok(Json(rows))
 }
 async fn import(
     State(h): State<Hub>,
@@ -418,6 +439,7 @@ pub async fn start() -> Result<()> {
             tokio::spawn(central_runner(h.clone(), client()?));
             let api = Router::new()
                 .route("/api/state", get(state))
+                .route("/api/outcomes", get(outcomes))
                 .route("/api/templates", post(import))
                 .route("/api/runs", post(launch))
                 .route("/api/runs/{id}", get(detail))

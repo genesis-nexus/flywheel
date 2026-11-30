@@ -41,6 +41,7 @@ fn receipt(body: &str) -> Receipt {
     Receipt {
         cost_cents: 2,
         artifact: Artifact {
+            repository: None,
             label: "Draft".into(),
             body: body.into(),
             url: None,

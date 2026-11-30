@@ -18,6 +18,8 @@ The library is the landing view in both consoles. A template picker and the sele
 
 Selecting a template changes its preview without navigating away. Up/down arrows move through desktop template choices. Forms collect launch parameters and review notes. The assigned reviewer can inspect artifacts before deciding. Missing adapters or insufficient step ceilings disable launch and explain which configuration needs attention.
 
+The designer places execution order and the step inspector side by side. The same sequence can be edited by drag, button or keyboard, and the rework target follows its agent. On phones the inspector sits beneath the sequence. The Outcomes view opens on PRs and provides stable repository and PR addresses. Its repository rail becomes a labeled selector on phones.
+
 Control feedback lasts roughly 100–180 ms. Selection and dialog transitions use a short displacement. Hairline figures respond to pointer input and active run indicators can play autonomously. Reduced motion disables playback, pointer-driven figures and transitional movement. Each retired figure is destroyed when its containing screen is replaced.
 
 ## Local assets and sources

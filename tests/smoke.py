@@ -257,6 +257,17 @@ def main():
                 assert result["spent_cents"] == 3
                 if adapter == "custom":
                     assert result["artifacts"][0]["artifact"]["url"].endswith("/pull/7")
+            filters = "/api/outcomes?repo=Example%2FWidgets&kind=pr&pr=7"
+            for base in (local, hub):
+                outcomes = api(base, filters, tokens["reviewer"])
+                assert outcomes["total"] == 1
+                row = outcomes["items"][0]
+                assert (row["repository"], row["pr"], row["run_id"]) == ("example/widgets", 7, result["id"])
+                assert row["ordinal"] == 0 and row["attempt"] == 1
+                assert api(base, filters.replace("Widgets", "Unknown"), tokens["editor"])["total"] == 0
+                hidden = api(base, filters, tokens["stranger"])
+                assert hidden["total"] == 0 and hidden["repositories"] == []
+                api(base, "/api/outcomes?pr=7", tokens["editor"], status=400)
             assert at(launch(id), "budget_blocked")["artifacts"] == []
             # Real one-shot worker in the Fargate execution mode, running on this host.
             cloud = launch("delivery", "fargate")

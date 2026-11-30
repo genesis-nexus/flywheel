@@ -36,7 +36,9 @@ The demo agent produces a deterministic evidence brief. Model-generated output i
 | `scripts/dev.py` | Two-console development launcher |
 | `tests/smoke.py` | End-to-end API and worker checks using temporary credentials and a temporary database |
 
-Choose **Create workflow** to edit a JSON definition. **Customize** starts from an existing pattern. Saving produces a new immutable template ID. Runs retain their definition, artifacts, spending and review history. For a custom agent, add a registry entry and reference its ID in an agent step. See the integration guide for a request and response example.
+In **Workflows**, choose **Create workflow** or **Customize**. Drag agent, evaluation and approval steps into execution order, then select each step to configure it. Use the move arrows with a keyboard or touch. Open **Workflow settings** to set the rework agent, budget and attempt limit. The **JSON** tab edits the same definition. **Save template** creates an immutable template you can launch from the library.
+
+Open **Outcomes** to find recorded pull requests by repository. Select a PR number to see the steps and attempts that referenced it. **View evidence** opens the originating run, including its review controls when a decision is due. Use **Copy view link** to share the current repository or PR view, for example `#/outcomes/acme/widgets` or `#/outcomes/acme/widgets/pull/7`. Both consoles apply the originating run's permissions. Choose **All outcomes** to include reports and unassigned artifacts.
 
 ## Verify
 

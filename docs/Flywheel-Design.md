@@ -35,12 +35,12 @@ flowchart TD
 | Area | Included in the scaffold | Next production increment |
 | --- | --- | --- |
 | Local and central access | Two consoles with shared state, distinct user and worker credentials, role checks, read grants and assigned reviewers | OIDC device flow, organization membership, workspace switching, role administration UI and credential rotation |
-| Workflow authoring | Editable JSON templates with configurable agent, evaluation and approval steps and a bounded rework edge | Visual editor, typed conditions, fan-out/join, subflows, schedules and compatibility migrations |
+| Workflow authoring | Drag-and-drop step designer with a JSON view, configurable agent, evaluation and approval steps, and a bounded rework edge | Typed conditions, fan-out/join, subflows, schedules and compatibility migrations |
 | Bring your own agent | Built-in deterministic agent, configurable OpenAI-compatible adapter, typed HTTP shim, Hermes config and Pi shim example | Published adapter SDK, version negotiation, capability discovery and conformance suite |
 | Browser and cloud workers | Playwright acceptance adapter, owner-scoped Fargate queue, one-shot Rust worker, ECS launcher and task-definition scaffold | Browser isolation profiles, durable dispatch scheduling, ECS failure reconciliation, worker heartbeats and fleet quotas |
 | Human decisions | Assigned inbox, due reminders in both UIs, approve/revise/reject, AI decision-brief template | Durable notification outbox, deduplicated external reminders, delegation and escalation schedules |
 | Cost | Integer-cent step reservations, per-run ceilings, per-owner allowances, fixed adapter charges and retained ambiguous reservations | Provider usage reconciliation, model-specific price cards, infrastructure cost attribution and period-based workspace limits |
-| Evaluation and outcomes | Rubric results per attempt, artifact text, HTTPS outcome links including PRs, feedback sent back to the agent | GitHub App for PR status, signed webhooks, richer graders, artifact storage and candidate-vs-baseline reports |
+| Evaluation and outcomes | Rubric results and evidence per attempt, a repository index with addressable PRs and reviewer feedback sent back to the agent | GitHub App for PR status, signed webhooks, richer graders, artifact storage and candidate-vs-baseline reports |
 
 ## Execution and recovery
 
@@ -97,6 +97,8 @@ Before onboarding multiple organizations, add a workspace ID to every domain rec
 | Workspace view | Primary question | Interaction |
 | --- | --- | --- |
 | Workflows | Which process should I run? | Inspect or customize a template, enter a brief, choose a target and reviewer |
+| Designer | How should this workflow run? | Drag steps into order, configure the selected step and rework target, then save a new template |
+| Outcomes | What did our workflows produce for this repository? | Select a repository or PR, inspect the originating attempt and open the external artifact |
 | Runs | What happened? | Inspect steps, evidence, artifacts, charged/reserved cost and the event history |
 | Approvals | What needs my decision? | Read the latest outcome, compare attempts and send actionable feedback |
 | Evaluation | Where did the workflow need rework? | Inspect rubric scores and findings by attempt, then open the source run |

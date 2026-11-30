@@ -65,6 +65,7 @@ fn demo(j: &Job) -> Artifact {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));
     }
     Artifact {
+        repository: None,
         label: format!("Review brief · attempt {}", j.attempt),
         body,
         url: None,
@@ -134,6 +135,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 serde_json::from_slice(&bytes).context("Adapter returned invalid JSON")?;
             match adapter {
                 Adapter::Openai { .. } => Artifact {
+                    repository: None,
                     label: format!("Agent output · attempt {}", j.attempt),
                     body: value
                         .pointer("/choices/0/message/content")
@@ -154,7 +156,80 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
         cost_cents: charge,
     })
 }
+pub fn valid_repository(value: &str) -> bool {
+    let Some((owner, repo)) = value.split_once('/') else {
+        return false;
+    };
+    !owner.is_empty()
+        && owner.len() <= 100
+        && !repo.is_empty()
+        && repo.len() <= 100
+        && !matches!(repo, "." | "..")
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+fn github_target(link: &str) -> Option<(String, Option<u32>)> {
+    let url = Url::parse(link).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("github.com")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    let mut parts = url.path_segments()?;
+    let repo = format!("{}/{}", parts.next()?, parts.next()?);
+    if !valid_repository(&repo) {
+        return None;
+    }
+    let section = parts.next().unwrap_or("");
+    if !matches!(
+        section,
+        "" | "pull" | "tree" | "blob" | "commit" | "releases" | "issues" | "actions" | "compare"
+    ) {
+        return None;
+    }
+    let pr = if section == "pull" {
+        parts
+            .next()
+            .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|n| *n > 0)
+    } else {
+        None
+    };
+    Some((repo.to_ascii_lowercase(), pr))
+}
+pub fn artifact_repository(a: &Artifact) -> (Option<String>, Option<u32>) {
+    if let Some((repo, pr)) = a.url.as_deref().and_then(github_target) {
+        return (Some(repo), pr);
+    }
+    (
+        a.repository
+            .as_ref()
+            .filter(|r| valid_repository(r))
+            .map(|r| r.to_ascii_lowercase()),
+        None,
+    )
+}
 pub fn validate_artifact(a: &Artifact) -> Result<()> {
+    if let Some(repo) = &a.repository {
+        ensure!(
+            valid_repository(repo),
+            "Use owner/repository for the repository field"
+        );
+        if let Some((inferred, _)) = a.url.as_deref().and_then(github_target) {
+            ensure!(
+                repo.eq_ignore_ascii_case(&inferred),
+                "Artifact URL and repository disagree"
+            );
+        }
+    }
     ensure!(
         !a.body.trim().is_empty()
             && a.body.len() <= 32000

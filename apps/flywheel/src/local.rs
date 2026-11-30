@@ -32,7 +32,8 @@ async fn forward(
         )
             .into_response();
     };
-    let url = format!("{}{}", link.base, uri.path());
+    let target = uri.path_and_query().map_or(uri.path(), |v| v.as_str());
+    let url = format!("{}{}", link.base, target);
     let request = link
         .client
         .request(method, url)
@@ -140,6 +141,7 @@ pub fn routes() -> Result<Router> {
     }
     Ok(Router::new()
         .route("/api/state", get(forward))
+        .route("/api/outcomes", get(forward))
         .route("/api/templates", post(forward))
         .route("/api/runs", post(forward))
         .route("/api/runs/{id}", get(forward))
