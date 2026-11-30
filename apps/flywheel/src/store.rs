@@ -58,7 +58,7 @@ impl Store {
         }
         Ok(Self(Mutex::new(db)))
     }
-    fn tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+    pub(crate) fn tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
         let mut db = self
             .0
             .lock()
@@ -87,6 +87,9 @@ impl Store {
     pub fn import(&self, id: &str, w: &Workflow) -> Result<()> {
         w.validate()?;
         self.tx(|tx| {
+            for step in &w.steps {
+                crate::resources::instructions(tx, step)?;
+            }
             tx.execute(
                 "INSERT INTO templates(id,definition) VALUES(?,?)",
                 params![id, serde_json::to_string(w)?],
@@ -170,7 +173,11 @@ impl Store {
                     |row| row.get(0),
                 )?;
                 let available_cents = budget(&run.owner).saturating_sub(used);
-                let next = run.claim(now, available_cents);
+                let mut next = run.claim(now, available_cents);
+                if let Some(job) = &mut next {
+                    job.instruction =
+                        crate::resources::instructions(tx, &run.workflow.steps[run.cursor])?;
+                }
                 write(tx, &run)?;
                 if next.is_some() {
                     return Ok(next);

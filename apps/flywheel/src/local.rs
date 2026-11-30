@@ -141,6 +141,7 @@ pub fn routes() -> Result<Router> {
     }
     Ok(Router::new()
         .route("/api/state", get(forward))
+        .route("/api/resources", get(forward).post(forward))
         .route("/api/outcomes", get(forward))
         .route("/api/templates", post(forward))
         .route("/api/runs", post(forward))

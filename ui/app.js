@@ -1,3 +1,4 @@
+import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute } from "./assets/outcomes.js";
 import {
@@ -56,6 +57,7 @@ const pages = {
   Workflows: "grid",
   Runs: "runs",
   Outcomes: "branch",
+  "Agent Hub": "layers",
   Approvals: "review",
   Evaluation: "eval",
 };
@@ -287,14 +289,14 @@ function inspector(t) {
     [, fig] = styleFor(t.id),
     needs = missing(w);
   const note = needs.length
-    ? `Register ${needs.join(", ")} to run this template.`
+    ? `Register ${needs.join(", ")} or choose an available runtime in Configure run.`
     : !canFund(w)
-      ? "The configured adapter charge exceeds a step ceiling. Customize the template to launch."
+      ? "A runtime exceeds its step ceiling. Select an eligible runtime or customize the ceiling."
       : "";
   return `<div class="inspector-main">
     <div class="inspector-copy"><h2 id="selected-name">${esc(w.name)}</h2><p>${esc(w.description)}</p>
       <dl class="specs"><div><dt>Run ceiling</dt><dd>${money(w.budget_cents)}</dd></div><div><dt>Attempt limit</dt><dd>${w.max_attempts}</dd></div></dl>
-      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'disabled aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}</div>
+      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}</div>
     </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
     ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
     <div class="sequence"><h3>Workflow steps <span>${String(w.steps.length).padStart(2, "0")}</span></h3>${flow(w)}</div>`;
@@ -399,6 +401,7 @@ function render(animate = false) {
   const restoreFilter = active?.id === "filter";
   const restoreTemplate = active?.dataset.template;
   shell();
+  if (page === "Agent Hub" && v.querySelector("#agent-hub")) return;
   refreshOutcomes = null;
   v.innerHTML =
     page === "Workflows"
@@ -412,7 +415,10 @@ function render(animate = false) {
           ? approvalsView()
           : page === "Outcomes"
             ? heading("Outcomes", "Find pull requests and artifacts by repository, then inspect the run that produced them.") + '<div id="outcome-view"><p class="loading">Loading outcomes…</p></div>'
-            : evaluationsView();
+            : page === "Agent Hub"
+              ? heading("Agent Hub", "Manage the prompts and skills available to workflow authors.") + '<div id="agent-hub" aria-label="Agent Hub resources">Loading resources…</div>'
+              : evaluationsView();
+  if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart()});
   if (page === "Outcomes") {
     refreshOutcomes = mountOutcomes($("#outcome-view"), {api, esc, icon, stamp, inspect: inspectOutcome});
   }
@@ -433,11 +439,11 @@ function render(animate = false) {
 }
 function routePage() {
   if (readOutcomeRoute(location.hash)) return "Outcomes";
-  return Object.keys(pages).find(p => location.hash === "#/" + p.toLowerCase()) || "Workflows";
+  return Object.keys(pages).find(p => location.hash === "#/" + p.toLowerCase().replaceAll(" ", "-")) || "Workflows";
 }
 function navigate(dest) {
   if (!Object.hasOwn(pages, dest)) return;
-  const hash = "#/" + dest.toLowerCase();
+  const hash = "#/" + dest.toLowerCase().replaceAll(" ", "-");
   if (location.hash !== hash) location.hash = hash;
   else {
     page = dest;
@@ -515,14 +521,27 @@ function launch(id) {
     <form id="launch" data-id="${esc(id)}"><label>Run brief<textarea name="brief" maxlength="8000" placeholder="Describe the outcome you need…" required></textarea></label>
     <div class="grid2"><label>Execution target<select name="target"><option value="central">Central runner</option>${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
+    <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
+      if(s.kind !== "agent") return "";
+      const options=[...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])].map(key=>{
+        const registered=Object.hasOwn(state.adapters,key);
+        const fits=registered && state.adapters[key]<=s.ceiling_cents;
+        const names={hermes:"Hermes",pi:"Pi",opencode:"OpenCode",demo:"Demo"};
+        return `<option value="${esc(key)}" ${key===s.adapter ? "selected" : ""} ${fits ? "" : "disabled"}>${esc(Object.hasOwn(names,key) ? names[key] : key)}${!registered ? " · setup required" : !fits ? " · exceeds ceiling" : ""}</option>`;
+      }).join("");
+      return `<label>${esc(s.name)}<select data-step-runtime="${i}">${options}</select></label>`;
+    }).join("")}</fieldset>
     <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
     <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
   );
+  $("#launch").onchange = () => {
+    $("#launch .primary").disabled = [...$("#launch").querySelectorAll("[data-step-runtime]")].some(el=>el.selectedOptions[0]?.disabled);
+  };
   if (mode === "Local" && state.user.has_runner)
     $("#launch").elements.target.value = "local";
   $("#launch textarea").focus({ preventScroll: true });
 }
-function edit(id) {
+async function edit(id) {
   if (!canStart()) return;
   const template = state.templates.find(t => t.id === id);
   const w = template ? structuredClone(template.workflow) : {
@@ -531,7 +550,17 @@ function edit(id) {
   };
   if (template) w.name += " copy";
   modal("Workflow designer", '<div id="workflow-designer"></div>', "designer");
-  designer = mountDesigner($("#workflow-designer"), w, state.adapters, {esc,icon});
+  const root = $("#workflow-designer");
+  root.textContent = "Loading agent settings…";
+  try {
+    const revisions = await api("resources");
+    if (root.isConnected) designer = mountDesigner(root, w, state.adapters, {esc, icon, revisions});
+  } catch (e) {
+    if (root.isConnected) {
+      root.textContent = "";
+      $("#modal-error").textContent = e.message;
+    }
+  }
 }
 function evidence(r) {
   if (!r.artifacts.length)
@@ -704,7 +733,8 @@ document.addEventListener("submit", async (e) => {
   try {
     let next, created, changedRun;
     if (form.id === "launch")
-      next = (await api("runs", { template_id: form.dataset.id, ...fields }))
+      next = (await api("runs", { template_id: form.dataset.id, ...fields,
+        runtimes: Object.fromEntries([...form.querySelectorAll("[data-step-runtime]")].map(el=>[el.dataset.stepRuntime,el.value])) }))
         .id;
     if (form.id === "import")
       created = (await api("templates", designer())).id;

@@ -21,5 +21,11 @@
     "endpoint": "http://127.0.0.1:7410/pi",
     "key_env": "FLYWHEEL_SHIM_TOKEN",
     "charge_cents": 5
+  },
+  "opencode": {
+    "type": "http",
+    "endpoint": "http://127.0.0.1:7410/opencode",
+    "key_env": "FLYWHEEL_SHIM_TOKEN",
+    "charge_cents": 5
   }
 }

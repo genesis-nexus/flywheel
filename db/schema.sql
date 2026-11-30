@@ -34,3 +34,18 @@ CREATE TABLE IF NOT EXISTS outcomes (
 );
 CREATE INDEX IF NOT EXISTS outcomes_repo_pr ON outcomes(repository, pr_number, produced_at DESC);
 CREATE INDEX IF NOT EXISTS outcomes_recent ON outcomes(produced_at DESC, id DESC);
+
+CREATE TABLE IF NOT EXISTS resources (
+    revision TEXT PRIMARY KEY,
+    resource_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('prompt','skill')),
+    name TEXT NOT NULL,
+    body TEXT NOT NULL,
+    archived INTEGER NOT NULL DEFAULT 0,
+    author TEXT NOT NULL,
+    UNIQUE(resource_id,version)
+);
+INSERT OR IGNORE INTO resources VALUES
+ ('prompt-evidence-v1','prompt-evidence',1,'prompt','Evidence brief','Explain the objective, deliverable, and evidence. Identify anything that still needs verification.',0,'Flywheel'),
+ ('skill-review-v1','skill-review',1,'skill','Review checklist','Check the proposed change against its acceptance criteria. Cite the supporting evidence and call out gaps.',0,'Flywheel');

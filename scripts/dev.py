@@ -35,11 +35,19 @@ def main():
         type=Path,
         help="Merge trusted adapter definitions into the development registry",
     )
+    parser.add_argument("--runtime", action="append", default=[], choices=["hermes", "pi", "opencode"],
+                        help="Enable an installed agent runtime (repeatable)")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
     parser.add_argument("--adapter-port", type=int, default=7410)
     args = parser.parse_args()
+    runtimes = list(dict.fromkeys(args.runtime))
+    for runtime in runtimes:
+        if runtime == "hermes" and not os.environ.get("HERMES_API_SERVER_KEY"):
+            parser.error("Set HERMES_API_SERVER_KEY and start your Hermes API server")
+        if runtime in ("pi", "opencode") and not shutil.which(runtime):
+            parser.error(f"Install and authenticate {runtime} before enabling it")
     if args.with_browser:
         try:
             import playwright.sync_api  # noqa: F401
@@ -81,6 +89,12 @@ def main():
         )
     creds = json.loads(keys.read_text())
     registry = {"demo": {"type": "demo"}}
+    runtime_defaults = json.loads((ROOT / "examples/adapters.json").read_text())
+    shim_routes = [r for r in runtimes if r in ("pi", "opencode")]
+    for runtime in runtimes:
+        registry[runtime] = runtime_defaults[runtime].copy()
+        if runtime in shim_routes:
+            registry[runtime]["endpoint"] = f"http://127.0.0.1:{args.adapter_port}/{runtime}"
     if args.adapters:
         registry.update(json.loads(args.adapters.read_text()))
     if args.with_browser:
@@ -116,16 +130,12 @@ def main():
 
     try:
         if args.with_browser:
-            start(
-                [
-                    sys.executable,
-                    str(ROOT / "examples/shim.py"),
-                    "--port",
-                    str(args.adapter_port),
-                    "--enable",
-                    "browser",
-                ]
-            )
+            shim_routes.append("browser")
+        if shim_routes:
+            command = [sys.executable, str(ROOT / "examples/shim.py"), "--port", str(args.adapter_port)]
+            for route in shim_routes:
+                command.extend(["--enable", route])
+            start(command)
         start(
             [str(binary), "hub"],
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),

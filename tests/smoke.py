@@ -100,7 +100,25 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
+def check_cli_shims():
+    import importlib.util
+    from unittest.mock import patch
+
+    spec = importlib.util.spec_from_file_location("flywheel_shim", ROOT / "examples/shim.py")
+    shim = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shim)
+    job = dict(instruction="Pinned instruction", brief="Review inventory", feedback="Include evidence", previous=None)
+    for runtime in ("pi", "opencode"):
+        with patch.object(shim.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="CLI evidence")) as run:
+            result = shim.cli_artifact(runtime, job)
+            assert result["body"] == "CLI evidence"
+            args, kwargs = run.call_args
+            assert args[0][0] == runtime and json.loads(kwargs["input"]) == job
+            assert kwargs["check"] and kwargs["timeout"] == 60
+
+
 def main():
+    check_cli_shims()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         hub_port = port()
@@ -235,6 +253,30 @@ def main():
                 403,
             )
             api(hub, "/api/templates", tokens["viewer"], r["workflow"], 403)
+            draft = {"kind": "skill", "name": "Release check", "body": "Pinned release checklist"}
+            api(local, "/api/resources", tokens["viewer"], draft, 403)
+            api(hub, "/api/resources", tokens["reviewer"], draft, 403)
+            old = api(local, "/api/resources", tokens["editor"], draft)["revision"]
+            replacement = dict(draft, parent=old, body="Updated release checklist")
+            current = api(hub, "/api/resources", tokens["admin"], replacement)["revision"]
+            api(local, "/api/resources", tokens["editor"], replacement, 409)
+            api(local, "/api/resources", tokens["editor"], dict(replacement, parent=current, archived=True))
+            entries = api(hub, "/api/resources", tokens["viewer"])
+            assert any(v["revision"] == old and v["body"] == draft["body"] for v in entries)
+            w = json.loads(json.dumps(r["workflow"]))
+            w["steps"][0].update(prompt="prompt-evidence-v1", skills=[old], adapter="pi")
+            template = api(hub, "/api/templates", tokens["editor"], w)["id"]
+            launch_args = dict(template_id=template, brief="Verify resource revisions", reviewer="reviewer", target="central")
+            api(hub, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"1":"demo"}), 400)
+            api(hub, "/api/runs", tokens["editor"], launch_args, 400)
+            changed = api(local, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":"demo"}))
+            recorded = at(changed, "review")
+            evidence = recorded["artifacts"][0]["artifact"]["body"]
+            assert draft["body"] in evidence and replacement["body"] not in evidence
+            assert "Identify anything that still needs verification." in evidence
+            assert recorded["workflow"]["steps"][0]["adapter"] == "demo"
+            w["steps"][0]["skills"] = ["prompt-evidence-v1"]
+            api(hub, "/api/templates", tokens["editor"], w, 400)
             review(r, "revise", "Include release evidence")
             v = at(r, "review")
             assert (

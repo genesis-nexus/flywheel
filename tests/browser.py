@@ -19,7 +19,22 @@ def verify(project_root, local, hub, tokens):
             page.on("pageerror", lambda error: errors.append(str(error)))
 
         editor.goto(local + "/#token=" + tokens["editor"])
+        editor.get_by_role("button", name="Agent Hub", exact=True).click()
+        editor.get_by_role("button", name="New prompt", exact=True).click()
+        editor.get_by_label("Name", exact=True).fill("Release summary")
+        editor.get_by_label("Prompt text").fill("Summarize release evidence.")
+        editor.get_by_role("button", name="Save revision").click()
+        expect(editor.get_by_role("heading", name="Release summary")).to_be_visible()
+        editor.get_by_role("button", name="Skills", exact=True).click()
+        expect(editor.get_by_role("heading", name="Review checklist")).to_be_visible()
+        editor.get_by_role("button", name="Workflows", exact=True).click()
         editor.get_by_role("button", name="Customize", exact=True).click()
+        picker = editor.get_by_label("Agent runtime", exact=True)
+        for runtime in ("hermes", "pi", "opencode", "demo"):
+            picker.select_option(runtime)
+            expect(picker).to_have_value(runtime)
+        editor.get_by_label("Managed prompt").select_option(label="Release summary · v1")
+        editor.get_by_label("Review checklist · v1").check()
         editor.get_by_label("Workflow name", exact=True).fill("Browser verification")
         rows = editor.locator(".design-step")
         editor.locator("button[data-kind=agent]").drag_to(rows.nth(1), target_position={"x": 40, "y": 2})
@@ -31,6 +46,8 @@ def verify(project_root, local, hub, tokens):
         editor.get_by_role("button", name="JSON", exact=True).click()
         definition = json.loads(editor.get_by_label("Workflow definition").input_value())
         assert [s["kind"] for s in definition["steps"]] == ["agent", "evaluate", "agent", "approval"]
+        assert definition["steps"][0]["prompt"]
+        assert definition["steps"][0]["skills"] == ["skill-review-v1"]
         assert definition["steps"][definition["rework_from"]]["name"] == "Prepare change proposal"
         editor.get_by_role("button", name="Canvas", exact=True).click()
         editor.get_by_role("button", name="Save template", exact=True).click()

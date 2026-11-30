@@ -9,8 +9,12 @@ const clock = () => Math.floor(Date.now()/1000);
 let nextTicket = 0;
 const workspace = {
   user:{id:"preview",role:"editor",has_runner:true,has_cloud:false,budget_cents:5000},
-  reviewers:["preview"],adapters:{demo:0},templates:PREVIEW_TEMPLATES,runs:[],
+  reviewers:["preview"],adapters:{demo:0,hermes:0,pi:0,opencode:0},templates:PREVIEW_TEMPLATES,runs:[],
 };
+const sampleResources = [
+  {revision:"prompt-evidence-v1",resource_id:"prompt-evidence",version:1,kind:"prompt",name:"Evidence brief",body:"Describe the objective, deliverable and evidence.",archived:false,author:"Flywheel"},
+  {revision:"skill-review-v1",resource_id:"skill-review",version:1,kind:"skill",name:"Review checklist",body:"Check the change against its acceptance criteria.",archived:false,author:"Flywheel"},
+];
 function sampleRun(template, brief, target) {
   return {
     id:"preview-"+ ++nextTicket, template_id:template.id, workflow:structuredClone(template.workflow),
@@ -26,7 +30,7 @@ function advanceSample(r) {
     if(s.kind==="agent") {
       r.artifacts.push({step:r.cursor,attempt:r.attempt,artifact:{
         label:`Sample brief · attempt ${r.attempt}`,
-        body:`Objective\n${r.brief}\n\nDeliverable\n${s.instruction}\n\nEvidence\nThe preview records each attempt and its reviewer feedback.\n${r.feedback}`,
+        body:`Objective\n${r.brief}\n\nDeliverable\n${[s.prompt,...(s.skills||[])].filter(Boolean).map(id=>sampleResources.find(v=>v.revision===id)?.body).concat(s.instruction).join("\n\n")}\n\nEvidence\nThe preview records each attempt and its reviewer feedback.\n${r.feedback}`,
         url:null,
       }});
     } else {
@@ -80,6 +84,14 @@ async function fetch(path,options={}) {
   if(url.pathname==="/mode") return reply({mode:"Local"});
   if(!sessionStorage.getItem("fw-token"))return reply({error:"Sign in to the preview."},401);
   if(parts[1]==="state")return reply(workspace);
+  if(parts[1]==="resources"){
+    if(!data)return reply(sampleResources);
+    const parent=sampleResources.find(r=>r.revision===data.parent);
+    if(data.parent && (!parent || sampleResources.some(r=>r.resource_id===parent.resource_id && r.version>parent.version)))return reply({error:"Reopen the latest revision."},409);
+    const revision="revision-"+ ++nextTicket;
+    sampleResources.unshift({...data,revision,author:"preview",resource_id:parent?.resource_id || revision,version:(parent?.version || 0)+1});
+    return reply({revision});
+  }
   if(parts[1]==="outcomes")return reply(sampleOutcomes(url.searchParams));
   if(parts[1]==="templates"&&data) {
     const id="template-"+ ++nextTicket;
@@ -88,6 +100,7 @@ async function fetch(path,options={}) {
   if(parts[1]==="runs" && !parts[2] && data) {
     const t=workspace.templates.find(v=>v.id===data.template_id);
     const r=sampleRun(t,data.brief,data.target);
+    for(const [i,runtime] of Object.entries(data.runtimes || {})) r.workflow.steps[i].adapter=runtime;
     workspace.runs.unshift(r);advanceSample(r);return reply(r);
   }
   const r=workspace.runs.find(v=>v.id===parts[2]);

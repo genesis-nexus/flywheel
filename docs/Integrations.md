@@ -22,6 +22,16 @@ python3 scripts/dev.py --adapters examples/adapters.json
 
 Supply `MODEL_API_KEY` in the environment and replace the example model ID before launching **Assisted delivery review**. To use Hermes, enable its API server and set `HERMES_API_SERVER_KEY` to the configured server key. The example points at its default API base and advertised model name. Customize a template to use `hermes` and a ceiling at least as large as its flat charge. Check the resulting tool profile and execution permissions on the Hermes side. [Hermes API server](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server)
 
+## Runtime selection and shared instructions
+
+The development launcher accepts repeated `--runtime hermes|pi|opencode` arguments. Hermes uses its configured OpenAI-compatible API. Pi and OpenCode share the launcher's authenticated loopback shim. OpenCode receives a one-shot request through `opencode run --agent plan`; Pi uses its existing print-mode adapter. The worker passes the assembled instruction, brief, previous artifact and reviewer feedback on stdin. Configure provider credentials on the runtime host. A registered runtime shows its configured charge. The operator configures local and cloud worker registries separately. [OpenCode CLI](https://opencode.ai/docs/cli/)
+
+The example registry charges 10 cents for Hermes and 5 cents for Pi or OpenCode per agent step. To change these accounting values or use another endpoint, supply your own registry with `--adapters`. Named runtimes continue to use the normal queue, lease, budget and evidence paths.
+
+`GET /api/resources` returns the workspace's prompt and skill revisions, including archived revisions. Editors and admins publish with `POST /api/resources` and a body containing `kind`, `name` and `body`. To edit, archive or restore a resource, include its latest `revision` as `parent` and set `archived` as desired. A stale parent returns HTTP 409. Both consoles use the central SQLite store.
+
+Agent steps can include a `prompt` revision ID and a `skills` array of revision IDs. The hub resolves the selected prompt, skills in stored order and step-specific instruction before handing a job to a worker. Skills are portable instruction text. Existing templates and historical runs retain their selected IDs. For one-off runtime selection, `POST /api/runs` accepts a `runtimes` map from zero-based agent step position to registered adapter ID. Each override is recorded in that run's workflow snapshot.
+
 ## Bring your own agent or provider shim
 
 A workflow step contains an adapter ID, instruction and maximum reservation. Register a trusted `http` adapter with a fixed `endpoint`, optional `key_env` and a `charge_cents` value. The same adapter ID must be configured on the hub and the executing runner. Central execution uses the hub registry. Local workers advertise the adapter IDs they support. A run stays queued until a matching worker is available.

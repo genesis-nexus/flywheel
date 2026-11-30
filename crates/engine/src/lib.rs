@@ -21,6 +21,10 @@ pub enum Step {
         name: String,
         adapter: String,
         instruction: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        skills: Vec<String>,
         ceiling_cents: u32,
     },
     Evaluate {
@@ -69,12 +73,17 @@ impl Workflow {
                 Step::Agent {
                     adapter,
                     instruction,
+                    prompt,
+                    skills,
                     ..
                 } => {
                     ensure!(
                         !adapter.trim().is_empty()
                             && adapter.len() <= 80
-                            && !instruction.trim().is_empty()
+                            && (!instruction.trim().is_empty() || prompt.is_some())
+                            && skills.len() <= 8
+                            && skills.iter().collect::<std::collections::BTreeSet<_>>().len()
+                                == skills.len()
                             && instruction.len() <= 8000,
                         "Invalid agent configuration"
                     );

@@ -110,6 +110,10 @@ fn worker_target(u: &User, headers: &HeaderMap) -> String {
 }
 async fn ui_asset(Path(name): Path<String>) -> Response {
     let (kind, bytes): (&str, &[u8]) = match name.as_str() {
+        "hub.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/hub.js"),
+        ),
         "designer.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/designer.js"),
@@ -201,6 +205,26 @@ async fn outcomes(
         .map_err(db_error)?;
     Ok(Json(rows))
 }
+async fn resources(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+) -> Api<Vec<crate::resources::Revision>> {
+    principal(&h, &headers, false)?;
+    Ok(Json(crate::resources::list(&h.store).map_err(db_error)?))
+}
+async fn save_resource(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Json(change): Json<crate::resources::Change>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    if !u.role.start() {
+        return Err(denied());
+    }
+    change.validate().map_err(bad)?;
+    let revision = crate::resources::save(&h.store, change, &u.id).map_err(conflict)?;
+    Ok(Json(json!({"revision": revision})))
+}
 async fn import(
     State(h): State<Hub>,
     headers: HeaderMap,
@@ -212,7 +236,7 @@ async fn import(
     }
     workflow.validate().map_err(bad)?;
     let id = Uuid::new_v4().to_string();
-    h.store.import(&id, &workflow).map_err(db_error)?;
+    h.store.import(&id, &workflow).map_err(bad)?;
     Ok(Json(json!({"id":id})))
 }
 #[derive(Deserialize)]
@@ -222,6 +246,8 @@ struct Launch {
     brief: String,
     reviewer: String,
     target: String,
+    #[serde(default)]
+    runtimes: std::collections::BTreeMap<usize, String>,
 }
 async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>) -> Api<Run> {
     let u = principal(&h, &headers, false)?;
@@ -242,7 +268,7 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
     {
         return Err(bad("Unknown reviewer"));
     }
-    let w = h
+    let mut w = h
         .store
         .templates()
         .map_err(db_error)?
@@ -250,6 +276,12 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         .find(|v| v.id == l.template_id)
         .ok_or_else(|| bad("Unknown template"))?
         .workflow;
+    for (index, runtime) in l.runtimes {
+        let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
+            return Err(bad("Runtime overrides require an agent step"));
+        };
+        *adapter = runtime;
+    }
     for step in &w.steps {
         if let Step::Agent {
             adapter,
@@ -439,6 +471,7 @@ pub async fn start() -> Result<()> {
             tokio::spawn(central_runner(h.clone(), client()?));
             let api = Router::new()
                 .route("/api/state", get(state))
+                .route("/api/resources", get(resources).post(save_resource))
                 .route("/api/outcomes", get(outcomes))
                 .route("/api/templates", post(import))
                 .route("/api/runs", post(launch))

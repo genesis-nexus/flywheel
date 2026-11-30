@@ -18,7 +18,7 @@ function readDefinition(raw) {
   return w;
 }
 
-export function mountDesigner(root, initial, adapters, {esc, icon}) {
+export function mountDesigner(root, initial, adapters, {esc, icon, revisions}) {
   let workflow = structuredClone(initial);
   let selected = workflow.steps[0];
   let rework = workflow.steps[workflow.rework_from];
@@ -37,8 +37,23 @@ export function mountDesigner(root, initial, adapters, {esc, icon}) {
     const s = selected, kind = TYPES[s.kind];
     let fields = field("Step name", "name", s.name, {limit: 100});
     if (s.kind === "agent") {
-      fields += `<label>Agent adapter<input data-scope="step" data-field="adapter" list="registered-agents" value="${esc(s.adapter)}"></label>
-        <datalist id="registered-agents">${Object.keys(adapters).map(a => `<option value="${esc(a)}"></option>`).join("")}</datalist>`;
+const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
+      const runtimes = new Set(["hermes","pi","opencode",...Object.keys(adapters),s.adapter]);
+      const runtimeOptions = [...runtimes].map(id=>`<option value="${esc(id)}" ${id===s.adapter ? "selected" : ""}>${esc(Object.hasOwn(names,id) ? names[id] : id)}${Object.hasOwn(adapters,id) ? "" : " · setup required"}</option>`).join("");
+      const setup = !Object.hasOwn(adapters,s.adapter);
+      fields += `<label for="step-runtime">Agent runtime</label><select id="step-runtime" data-runtime>${runtimeOptions}</select>
+        <p class="hint">${setup ? "Configure this runtime on the hub and worker before launch." : `Registered charge: ${adapters[s.adapter]}¢ per step.`}</p>`;
+      const latest = new Map();
+      for(const r of revisions) {
+        if(!latest.has(r.resource_id) || latest.get(r.resource_id).version<r.version)latest.set(r.resource_id,r);
+      }
+      const selectedSkills = s.skills || [];
+      const available = revisions.filter(r=>(latest.get(r.resource_id)===r && !r.archived) || s.prompt===r.revision || selectedSkills.includes(r.revision));
+      const caption = r=>`${esc(r.name)} · v${r.version}`;
+      fields += `<label for="step-prompt">Managed prompt</label><select id="step-prompt" data-prompt><option value="">None</option>${available.filter(r=>r.kind==="prompt").map(r=>`<option value="${esc(r.revision)}" ${r.revision===s.prompt ? "selected" : ""}>${caption(r)}</option>`).join("")}</select>`;
+      const skills = available.filter(r=>r.kind==="skill").map(r=>`<label><input type="checkbox" data-skill="${esc(r.revision)}" ${selectedSkills.includes(r.revision) ? "checked" : ""}>${caption(r)}</label>`).join("");
+      fields += `<fieldset class="skill-options"><legend>Skills</legend>${skills || '<small>Create a skill in Agent Hub.</small>'}</fieldset>`;
+
       fields += field("Instruction", "instruction", s.instruction, {type: "area", limit: 8000});
       fields += field("Step ceiling (cents)", "ceiling_cents", s.ceiling_cents, {type: "number"});
     } else if (s.kind === "evaluate") {
@@ -133,7 +148,17 @@ export function mountDesigner(root, initial, adapters, {esc, icon}) {
     error("");
   };
   root.onchange = e => {
-    if (e.target.hasAttribute("data-loop")) {
+    const el=e.target;
+    if (el.hasAttribute("data-runtime")) {
+      selected.adapter=el.value;
+      paint(); find("[data-runtime]").focus();
+    } else if (el.hasAttribute("data-prompt")) {
+      if(el.value) selected.prompt=el.value; else delete selected.prompt;
+    } else if (el.dataset.skill) {
+      const skills=selected.skills || [];
+      if (el.checked && skills.length>=8) {el.checked=false; error("Choose up to eight skills.");return;}
+      selected.skills=el.checked ? [...skills,el.dataset.skill] : skills.filter(id=>id!==el.dataset.skill);
+    } else if (e.target.hasAttribute("data-loop")) {
       rework = workflow.steps[Number(e.target.value)];
       paint(); find("[data-loop]").focus();
     }

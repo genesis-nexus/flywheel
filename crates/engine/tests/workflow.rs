@@ -9,6 +9,8 @@ fn workflow() -> Workflow {
                 name: "Draft".into(),
                 adapter: "demo".into(),
                 instruction: "Build evidence".into(),
+                prompt: None,
+                skills: vec![],
                 ceiling_cents: 3,
             },
             Step::Evaluate {

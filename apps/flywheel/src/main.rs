@@ -1,6 +1,7 @@
 mod config;
 mod local;
 mod outcomes;
+mod resources;
 mod server;
 mod store;
 #[tokio::main]

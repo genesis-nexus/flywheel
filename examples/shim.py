@@ -33,20 +33,26 @@ def browser_artifact(job):
     }
 
 
-def pi_artifact(job):
+CLI_COMMANDS = {
+    "pi": ["pi", "--print", "--no-tools", "--no-session"],
+    "opencode": ["opencode", "run", "--agent", "plan"],
+}
+
+
+def cli_artifact(runtime, job):
     prompt = json.dumps(
         {k: job[k] for k in ["instruction", "brief", "feedback", "previous"]},
         ensure_ascii=False,
     )
     result = subprocess.run(
-        ["pi", "--print", "--no-tools", "--no-session"],
+        CLI_COMMANDS[runtime],
         input=prompt,
         text=True,
         capture_output=True,
         timeout=60,
         check=True,
     )
-    return {"label": "Pi review brief", "body": result.stdout.strip(), "url": None}
+    return {"label": {"pi": "Pi review brief", "opencode": "OpenCode review brief"}[runtime], "body": result.stdout.strip(), "url": None}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -74,7 +80,7 @@ class Handler(BaseHTTPRequestHandler):
             if request["protocol"] != "flywheel.agent.v1":
                 return self.reply(400, {"error": "Unsupported protocol"})
             job = request["job"]
-            artifact = {"browser": browser_artifact, "pi": pi_artifact}[route](job)
+            artifact = browser_artifact(job) if route == "browser" else cli_artifact(route, job)
             return self.reply(200, {"artifact": artifact})
         except Exception as exc:
             print(f"Adapter failure: {type(exc).__name__}", flush=True)
@@ -85,7 +91,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
-        "--enable", choices=["browser", "pi"], action="append", required=True
+        "--enable", choices=["browser", *CLI_COMMANDS], action="append", required=True
     )
     args = parser.parse_args()
     token = os.environ.get("FLYWHEEL_SHIM_TOKEN", "")

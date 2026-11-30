@@ -42,6 +42,20 @@ Open **Outcomes** to find recorded pull requests by repository. Select a PR numb
 
 To open the same interface offline with sample outcomes, run `python3 scripts/preview.py Flywheel-Preview.html` and open the generated file. Sample runs and reviews last for the current page session.
 
+## Agent runtimes, prompts and skills
+
+Open **Agent Hub** in either console to create, revise, archive or restore a shared prompt or skill. Editors and admins can publish revisions. Other signed-in users can browse them and inspect their history. A skill contains reusable Markdown or plain-text instructions. Workflow authors can attach one prompt and up to eight skills per agent step. Previously saved templates keep their pinned versions.
+
+In **Workflows → Customize**, select an agent step and use **Agent runtime** to choose Hermes, Pi, OpenCode, Demo or a registered adapter. Set the step ceiling and run budget for the chosen runtime. **Configure run → Agent runtimes** can override each step for a single run within its existing ceiling.
+
+With your preferred runtimes installed and authenticated, enable them when starting Flywheel:
+
+```sh
+python3 scripts/dev.py --runtime hermes --runtime pi --runtime opencode
+```
+
+Pass only the flags you need. Hermes requires its running API server and `HERMES_API_SERVER_KEY`. Pi and OpenCode require their executables on `PATH`. The picker marks unregistered runtimes as requiring setup. See [runtime configuration](docs/Integrations.md) for adapter settings and charges.
+
 ## Verify
 
 ```sh
