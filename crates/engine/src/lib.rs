@@ -82,7 +82,10 @@ impl Workflow {
                             && adapter.len() <= 80
                             && (!instruction.trim().is_empty() || prompt.is_some())
                             && skills.len() <= 8
-                            && skills.iter().collect::<std::collections::BTreeSet<_>>().len()
+                            && skills
+                                .iter()
+                                .collect::<std::collections::BTreeSet<_>>()
+                                .len()
                                 == skills.len()
                             && instruction.len() <= 8000,
                         "Invalid agent configuration"
