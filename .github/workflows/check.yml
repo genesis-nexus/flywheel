@@ -21,4 +21,19 @@ jobs:
       - run: cargo +1.90.0 clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +1.90.0 test --locked --workspace
       - run: cargo +1.90.0 build --locked
+      - name: Install Chromium for browser checks
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
       - run: python tests/smoke.py
+        env:
+          FLYWHEEL_BROWSER_TEST: ${{ runner.os == 'Linux' && '1' || '0' }}
+      - name: Build offline preview
+        if: runner.os == 'Linux'
+        run: python scripts/preview.py Flywheel-Preview.html
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: Flywheel-Preview
+          path: Flywheel-Preview.html

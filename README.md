@@ -40,6 +40,8 @@ In **Workflows**, choose **Create workflow** or **Customize**. Drag agent, evalu
 
 Open **Outcomes** to find recorded pull requests by repository. Select a PR number to see the steps and attempts that referenced it. **View evidence** opens the originating run, including its review controls when a decision is due. Use **Copy view link** to share the current repository or PR view, for example `#/outcomes/acme/widgets` or `#/outcomes/acme/widgets/pull/7`. Both consoles apply the originating run's permissions. Choose **All outcomes** to include reports and unassigned artifacts.
 
+To open the same interface offline with sample outcomes, run `python3 scripts/preview.py Flywheel-Preview.html` and open the generated file. Sample runs and reviews last for the current page session.
+
 ## Verify
 
 ```sh

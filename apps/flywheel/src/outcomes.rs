@@ -155,3 +155,70 @@ pub fn query(
         "offset": f.offset, "page_size": PAGE_SIZE
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flywheel_engine::{Artifact, Evidence, Workflow};
+
+    #[test]
+    fn legacy_data_is_backfilled_once_and_repo_counts_respect_visibility() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../../db/schema.sql"))?;
+        let workflow: Workflow =
+            serde_json::from_str(include_str!("../../../templates/delivery.json"))?;
+        let mut run = Run::new(
+            workflow,
+            "owner".into(),
+            "reviewer".into(),
+            "central".into(),
+            "Review scope".into(),
+            1,
+        )?;
+        run.artifacts.push(Evidence {
+            step: 0,
+            attempt: 1,
+            artifact: Artifact {
+                repository: None,
+                label: "PR".into(),
+                body: "Evidence".into(),
+                url: Some("https://github.com/Example/Widgets/pull/7/files?x=1".into()),
+            },
+        });
+        for n in 0..105 {
+            if n == 1 {
+                run.artifacts.clear();
+            }
+            run.id = format!("run-{n}");
+            db.execute(
+                "INSERT INTO runs(id,owner,reviewer,target,status,created,committed,snapshot)
+                 VALUES(?,?,?,?,?,?,0,?)",
+                params![
+                    run.id,
+                    run.owner,
+                    run.reviewer,
+                    "central",
+                    "review",
+                    n,
+                    serde_json::to_string(&run)?
+                ],
+            )?;
+        }
+        migrate(&mut db)?;
+        migrate(&mut db)?;
+        let tx = db.transaction()?;
+        let filter = Filter {
+            repo: Some("EXAMPLE/widgets".into()),
+            pr: Some(7),
+            ..Default::default()
+        };
+        let shared = query(&tx, "viewer", false, &["owner".into()], &filter)?;
+        assert_eq!(shared["items"][0]["pr"], 7);
+        assert_eq!(shared["items"][0]["run_id"], "run-0");
+        assert_eq!(shared["total"], 1);
+        let hidden = query(&tx, "other", false, &[], &filter)?;
+        assert_eq!(hidden["total"], 0);
+        assert_eq!(hidden["repositories"], json!([]));
+        Ok(())
+    }
+}

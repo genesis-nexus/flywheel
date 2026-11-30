@@ -249,3 +249,29 @@ pub fn validate_artifact(a: &Artifact) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod repository_tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_links_and_checks_explicit_repository() {
+        let mut a = Artifact {
+            repository: Some("Acme/Widgets".into()),
+            url: Some("https://github.com/acme/widgets/pull/7/files?diff=split".into()),
+            label: "PR".into(),
+            body: "Evidence".into(),
+        };
+        assert!(validate_artifact(&a).is_ok());
+        assert_eq!(
+            artifact_repository(&a),
+            (Some("acme/widgets".into()), Some(7))
+        );
+        a.repository = Some("acme/other".into());
+        assert!(validate_artifact(&a).is_err());
+        a.repository = None;
+        a.url = Some("https://github.com.example.org/acme/widgets/pull/7".into());
+        assert_eq!(artifact_repository(&a), (None, None));
+        assert!(!valid_repository("acme/.."));
+    }
+}

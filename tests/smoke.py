@@ -321,6 +321,10 @@ def main():
                         return e.code
 
                 assert sorted(pool.map(race, range(2))) == [200, 409]
+            if os.environ.get("FLYWHEEL_BROWSER_TEST") == "1":
+                from browser import verify
+
+                verify(ROOT, local, hub, tokens)
             print(
                 "PASS · paired execution, permissions, revision, duplicate decisions, restart, model + HTTP adapters, budgets, Fargate worker contract"
             )
