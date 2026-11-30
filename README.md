@@ -1,0 +1,55 @@
+# Flywheel
+
+Flywheel runs a workflow on a developer machine or a shared runner, collects its evidence, and routes the result to a named reviewer. The local and central consoles share one authoritative run history. The included delivery and research examples run without an AI account or cloud credentials.
+
+[Read the project design](docs/Flywheel-Design.md) · [Configure agents and workers](docs/Integrations.md) · [UI design and assets](DESIGN.md)
+
+## Run the two consoles
+
+Install stable Rust 1.90 or newer with Cargo, a native C compiler and linker for bundled SQLite, and Python 3.9 or newer. The UI ships inside the Rust binary. Cargo downloads the locked dependencies on first build.
+
+```sh
+python3 scripts/dev.py
+```
+
+On Windows use `py -3 scripts/dev.py` with the MSVC build tools. The launcher builds the binary, creates development credentials, starts both servers, and prints private sign-in links. Open **Local developer** and **Central reviewer** in separate tabs. The defaults are ports 7401 and 7400 respectively. The launcher accepts `--local-port`, `--hub-port` and `--bin`.
+
+1. In the local UI, choose **Delivery review → Configure run**. Enter a brief and assign **reviewer**. The local execution target is preselected. Choose **Start run**.
+2. In the central UI, open **Approvals → Review outcome**. Inspect the draft and its evaluation. Select **Request changes** with a specific note.
+3. Open the second attempt. Its draft includes the note, while the first attempt remains available. Select **Approve**.
+4. Open **Evaluation** in either UI to compare attempts. The owner, reviewer and users with read access see the same decision history.
+
+The demo agent produces a deterministic evidence brief. Model-generated output is available through a configured model adapter. Ctrl+C stops the launcher. Restarting it reuses credentials and the SQLite database under `.flywheel/`. Keep the printed sign-in links private.
+
+## Build on the scaffold
+
+| Location | Responsibility |
+| --- | --- |
+| `crates/engine` | Workflow validation, bounded rework, leases, budget admission, rubrics and decisions |
+| `crates/adapters` | Deterministic adapter, OpenAI-compatible chat client and custom HTTP agent protocol |
+| `apps/flywheel` | Axum APIs, central authority, local relay, worker polling and one-shot cloud task |
+| `db/schema.sql` | SQLite WAL schema, run snapshots and queue indexes |
+| `ui` | Embedded browser UI for workflows, runs, approvals and evaluation |
+| `templates` | Delivery review, research synthesis, browser acceptance and AI-assisted review |
+| `examples` | Registry examples, Pi and browser HTTP shims, browser acceptance fixture |
+| `infra/fargate` | Worker container, ECS task definition, demand-driven dispatcher and sample configuration |
+| `scripts/dev.py` | Two-console development launcher |
+| `tests/smoke.py` | End-to-end API and worker checks using temporary credentials and a temporary database |
+
+Choose **Create workflow** to edit a JSON definition. **Customize** starts from an existing pattern. Saving produces a new immutable template ID. Runs retain their definition, artifacts, spending and review history. For a custom agent, add a registry entry and reference its ID in an agent step. See the integration guide for a request and response example.
+
+## Verify
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --locked
+python3 tests/smoke.py
+```
+
+The smoke test starts two servers, drives both APIs, tests the OpenAI and custom-agent wire formats against fixture servers, and executes the actual Fargate worker entry point locally. The browser example additionally needs Playwright and Chromium. AWS deployment and live commercial model access require operator configuration.
+
+## Delivery scope
+
+This is a single-workspace, single-hub development scaffold. The hub has config-backed users, a transactional SQLite store and one built-in central worker. External local and Fargate workers can poll independently. The design specifies the next boundaries for OIDC, workspace administration, production accounting, high availability, larger artifacts and workflow promotion.
