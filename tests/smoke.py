@@ -67,7 +67,16 @@ class Model(BaseHTTPRequestHandler):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.headers["Authorization"] == "Bearer fixture-secret"
         assert self.headers["Idempotency-Key"]
-        if self.path == "/v1/chat/completions":
+        if self.path == "/hermes/v1/chat/completions":
+            assert payload["model"] == "hermes-agent"
+            instruction = payload["messages"][0]["content"]
+            body = {"choices": [{"message": {"content": "Hermes test runtime\\n" + instruction}}]}
+        elif self.path in ("/pi", "/opencode"):
+            runtime = self.path[1:]
+            job = payload["job"]
+            assert payload["protocol"] == "flywheel.agent.v1" and job["adapter"] == runtime
+            body = {"artifact": {"label": runtime + " runtime evidence", "body": job["instruction"], "url": None}}
+        elif self.path == "/v1/chat/completions":
             assert (
                 payload["model"] == "test-model"
                 and payload["messages"][1]["role"] == "user"
@@ -156,6 +165,9 @@ def main():
                 "charge_cents": 3,
             },
         }
+        adapters["hermes"] = dict(adapters["model"], endpoint=origin + "/hermes/v1", model="hermes-agent", charge_cents=0)
+        for runtime in ("pi", "opencode"):
+            adapters[runtime] = dict(adapters["custom"], endpoint=origin + "/" + runtime, charge_cents=0)
         users = [
             {"id": k, "role": role, "token": tokens[k], "budget_cents": 7}
             for k, role in [
@@ -264,17 +276,19 @@ def main():
             entries = api(hub, "/api/resources", tokens["viewer"])
             assert any(v["revision"] == old and v["body"] == draft["body"] for v in entries)
             w = json.loads(json.dumps(r["workflow"]))
-            w["steps"][0].update(prompt="prompt-evidence-v1", skills=[old], adapter="pi")
+            w["steps"][0].update(prompt="prompt-evidence-v1", skills=[old], adapter="unregistered-agent")
             template = api(hub, "/api/templates", tokens["editor"], w)["id"]
             launch_args = dict(template_id=template, brief="Verify resource revisions", reviewer="reviewer", target="central")
             api(hub, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"1":"demo"}), 400)
             api(hub, "/api/runs", tokens["editor"], launch_args, 400)
-            changed = api(local, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":"demo"}))
-            recorded = at(changed, "review")
-            evidence = recorded["artifacts"][0]["artifact"]["body"]
-            assert draft["body"] in evidence and replacement["body"] not in evidence
-            assert "Identify anything that still needs verification." in evidence
-            assert recorded["workflow"]["steps"][0]["adapter"] == "demo"
+            api(hub, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":"custom"}), 400)
+            for runtime in ("hermes", "pi", "opencode"):
+                changed = api(local, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":runtime}))
+                recorded = at(changed, "review")
+                evidence = recorded["artifacts"][0]["artifact"]["body"]
+                assert draft["body"] in evidence and replacement["body"] not in evidence
+                assert "Identify anything that still needs verification." in evidence
+                assert recorded["workflow"]["steps"][0]["adapter"] == runtime
             w["steps"][0]["skills"] = ["prompt-evidence-v1"]
             api(hub, "/api/templates", tokens["editor"], w, 400)
             review(r, "revise", "Include release evidence")
