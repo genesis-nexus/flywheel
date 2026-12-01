@@ -32,6 +32,7 @@ pub fn now() -> u64 {
 }
 #[derive(Clone)]
 pub struct Hub {
+    pub memory: Option<crate::memory::Broker>,
     pub store: Arc<Store>,
     pub config: Arc<Config>,
 }
@@ -198,7 +199,7 @@ async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
         .collect::<std::collections::BTreeMap<_, _>>();
     Ok(Json(
         json!({"user":{"id":u.id,"role":u.role,"has_central":u.central_token.is_some(),"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
-        "templates":h.store.templates().map_err(db_error)?,"runs":history["runs"],"before":history["before"],"approvals":approvals,"reviewers":users,"adapters":adapters}),
+        "memory_available":h.memory.is_some(),"templates":h.store.templates().map_err(db_error)?,"runs":history["runs"],"before":history["before"],"approvals":approvals,"reviewers":users,"adapters":adapters}),
     ))
 }
 #[derive(Deserialize)]
@@ -222,6 +223,24 @@ async fn outcomes(
     filter.validate().map_err(bad)?;
     let rows = h.store.outcomes(&u.id, &filter).map_err(db_error)?;
     Ok(Json(rows))
+}
+#[derive(Deserialize)]
+struct MemoryPage {
+    lesson: Option<i64>,
+    before: Option<i64>,
+}
+async fn lessons(State(h): State<Hub>, headers: HeaderMap, Path(template): Path<String>, Query(q): Query<MemoryPage>) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    let broker = h.memory.as_ref().ok_or_else(memory_unavailable)?;
+    Ok(Json(broker.call("list", json!({"owner":u.id,"workflow":template,"before":q.before,"lesson":q.lesson})).await.map_err(|_| memory_unavailable())?))
+}
+async fn retire(State(h): State<Hub>, headers: HeaderMap, Path((template,id)): Path<(String,i64)>) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    let broker = h.memory.as_ref().ok_or_else(memory_unavailable)?;
+    Ok(Json(broker.call("retire", json!({"owner":u.id,"workflow":template,"id":id})).await.map_err(|_| memory_unavailable())?))
+}
+fn memory_unavailable() -> ApiError {
+    ApiError(StatusCode::SERVICE_UNAVAILABLE, "Workflow memory unavailable".into())
 }
 async fn resources(
     State(h): State<Hub>,
@@ -367,10 +386,15 @@ async fn claim(
     let u = principal(&h, &headers, true)?;
     let target = worker_target(u, &headers);
     let accepts = |id: &str| c.adapters.iter().any(|a| a == id);
-    let job = h
+    let mut job = h
         .store
         .claim(&target, u, c.run_id.as_deref(), now(), accepts)
         .map_err(db_error)?;
+    if let (Some(broker), Some(lease)) = (&h.memory, &mut job) {
+        if broker.enrich(lease, &h.store).await.is_err() {
+            eprintln!("Workflow memory unavailable for this claim");
+        }
+    }
     Ok(Json(job))
 }
 #[derive(Serialize, Deserialize)]
@@ -433,6 +457,7 @@ pub async fn start() -> Result<()> {
                 std::fs::create_dir_all(parent)?
             }
             let h = Hub {
+                memory: crate::memory::Broker::configured()?,
                 store: Arc::new(Store::open(&path)?),
                 config: Arc::new(cfg),
             };
@@ -448,6 +473,8 @@ pub async fn start() -> Result<()> {
             let api = Router::new()
                 .route("/api/state", get(state))
                 .route("/api/resources", get(resources).post(save_resource))
+                .route("/api/memory/{template}", get(lessons))
+                .route("/api/memory/{template}/{id}/retire", post(retire))
                 .route("/api/outcomes", get(outcomes))
                 .route("/api/templates", post(import))
                 .route("/api/runs", get(history).post(launch))

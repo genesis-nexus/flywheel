@@ -68,6 +68,8 @@ def main():
     )
     parser.add_argument("--trusted-host-fixtures", action="store_true",
                         help="Allow unisolated CLI or browser fixtures for trusted development inputs")
+    parser.add_argument("--workflow-memory", action="store_true",
+                        help="Start the workflow memory service using PostgreSQL and an embedding endpoint")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
@@ -199,7 +201,26 @@ def main():
     def start(command, **env):
         procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
+    hub_memory = {}
+    if args.workflow_memory:
+        required = ("FLYWHEEL_MEMORY_DSN", "FLYWHEEL_MEMORY_WORKSPACE", "FLYWHEEL_EMBEDDINGS_URL",
+                    "FLYWHEEL_EMBEDDINGS_MODEL", "FLYWHEEL_EMBEDDINGS_DIMENSIONS")
+        missing = [key for key in required if not os.environ.get(key)]
+        if missing:
+            parser.error("Configure " + ", ".join(missing))
+        import importlib.util
+        if importlib.util.find_spec("psycopg") is None:
+            parser.error("Install memory/requirements.txt for PostgreSQL support")
+        memory_port = backend_port()
+        while memory_port in (hub_backend, local_backend, args.hub_port, args.local_port, args.adapter_port):
+            memory_port = backend_port()
+        hub_memory = {"FLYWHEEL_MEMORY_TOKEN": secrets.token_urlsafe(32),
+                      "FLYWHEEL_MEMORY_URL": f"http://127.0.0.1:{memory_port}"}
     try:
+        if args.workflow_memory:
+            env = {k:os.environ[k] for k in (*required,"FLYWHEEL_EMBEDDINGS_KEY") if k in os.environ}
+            start([sys.executable,"-m","memory.service","--hub-db",str(STATE/"hub.sqlite"),
+                   "--port",str(memory_port)], **env, FLYWHEEL_MEMORY_TOKEN=hub_memory["FLYWHEEL_MEMORY_TOKEN"])
         if args.with_browser:
             shim_routes.append("browser")
         if shim_routes:
@@ -208,13 +229,13 @@ def main():
                 command.extend(["--enable", route])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
-            fixture_env = dict(os.environ)
+            fixture_env = {k:v for k,v in os.environ.items() if not k.startswith(("FLYWHEEL_MEMORY_", "FLYWHEEL_EMBEDDINGS_"))}
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
             fixture_env["FLYWHEEL_SHIM_TOKEN"] = runtime_env["FLYWHEEL_SHIM_TOKEN"]
             start(command, **fixture_env)
         start(
-            [str(binary), "hub"],
+            [str(binary), "hub"], **hub_memory,
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),
             FLYWHEEL_DB=str(STATE / "hub.sqlite"),
             FLYWHEEL_BIND=f"127.0.0.1:{hub_backend}",

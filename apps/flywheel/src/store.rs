@@ -160,6 +160,7 @@ impl Store {
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {
             let mut r = load(tx, id)?;
+            crate::memory::review(tx, &r, review.decision, &review.note, now)?;
             r.decide(
                 now,
                 actor,
@@ -168,6 +169,7 @@ impl Store {
                 review.decision,
                 review.note,
             )?;
+            crate::memory::transition(tx, &r, now)?;
             write(tx, &r)?;
             Ok(r)
         })
@@ -209,6 +211,9 @@ impl Store {
                     job.instruction =
                         crate::resources::instructions(tx, &run.workflow.steps[run.cursor])?;
                 }
+                if run.status == flywheel_engine::Status::BudgetBlocked {
+                    crate::memory::transition(tx, &run, now)?;
+                }
                 write(tx, &run)?;
                 if next.is_some() {
                     return Ok(next);
@@ -231,6 +236,7 @@ impl Store {
             let previous = r.artifacts.len();
             r.complete(now, lease, out)?;
             crate::outcomes::index(tx, &r, previous)?;
+            crate::memory::transition(tx, &r, now)?;
             write(tx, &r)
         })
     }
@@ -258,6 +264,7 @@ impl Store {
                         now,
                         "Lease expired; reservation retained for reconciliation",
                     );
+                    crate::memory::transition(tx, &r, now)?;
                     write(tx, &r)?;
                 }
             }

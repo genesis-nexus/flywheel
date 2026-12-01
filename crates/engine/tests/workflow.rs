@@ -2,6 +2,7 @@ use flywheel_engine::*;
 
 fn workflow() -> Workflow {
     Workflow {
+        memory: false,
         name: "Review".into(),
         description: String::new(),
         steps: vec![

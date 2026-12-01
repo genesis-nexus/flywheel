@@ -1,5 +1,6 @@
 mod config;
 mod local;
+mod memory;
 mod outcomes;
 mod resources;
 mod server;
