@@ -1,4 +1,5 @@
 //! Operator-configured adapters. Only a registry key appears in a workflow definition.
+pub mod build_backend;
 mod sandbox;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
