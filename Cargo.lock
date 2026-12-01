@@ -186,6 +186,7 @@ dependencies = [
  "flywheel-adapters",
  "flywheel-engine",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

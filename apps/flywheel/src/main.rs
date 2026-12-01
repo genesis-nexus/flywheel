@@ -3,7 +3,7 @@ mod local;
 mod outcomes;
 mod resources;
 mod server;
-mod store;
+pub mod store;
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     server::start().await
