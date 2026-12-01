@@ -95,11 +95,7 @@ const FILTER: &str = " AND (?2 IS NULL OR o.repository=?2) AND (?3=0 OR o.pr_num
  AND (?4 IS NULL OR o.pr_number=?4)";
 const PAGE_SIZE: u32 = 30;
 
-pub fn query(
-    tx: &Transaction<'_>,
-    user: &str,
-    f: &Filter,
-) -> Result<Value> {
+pub fn query(tx: &Transaction<'_>, user: &str, f: &Filter) -> Result<Value> {
     let groups = format!(
         "SELECT o.repository, COUNT(*), COUNT(o.pr_number){VISIBLE}
          GROUP BY o.repository ORDER BY o.repository"
@@ -134,18 +130,15 @@ pub fn query(
     );
     let mut stmt = tx.prepare(&rows)?;
     let items = stmt
-        .query_map(
-            params![user, repo, prs, f.pr, PAGE_SIZE, f.offset],
-            |r| {
-                Ok(json!({
-                    "run_id": r.get::<_, String>(0)?, "ordinal": r.get::<_, usize>(1)?,
-                    "repository": r.get::<_, String>(2)?, "pr": r.get::<_, Option<u32>>(3)?,
-                    "label": r.get::<_, String>(4)?, "url": r.get::<_, Option<String>>(5)?,
-                    "workflow": r.get::<_, String>(6)?, "step": r.get::<_, String>(7)?,
-                    "attempt": r.get::<_, u8>(8)?, "produced_at": r.get::<_, u64>(9)?
-                }))
-            },
-        )?
+        .query_map(params![user, repo, prs, f.pr, PAGE_SIZE, f.offset], |r| {
+            Ok(json!({
+                "run_id": r.get::<_, String>(0)?, "ordinal": r.get::<_, usize>(1)?,
+                "repository": r.get::<_, String>(2)?, "pr": r.get::<_, Option<u32>>(3)?,
+                "label": r.get::<_, String>(4)?, "url": r.get::<_, Option<String>>(5)?,
+                "workflow": r.get::<_, String>(6)?, "step": r.get::<_, String>(7)?,
+                "attempt": r.get::<_, u8>(8)?, "produced_at": r.get::<_, u64>(9)?
+            }))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({
         "items": items, "repositories": repositories, "total": total,

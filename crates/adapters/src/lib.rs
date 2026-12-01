@@ -36,7 +36,9 @@ impl Adapter {
     pub fn charge(&self) -> u32 {
         match self {
             Self::Demo => 0,
-            Self::Openai { charge_cents, .. } | Self::Sandbox { charge_cents, .. } | Self::Http { charge_cents, .. } => *charge_cents,
+            Self::Openai { charge_cents, .. }
+            | Self::Sandbox { charge_cents, .. }
+            | Self::Http { charge_cents, .. } => *charge_cents,
         }
     }
 }
@@ -97,7 +99,11 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             key_env,
             ..
         }
-        | Adapter::Sandbox { endpoint: address, key_env, .. }
+        | Adapter::Sandbox {
+            endpoint: address,
+            key_env,
+            ..
+        }
         | Adapter::Openai {
             endpoint: address,
             key_env,
@@ -107,7 +113,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 Adapter::Openai { model, .. } | Adapter::Sandbox { model, .. } => {
                     let path = format!("{}/chat/completions", address.trim_end_matches('/'));
                     let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt});
-                    let prompt = if let Adapter::Sandbox {module, sha256, ..} = adapter {
+                    let prompt = if let Adapter::Sandbox { module, sha256, .. } = adapter {
                         sandbox::transform(module, sha256, "prepare", &context.to_string()).await?
                     } else {
                         context.to_string()
@@ -153,9 +159,11 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 serde_json::from_slice(&bytes).context("Adapter returned invalid JSON")?;
             match adapter {
                 Adapter::Openai { .. } | Adapter::Sandbox { .. } => {
-                    let content = value.pointer("/choices/0/message/content")
-                        .and_then(Value::as_str).context("Missing completion text")?;
-                    let body = if let Adapter::Sandbox {module, sha256, ..} = adapter {
+                    let content = value
+                        .pointer("/choices/0/message/content")
+                        .and_then(Value::as_str)
+                        .context("Missing completion text")?;
+                    let body = if let Adapter::Sandbox { module, sha256, .. } = adapter {
                         sandbox::transform(module, sha256, "finish", content).await?
                     } else {
                         content.to_owned()

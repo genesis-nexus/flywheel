@@ -98,7 +98,10 @@ fn worker_target(u: &User, headers: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
-    if u.central_token.as_ref().is_some_and(|t| matches_token(t, token)) {
+    if u.central_token
+        .as_ref()
+        .is_some_and(|t| matches_token(t, token))
+    {
         return "central".into();
     }
     let pool = if u
@@ -217,10 +220,7 @@ async fn outcomes(
 ) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
     filter.validate().map_err(bad)?;
-    let rows = h
-        .store
-        .outcomes(&u.id, &filter)
-        .map_err(db_error)?;
+    let rows = h.store.outcomes(&u.id, &filter).map_err(db_error)?;
     Ok(Json(rows))
 }
 async fn resources(
@@ -388,9 +388,12 @@ async fn claim(
 ) -> Api<Option<Job>> {
     let u = principal(&h, &headers, true)?;
     Ok(Json(
-        h.claim(&worker_target(u, &headers), &u.id, c.run_id.as_deref(), |id| {
-            c.adapters.iter().any(|a| a == id)
-        })
+        h.claim(
+            &worker_target(u, &headers),
+            &u.id,
+            c.run_id.as_deref(),
+            |id| c.adapters.iter().any(|a| a == id),
+        )
         .map_err(db_error)?,
     ))
 }

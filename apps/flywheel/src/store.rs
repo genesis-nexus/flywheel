@@ -263,8 +263,12 @@ mod tests {
         let store = Store::open(Path::new(":memory:"))?;
         let template = store.templates()?.remove(0).workflow;
         let mut run = Run::new(
-            template, "a".into(), "reviewer".into(), "central".into(),
-            "History paging".into(), 1,
+            template,
+            "a".into(),
+            "reviewer".into(),
+            "central".into(),
+            "History paging".into(),
+            1,
         )?;
         for i in 0..53 {
             run.id = i.to_string();

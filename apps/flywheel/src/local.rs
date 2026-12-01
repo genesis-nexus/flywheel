@@ -128,7 +128,12 @@ pub async fn runtime() -> Result<()> {
         if result.is_err() {
             eprintln!("Runtime could not reach its queue or commit a receipt");
         }
-        tokio::time::sleep(Duration::from_millis(if result.is_ok() { 650 } else { 3500 })).await;
+        tokio::time::sleep(Duration::from_millis(if result.is_ok() {
+            650
+        } else {
+            3500
+        }))
+        .await;
     }
 }
 pub fn routes() -> Result<Router> {

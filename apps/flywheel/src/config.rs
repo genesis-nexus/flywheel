@@ -66,9 +66,19 @@ pub fn registry_valid(reg: &Registry) -> Result<()> {
         ensure!(!id.trim().is_empty(), "Empty adapter name");
         match a {
             Adapter::Demo => {}
-            Adapter::Sandbox { endpoint: e, module, sha256, .. } => {
+            Adapter::Sandbox {
+                endpoint: e,
+                module,
+                sha256,
+                ..
+            } => {
                 endpoint(e)?;
-                ensure!(!module.is_empty() && sha256.len() == 64 && sha256.bytes().all(|v| v.is_ascii_hexdigit()), "Configure a pinned sandbox module");
+                ensure!(
+                    !module.is_empty()
+                        && sha256.len() == 64
+                        && sha256.bytes().all(|v| v.is_ascii_hexdigit()),
+                    "Configure a pinned sandbox module"
+                );
             }
             Adapter::Http { endpoint: e, .. } | Adapter::Openai { endpoint: e, .. } => {
                 endpoint(e)?;
@@ -113,7 +123,10 @@ impl Config {
                 .all(|owner| ids.contains(owner)),
             "Read grants must name a configured user"
         );
-        ensure!(c.adapters.keys().all(|k| !k.trim().is_empty()), "Empty adapter name");
+        ensure!(
+            c.adapters.keys().all(|k| !k.trim().is_empty()),
+            "Empty adapter name"
+        );
         Ok(c)
     }
 }

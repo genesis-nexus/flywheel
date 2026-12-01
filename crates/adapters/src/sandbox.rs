@@ -35,6 +35,9 @@ pub async fn transform(module: &str, digest: &str, phase: &str, input: &str) -> 
     let out = timeout(Duration::from_secs(3), work)
         .await
         .context("Sandbox deadline exceeded")??;
-    ensure!(out.status.success(), "Sandbox rejected the module or its output");
+    ensure!(
+        out.status.success(),
+        "Sandbox rejected the module or its output"
+    );
     Ok(String::from_utf8(out.stdout)?)
 }
