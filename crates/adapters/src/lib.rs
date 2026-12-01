@@ -1,4 +1,6 @@
 //! Operator-configured adapters. Only a registry key appears in a workflow definition.
+mod sandbox;
+
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use flywheel_engine::{Artifact, Job, Receipt};
 use reqwest::{Client, Url};
@@ -10,6 +12,14 @@ use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Adapter {
     Demo,
+    Sandbox {
+        module: String,
+        sha256: String,
+        endpoint: String,
+        model: String,
+        key_env: Option<String>,
+        charge_cents: u32,
+    },
     Openai {
         endpoint: String,
         model: String,
@@ -26,7 +36,7 @@ impl Adapter {
     pub fn charge(&self) -> u32 {
         match self {
             Self::Demo => 0,
-            Self::Openai { charge_cents, .. } | Self::Http { charge_cents, .. } => *charge_cents,
+            Self::Openai { charge_cents, .. } | Self::Sandbox { charge_cents, .. } | Self::Http { charge_cents, .. } => *charge_cents,
         }
     }
 }
@@ -87,28 +97,36 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             key_env,
             ..
         }
+        | Adapter::Sandbox { endpoint: address, key_env, .. }
         | Adapter::Openai {
             endpoint: address,
             key_env,
             ..
         } => {
             let (url, payload) = match adapter {
-                Adapter::Openai { model, .. } => {
+                Adapter::Openai { model, .. } | Adapter::Sandbox { model, .. } => {
                     let path = format!("{}/chat/completions", address.trim_end_matches('/'));
                     let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt});
+                    let prompt = if let Adapter::Sandbox {module, sha256, ..} = adapter {
+                        sandbox::transform(module, sha256, "prepare", &context.to_string()).await?
+                    } else {
+                        context.to_string()
+                    };
                     (
                         endpoint(&path)?,
-                        json!({"model":model,"messages":[{"role":"system","content":j.instruction},{"role":"user","content":context.to_string()}],"max_tokens":1200}),
+                        json!({"model":model,"messages":[{"role":"system","content":j.instruction},{"role":"user","content":prompt}],"max_tokens":1200}),
                     )
                 }
                 _ => (
                     endpoint(address)?,
-                    json!({"protocol":"flywheel.agent.v1","job":j}),
+                    json!({"protocol":"flywheel.agent.v1","job":{"adapter":j.adapter, "instruction":j.instruction, "brief":j.brief, "attempt":j.attempt, "feedback":j.feedback, "previous":j.previous}}),
                 ),
             };
+            let digest = ring::digest::digest(&ring::digest::SHA256, j.lease_id.as_bytes());
+            let request_id: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             let mut request = client
                 .post(url)
-                .header("Idempotency-Key", &j.lease_id)
+                .header("Idempotency-Key", request_id)
                 .json(&payload);
             if let Some(name) = key_env {
                 request = request
@@ -134,16 +152,21 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             let value: Value =
                 serde_json::from_slice(&bytes).context("Adapter returned invalid JSON")?;
             match adapter {
-                Adapter::Openai { .. } => Artifact {
-                    repository: None,
-                    label: format!("Agent output · attempt {}", j.attempt),
-                    body: value
-                        .pointer("/choices/0/message/content")
-                        .and_then(Value::as_str)
-                        .context("Missing completion text")?
-                        .into(),
-                    url: None,
-                },
+                Adapter::Openai { .. } | Adapter::Sandbox { .. } => {
+                    let content = value.pointer("/choices/0/message/content")
+                        .and_then(Value::as_str).context("Missing completion text")?;
+                    let body = if let Adapter::Sandbox {module, sha256, ..} = adapter {
+                        sandbox::transform(module, sha256, "finish", content).await?
+                    } else {
+                        content.to_owned()
+                    };
+                    Artifact {
+                        repository: None,
+                        label: format!("Agent output · attempt {}", j.attempt),
+                        body,
+                        url: None,
+                    }
+                }
                 _ => serde_json::from_value(
                     value.get("artifact").cloned().context("Missing artifact")?,
                 )?,

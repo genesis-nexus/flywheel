@@ -26,6 +26,10 @@ jobs:
         run: |
           python -m pip install playwright==1.56.0
           python -m playwright install --with-deps chromium
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: python tests/sandbox.py
       - run: python tests/smoke.py
         env:
           FLYWHEEL_BROWSER_TEST: ${{ runner.os == 'Linux' && '1' || '0' }}

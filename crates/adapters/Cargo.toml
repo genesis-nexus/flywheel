@@ -10,3 +10,4 @@ serde_json.workspace = true
 reqwest.workspace = true
 anyhow.workspace = true
 tokio.workspace = true
+ring = "0.17"

@@ -74,9 +74,11 @@ def verify(project_root, local, hub, tokens):
         reviewer.goto(hub + "/#token=" + tokens["reviewer"])
         expect(reviewer.get_by_role("button", name="Outcomes", exact=True)).to_be_visible()
         reviewer.goto(hub + "/#/outcomes/example/widgets/pull/7")
-        reviewer.get_by_role("button", name="View evidence").click()
+        expect(reviewer.locator(".outcome-empty")).to_be_visible()
+        reviewer.goto(hub + "/#/approvals")
+        reviewer.get_by_role("button", name="Review outcome").first.click()
         reviewer.get_by_role("button", name="Approve", exact=True).click()
-        expect(reviewer.locator(".detail .pill")).to_have_text("Completed")
+        expect(reviewer.locator("#modal")).not_to_be_visible()
 
         stranger = browser.new_page()
         stranger.goto(hub + "/#token=" + tokens["stranger"])

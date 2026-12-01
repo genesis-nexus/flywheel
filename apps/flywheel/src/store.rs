@@ -103,31 +103,50 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Run> {
         self.tx(|tx| load(tx, id))
     }
-    pub fn list(&self, user: &str, admin: bool, read_owners: &[String]) -> Result<Vec<Run>> {
-        let query = "WITH recent AS (
-            SELECT id FROM runs WHERE ?1 OR owner=?2 OR reviewer=?2
-                OR owner IN (SELECT value FROM json_each(?3))
-            ORDER BY created DESC, rowid DESC LIMIT 100)
-            SELECT snapshot FROM runs WHERE id IN recent
-                OR (status='review' AND reviewer=?2)
-            ORDER BY created DESC, rowid DESC";
+    pub fn history(&self, owner: &str, before: Option<i64>) -> Result<serde_json::Value> {
         self.tx(|tx| {
-            let mut stmt = tx.prepare(query)?;
-            let rows = stmt.query_map(
-                params![admin, user, serde_json::to_string(read_owners)?],
-                |row| row.get(0),
+            let mut stmt = tx.prepare(
+                "SELECT rowid,snapshot FROM runs WHERE owner=?1 AND rowid<?2
+                 ORDER BY rowid DESC LIMIT 51",
             )?;
-            rows.map(|row| decode(row?)).collect()
+            let mut rows = stmt.query(params![owner, before.unwrap_or(i64::MAX)])?;
+            let mut runs = Vec::new();
+            let mut last = None;
+            let mut next = None;
+            while let Some(row) = rows.next()? {
+                if runs.len() == 50 {
+                    next = last;
+                    break;
+                }
+                last = Some(row.get::<_, i64>(0)?);
+                runs.push(decode(row.get(1)?)?);
+            }
+            Ok(serde_json::json!({"runs": runs, "before": next}))
+        })
+    }
+    pub fn approvals(&self, reviewer: &str) -> Result<Vec<serde_json::Value>> {
+        self.tx(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT snapshot FROM runs WHERE reviewer=? AND status='review' ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([reviewer], |row| row.get(0))?;
+            rows.map(|row| {
+                let r = decode(row?)?;
+                Ok(serde_json::json!({
+                    "id":r.id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
+                    "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
+                    "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),
+                    "grade":r.grades.last().filter(|g| g.attempt == r.attempt)
+                }))
+            }).collect()
         })
     }
     pub fn outcomes(
         &self,
         user: &str,
-        admin: bool,
-        owners: &[String],
         filter: &crate::outcomes::Filter,
     ) -> Result<serde_json::Value> {
-        self.tx(|tx| crate::outcomes::query(tx, user, admin, owners, filter))
+        self.tx(|tx| crate::outcomes::query(tx, user, filter))
     }
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {
@@ -147,16 +166,17 @@ impl Store {
     pub fn claim(
         &self,
         target: &str,
+        owner: &str,
         run_id: Option<&str>,
         now: u64,
         budget: impl Fn(&str) -> u64,
         available: impl Fn(&str) -> bool,
     ) -> Result<Option<Job>> {
         let query = "SELECT snapshot FROM runs WHERE target=?1 AND status='queued'
-                     AND (?2 IS NULL OR id=?2) ORDER BY created,rowid";
+                     AND owner=?3 AND (?2 IS NULL OR id=?2) ORDER BY created,rowid";
         self.tx(|tx| {
             let mut stmt = tx.prepare(query)?;
-            let queued = stmt.query_map(params![target, run_id], |row| row.get(0))?;
+            let queued = stmt.query_map(params![target, run_id, owner], |row| row.get(0))?;
             for entry in queued {
                 let mut run = decode(entry?)?;
                 let Some(flywheel_engine::Step::Agent { adapter, .. }) =
@@ -203,11 +223,11 @@ impl Store {
             write(tx, &r)
         })
     }
-    pub fn demand(&self, target: &str) -> Result<Vec<serde_json::Value>> {
-        let query = "SELECT snapshot FROM runs WHERE target=? AND status='queued' ORDER BY created,rowid LIMIT 50";
+    pub fn demand(&self, target: &str, owner: &str) -> Result<Vec<serde_json::Value>> {
+        let query = "SELECT snapshot FROM runs WHERE target=? AND owner=? AND status='queued' ORDER BY created,rowid LIMIT 50";
         self.tx(|tx| {
             let mut stmt = tx.prepare(query)?;
-            let rows = stmt.query_map([target], |row| row.get(0))?;
+            let rows = stmt.query_map([target, owner], |row| row.get(0))?;
             rows.map(|row| {
                 let run = decode(row?)?;
                 Ok(serde_json::json!({"id":run.id, "attempt":run.attempt, "cursor":run.cursor}))
@@ -231,5 +251,35 @@ impl Store {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_pages_stay_with_the_owner_when_new_runs_arrive() -> Result<()> {
+        let store = Store::open(Path::new(":memory:"))?;
+        let template = store.templates()?.remove(0).workflow;
+        let mut run = Run::new(
+            template, "a".into(), "reviewer".into(), "central".into(),
+            "History paging".into(), 1,
+        )?;
+        for i in 0..53 {
+            run.id = i.to_string();
+            run.owner = if i == 1 { "b" } else { "a" }.into();
+            store.insert(&run)?;
+        }
+        let page = store.history("a", None)?;
+        assert_eq!(page["runs"].as_array().unwrap().len(), 50);
+        run.id = "new".into();
+        store.insert(&run)?;
+        let rest = store.history("a", page["before"].as_i64())?;
+        assert_eq!(rest["runs"][0]["id"], "2");
+        assert_eq!(rest["runs"][1]["id"], "0");
+        assert!(rest["before"].is_null());
+        assert_eq!(store.history("b", None)?["runs"][0]["id"], "1");
+        Ok(())
     }
 }

@@ -119,32 +119,26 @@ pub async fn task() -> Result<()> {
     let id = env::var("FLYWHEEL_RUN_ID").context("Set the assigned run ID")?;
     work_once(&connection()?, &token, &registry()?, Some(&id)).await
 }
+pub async fn runtime() -> Result<()> {
+    let link = connection()?;
+    let token = env::var("FLYWHEEL_WORKER_TOKEN").context("Set the scoped worker credential")?;
+    let adapters = registry()?;
+    loop {
+        let result = work_once(&link, &token, &adapters, None).await;
+        if result.is_err() {
+            eprintln!("Runtime could not reach its queue or commit a receipt");
+        }
+        tokio::time::sleep(Duration::from_millis(if result.is_ok() { 650 } else { 3500 })).await;
+    }
+}
 pub fn routes() -> Result<Router> {
     let link = connection()?;
-    if let Ok(token) = env::var("FLYWHEEL_WORKER_TOKEN") {
-        let registry = registry()?;
-        let worker = link.clone();
-        tokio::spawn(async move {
-            loop {
-                let outcome = work_once(&worker, &token, &registry, None).await;
-                if outcome.is_err() {
-                    eprintln!("Local worker could not reach its queue or commit a receipt");
-                }
-                tokio::time::sleep(Duration::from_millis(if outcome.is_ok() {
-                    650
-                } else {
-                    3500
-                }))
-                .await;
-            }
-        });
-    }
     Ok(Router::new()
         .route("/api/state", get(forward))
         .route("/api/resources", get(forward).post(forward))
         .route("/api/outcomes", get(forward))
         .route("/api/templates", post(forward))
-        .route("/api/runs", post(forward))
+        .route("/api/runs", get(forward).post(forward))
         .route("/api/runs/{id}", get(forward))
         .route("/api/runs/{id}/decision", post(forward))
         .with_state(link))

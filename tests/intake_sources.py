@@ -93,7 +93,7 @@ class Sources(unittest.TestCase):
                 self.assertIn("Verify tax",rows[0]["body"])
 
     def test_board_retains_build_revisions_and_collapses_overlapping_sources(self):
-        owner = {"id":"dev","role":"editor","token":"unused"}
+        owner = {"id":"dev","role":"editor","central_token":"fixture","token":"unused"}
         cfg = {"users":[owner]}
         record = {"key":"github:I_12","title":"Checkout","body":"Verify tax",
                   "ready":True,"valid":True,"evidence":{},"revision":"1","link":"issue/12"}
@@ -135,7 +135,7 @@ class Sources(unittest.TestCase):
             with db(path) as c:
                 c.executescript((ROOT/"db/schema.sql").read_text())
                 c.execute("INSERT INTO templates VALUES('build','{}')")
-            cfg={"users":[{"id":"a","role":"editor","token":"unused"}]}
+            cfg={"users":[{"id":"a","role":"editor","central_token":"fixture","token":"unused"}]}
             profiles={"gh":{"provider":"github","owners":["a"],"audience":["a"]}}
             engine=Intake(path,cfg,profiles,"http://127.0.0.1")
             s=dict(kind="issues",target="central",template="build",reviewer="a",repository="o/r",

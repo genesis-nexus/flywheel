@@ -1,0 +1,14 @@
+{
+  "sandbox-model": {
+    "type": "sandbox",
+    "module": "/opt/flywheel/text-agent.wasm",
+    "sha256": "b431a5c0722d6a64b46ea75e1c70d8aaa304fbba550502daa051c9d494f51f73",
+    "endpoint": "https://api.openai.com/v1",
+    "model": "gpt-4.1-mini",
+    "key_env": "FLYWHEEL_MODEL_KEY",
+    "charge_cents": 1
+  },
+  "demo": {
+    "type": "demo"
+  }
+}

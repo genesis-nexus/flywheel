@@ -1,4 +1,4 @@
-"""Start a persistent two-process development workspace. Python 3.9+, standard library."""
+"""Start a persistent development workspace with separate UI and runtime processes. Python 3.9+, standard library."""
 
 import argparse
 import json
@@ -66,6 +66,8 @@ def main():
     parser.add_argument(
         "--hermes-model", help="Override the configured Hermes CLI model for this worker",
     )
+    parser.add_argument("--trusted-host-fixtures", action="store_true",
+                        help="Allow unisolated CLI or browser fixtures for trusted development inputs")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
@@ -82,6 +84,8 @@ def main():
     shim_routes = [r for r in runtimes if r in ("pi", "opencode")]
     if hermes_mode == "cli":
         shim_routes.append("hermes")
+    if (shim_routes or args.with_browser) and not args.trusted_host_fixtures:
+        parser.error("Host CLI and browser fixtures require --trusted-host-fixtures. Use the container runtime for untrusted inputs.")
     for runtime in shim_routes:
         if not shutil.which(runtime):
             parser.error(f"Install {runtime} on PATH and configure its model before enabling it")
@@ -129,6 +133,10 @@ def main():
             },
         )
     creds = json.loads(keys.read_text())
+    if not all(key in creds for key in ("central-developer", "central-operator")):
+        for key in ("central-developer", "central-operator"):
+            creds.setdefault(key, secrets.token_urlsafe(32))
+        private_json(keys, creds)
     registry = {"demo": {"type": "demo"}}
     runtime_defaults = json.loads((ROOT / "examples/adapters.json").read_text())
     for runtime in runtimes:
@@ -159,10 +167,15 @@ def main():
             ("operator", "admin"),
         ]
     ]
-    users[2]["read_owners"] = ["developer"]
     users[0]["worker_token"] = creds["runner"]
-    private_json(STATE / "hub.json", {"users": users, "adapters": registry})
-    private_json(STATE / "local-adapters.json", registry)
+    for user in users:
+        if user["role"] in ("editor", "admin"):
+            user["central_token"] = creds["central-" + user["id"]]
+    catalog = {name: {"charge_cents": adapter.get("charge_cents", 0)}
+               for name, adapter in registry.items()}
+    private_json(STATE / "hub.json", {"users": users, "adapters": catalog})
+    host_adapters = {name: adapter for name, adapter in registry.items() if adapter["type"] != "sandbox"}
+    private_json(STATE / "local-adapters.json", host_adapters)
     def backend_port():
         with socket.socket() as sock:
             sock.bind(("127.0.0.1",0))
@@ -173,18 +186,18 @@ def main():
     internal = f"http://127.0.0.1:{hub_backend}"
     hub = f"http://127.0.0.1:{args.hub_port}"
     local = f"http://127.0.0.1:{args.local_port}"
-    common = dict(
-        os.environ,
-        FLYWHEEL_SHIM_TOKEN=os.environ.get("FLYWHEEL_SHIM_TOKEN", creds["shim"]),
-    )
-    for profile in profiles.values():
-        common.pop(profile["token_env"],None)
+    common = {k: os.environ[k] for k in
+              ("PATH", "SystemRoot", "WINDIR", "LANG", "TMPDIR", "TEMP", "TMP", "SSL_CERT_FILE", "SSL_CERT_DIR")
+              if k in os.environ}
+    runtime_env = {key: os.environ[key] for adapter in host_adapters.values()
+                   if (key := adapter.get("key_env")) and key in os.environ}
+    runtime_env.setdefault("FLYWHEEL_SHIM_TOKEN", creds["shim"])
     procs = []
     servers = []
     stop = threading.Event()
 
     def start(command, **env):
-        procs.append(subprocess.Popen(command, cwd=ROOT, env=dict(common, **env)))
+        procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
     try:
         if args.with_browser:
@@ -195,7 +208,11 @@ def main():
                 command.extend(["--enable", route])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
-            start(command)
+            fixture_env = dict(os.environ)
+            for profile in profiles.values():
+                fixture_env.pop(profile["token_env"], None)
+            fixture_env["FLYWHEEL_SHIM_TOKEN"] = runtime_env["FLYWHEEL_SHIM_TOKEN"]
+            start(command, **fixture_env)
         start(
             [str(binary), "hub"],
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),
@@ -206,9 +223,12 @@ def main():
             [str(binary), "local"],
             FLYWHEEL_BIND=f"127.0.0.1:{local_backend}",
             FLYWHEEL_CENTRAL_URL=internal,
-            FLYWHEEL_WORKER_TOKEN=creds["runner"],
-            FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"),
         )
+        for credential in ("runner", "central-developer", "central-operator"):
+            start([str(binary), "runtime"], **runtime_env,
+                  FLYWHEEL_CENTRAL_URL=internal,
+                  FLYWHEEL_WORKER_TOKEN=creds[credential],
+                  FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"))
         for origin in [internal, f"http://127.0.0.1:{local_backend}"]:
             for _ in range(50):
                 if any(proc.poll() is not None for proc in procs):

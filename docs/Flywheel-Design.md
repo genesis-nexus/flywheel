@@ -1,5 +1,8 @@
 # Flywheel project design
 
+The implemented execution boundary and owner-only visibility rules are recorded in [Runtime security and deployment](Runtime-Security.md). That decision supersedes the initial sharing and worker placement proposals below.
+
+
 **A reviewer should be able to open a run, see what the agent produced, understand which checks passed and send precise feedback into the next attempt.** Flywheel uses that interaction as its first end-to-end workflow. The same record is available in the developer’s local console and the central console.
 
 ## Architecture

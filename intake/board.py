@@ -57,9 +57,8 @@ def cards(c, user):
         FROM intake_dispatch d
         JOIN intake_items i ON i.id=d.item JOIN intake_sources s ON s.id=i.source
         LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
-        WHERE (d.owner=? AND (? OR r.id IS NOT NULL)) OR (r.id IS NOT NULL AND
-        (? OR r.reviewer=? OR r.owner IN (SELECT value FROM json_each(?))))
-        ORDER BY d.rowid DESC""", (owner, user["role"] in ("editor","admin"), user["role"]=="admin", owner, json.dumps(user.get("read_owners",[]))))
+        WHERE d.owner=? AND (? OR r.id IS NOT NULL)
+        ORDER BY d.rowid DESC""", (owner, user["role"] in ("editor","admin")))
     for row in launches:
         spec, record = json.loads(row["spec"]), json.loads(row["snapshot"])
         key = tuple(row[name] for name in ("owner","family","canonical","version"))

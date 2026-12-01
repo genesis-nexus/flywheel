@@ -29,8 +29,7 @@ class Intake:
         raise PermissionError("Sign in as an editor or administrator")
 
     def audience(self, spec, owner):
-        return {owner,spec["reviewer"]} | {u["id"] for u in self.users if
-                u["role"]=="admin" or owner in u.get("read_owners",[])}
+        return {owner, spec["reviewer"]}
 
     def connection(self, source):
         s = json.loads(source["spec"])
@@ -61,7 +60,7 @@ class Intake:
         if s["kind"] not in kinds or s["target"] not in ("central","local","fargate"):
             raise ValueError("Unknown feed or runner")
         u = next(x for x in self.users if x["id"]==owner)
-        if s["target"]!="central" and not u.get({"local":"worker_token","fargate":"cloud_token"}[s["target"]]):
+        if not u.get({"central":"central_token","local":"worker_token","fargate":"cloud_token"}[s["target"]]):
             raise ValueError("Runner unavailable")
         if not any(x["id"]==s["reviewer"] and x["role"]!="viewer" for x in self.users):
             raise ValueError("Reviewer unavailable")

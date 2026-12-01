@@ -1,5 +1,5 @@
 use crate::{
-    config::{matches_token, Config, Role, User},
+    config::{matches_token, Config, User},
     local,
     store::{Review, Store},
 };
@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use flywheel_adapters::{client, execute, validate_artifact};
+use flywheel_adapters::validate_artifact;
 use flywheel_engine::{Job, Receipt, Run, Step, Workflow};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -79,6 +79,7 @@ fn principal<'a>(
                 u.worker_token
                     .iter()
                     .chain(u.cloud_token.iter())
+                    .chain(u.central_token.iter())
                     .any(|t| matches_token(t, token))
             } else {
                 matches_token(&u.token, token)
@@ -97,6 +98,9 @@ fn worker_target(u: &User, headers: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
+    if u.central_token.as_ref().is_some_and(|t| matches_token(t, token)) {
+        return "central".into();
+    }
     let pool = if u
         .cloud_token
         .as_ref()
@@ -170,10 +174,12 @@ pub fn ui(mode: &'static str) -> Router {
 }
 async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
-    let runs = h
-        .store
-        .list(&u.id, u.role == Role::Admin, &u.read_owners)
-        .map_err(db_error)?;
+    let history = h.store.history(&u.id, None).map_err(db_error)?;
+    let approvals = if u.role.review() {
+        h.store.approvals(&u.id).map_err(db_error)?
+    } else {
+        Vec::new()
+    };
     let users = h
         .config
         .users
@@ -188,9 +194,21 @@ async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
         .map(|(id, a)| (id, a.charge()))
         .collect::<std::collections::BTreeMap<_, _>>();
     Ok(Json(
-        json!({"user":{"id":u.id,"role":u.role,"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
-        "templates":h.store.templates().map_err(db_error)?,"runs":runs,"reviewers":users,"adapters":adapters}),
+        json!({"user":{"id":u.id,"role":u.role,"has_central":u.central_token.is_some(),"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
+        "templates":h.store.templates().map_err(db_error)?,"runs":history["runs"],"before":history["before"],"approvals":approvals,"reviewers":users,"adapters":adapters}),
     ))
+}
+#[derive(Deserialize)]
+struct HistoryPage {
+    before: Option<i64>,
+}
+async fn history(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Query(page): Query<HistoryPage>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    Ok(Json(h.store.history(&u.id, page.before).map_err(db_error)?))
 }
 async fn outcomes(
     State(h): State<Hub>,
@@ -201,7 +219,7 @@ async fn outcomes(
     filter.validate().map_err(bad)?;
     let rows = h
         .store
-        .outcomes(&u.id, u.role == Role::Admin, &u.read_owners, &filter)
+        .outcomes(&u.id, &filter)
         .map_err(db_error)?;
     Ok(Json(rows))
 }
@@ -255,7 +273,7 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         return Err(denied());
     }
     let target = match l.target.as_str() {
-        "central" => "central".to_string(),
+        "central" if u.central_token.is_some() => "central".to_string(),
         "fargate" if u.cloud_token.is_some() => format!("fargate/{}", u.id),
         "local" if u.worker_token.is_some() => format!("local/{}", u.id),
         _ => return Err(bad("Unavailable runner target")),
@@ -310,11 +328,7 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
 async fn detail(State(h): State<Hub>, headers: HeaderMap, Path(id): Path<String>) -> Api<Run> {
     let u = principal(&h, &headers, false)?;
     let r = h.store.get(&id).map_err(|_| unavailable())?;
-    if u.role != Role::Admin
-        && u.id != r.owner
-        && u.id != r.reviewer
-        && !u.read_owners.contains(&r.owner)
-    {
+    if u.id != r.owner {
         return Err(unavailable());
     }
     Ok(Json(r))
@@ -324,15 +338,18 @@ async fn decide(
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(d): Json<Review>,
-) -> Api<Run> {
+) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
     let r = h.store.get(&id).map_err(|_| unavailable())?;
     if r.reviewer != u.id || !u.role.review() {
         return Err(denied());
     }
-    Ok(Json(
-        h.store.decide(&id, now(), &u.id, d).map_err(conflict)?,
-    ))
+    let updated = h.store.decide(&id, now(), &u.id, d).map_err(conflict)?;
+    Ok(Json(if updated.owner == u.id {
+        json!(updated)
+    } else {
+        json!({"accepted":true,"status":updated.status})
+    }))
 }
 #[derive(Deserialize)]
 struct Capabilities {
@@ -343,11 +360,13 @@ impl Hub {
     fn claim(
         &self,
         target: &str,
+        owner: &str,
         run_id: Option<&str>,
         available: impl Fn(&str) -> bool,
     ) -> Result<Option<Job>> {
         self.store.claim(
             target,
+            owner,
             run_id,
             now(),
             |id| {
@@ -369,7 +388,7 @@ async fn claim(
 ) -> Api<Option<Job>> {
     let u = principal(&h, &headers, true)?;
     Ok(Json(
-        h.claim(&worker_target(u, &headers), c.run_id.as_deref(), |id| {
+        h.claim(&worker_target(u, &headers), &u.id, c.run_id.as_deref(), |id| {
             c.adapters.iter().any(|a| a == id)
         })
         .map_err(db_error)?,
@@ -389,7 +408,7 @@ async fn finish(
     let u = principal(&h, &headers, true)?;
     let target = worker_target(u, &headers);
     let run = h.store.get(&id).map_err(|_| unavailable())?;
-    if run.target != target {
+    if run.target != target || run.owner != u.id {
         return Err(denied());
     }
     let out = match f.result {
@@ -417,35 +436,14 @@ async fn demand(State(h): State<Hub>, headers: HeaderMap) -> Api<Vec<Value>> {
     let u = principal(&h, &headers, true)?;
     Ok(Json(
         h.store
-            .demand(&worker_target(u, &headers))
+            .demand(&worker_target(u, &headers), &u.id)
             .map_err(db_error)?,
     ))
-}
-async fn central_runner(h: Hub, client: reqwest::Client) {
-    loop {
-        match h.claim("central", None, |id| h.config.adapters.contains_key(id)) {
-            Ok(Some(job)) => {
-                let out = execute(&client, &h.config.adapters, &job)
-                    .await
-                    .map_err(|e| e.to_string());
-                if let Err(e) = h
-                    .store
-                    .finish(&job.run_id, "central", now(), &job.lease_id, out)
-                {
-                    eprintln!("Receipt could not be committed: {e}");
-                }
-            }
-            Ok(None) => tokio::time::sleep(Duration::from_millis(400)).await,
-            Err(e) => {
-                eprintln!("Queue unavailable: {e}");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    }
 }
 pub async fn start() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or_default();
     let (router, default) = match mode.as_str() {
+        "runtime" => return local::runtime().await,
         "task" => return local::task().await,
         "hub" => {
             let cfg = Config::load()?;
@@ -468,13 +466,12 @@ pub async fn start() -> Result<()> {
                     tokio::time::sleep(Duration::from_secs(5)).await
                 }
             });
-            tokio::spawn(central_runner(h.clone(), client()?));
             let api = Router::new()
                 .route("/api/state", get(state))
                 .route("/api/resources", get(resources).post(save_resource))
                 .route("/api/outcomes", get(outcomes))
                 .route("/api/templates", post(import))
-                .route("/api/runs", post(launch))
+                .route("/api/runs", get(history).post(launch))
                 .route("/api/runs/{id}", get(detail))
                 .route("/api/runs/{id}/decision", post(decide))
                 .route("/api/worker/demand", get(demand))
@@ -484,7 +481,7 @@ pub async fn start() -> Result<()> {
             (ui("Central").merge(api), "127.0.0.1:7400")
         }
         "local" => (ui("Local").merge(local::routes()?), "127.0.0.1:7401"),
-        _ => anyhow::bail!("Usage: flywheel hub | flywheel local | flywheel task (see README.md)"),
+        _ => anyhow::bail!("Usage: flywheel hub | flywheel local | flywheel runtime | flywheel task (see README.md)"),
     };
     let addr: SocketAddr = env::var("FLYWHEEL_BIND")
         .unwrap_or_else(|_| default.into())

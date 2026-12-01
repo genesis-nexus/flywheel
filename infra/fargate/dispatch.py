@@ -6,7 +6,12 @@ import json
 import os
 import time
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
 
 
 def plan(jobs, config, now):
@@ -56,7 +61,7 @@ def main():
         base + "/api/worker/demand",
         headers={"Authorization": "Bearer " + os.environ["FLYWHEEL_WORKER_TOKEN"]},
     )
-    with urlopen(req, timeout=15) as resp:
+    with build_opener(NoRedirect).open(req, timeout=15) as resp:
         jobs = json.load(resp)
     requests = list(plan(jobs, config, int(time.time())))
     if not args.apply:

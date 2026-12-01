@@ -104,7 +104,7 @@ let state = null,
 const token = () => sessionStorage.getItem("fw-token") || "";
 const canStart = () => ["admin", "editor"].includes(state.user.role);
 const inbox = () =>
-  state.runs.filter(
+  state.approvals ?? state.runs.filter(
     (r) => r.status === "review" && r.reviewer === state.user.id,
   );
 const styleFor = (id) => catalog[id] || ["layers", "hub"];
@@ -353,7 +353,7 @@ function approvalsView() {
       ? `<div class="review-list">${inbox()
           .map(
             (r) =>
-              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small>Attempt ${r.attempt} · ${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</small></div>${btn("detail", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
+              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small>Attempt ${r.attempt} · ${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</small></div>${btn("approval", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
           )
           .join("")}</div>`
       : empty(
@@ -394,6 +394,27 @@ function evaluationsView() {
   );
 }
 let designer, refreshOutcomes, historicalRun;
+let olderPage = null;
+const visibleRuns = () => olderPage?.runs ?? state.runs;
+const historyCursors = [];
+let historyRequest = 0;
+
+async function changeHistory(older) {
+  const before = older ? (olderPage ?? state).before : historyCursors.at(-2);
+  const request = ++historyRequest;
+  const session = token();
+  try {
+    const result = before == null ? null : await api("runs?before=" + encodeURIComponent(before));
+    if (request !== historyRequest || token() !== session || page !== "Runs") return;
+    if (older) historyCursors.push(before);
+    else historyCursors.pop();
+    olderPage = result;
+    render();
+  } catch (error) { notice(error.message); }
+}
+function historyControls() {
+  return `<div class="actions">${olderPage ? btn("newer", "Newer runs") : ""}${(olderPage ?? state).before ? btn("older", "Older runs") : ""}</div>`;
+}
 function render(animate = false) {
   if (!state) return;
   const v = $("#view");
@@ -410,7 +431,7 @@ function render(animate = false) {
         ? heading(
             "Runs",
             "Inspect outcomes, costs, and the history of each run.",
-          ) + recent(state.runs)
+          ) + recent(visibleRuns()) + historyControls()
         : page === "Approvals"
           ? approvalsView()
           : page === "Outcomes"
@@ -519,7 +540,7 @@ function launch(id) {
     "Configure run",
     `<div class="form-context">${icon(styleFor(id)[0])}<strong>${esc(w.name)}</strong><span>${w.steps.length} steps</span></div>
     <form id="launch" data-id="${esc(id)}"><label>Run brief<textarea name="brief" maxlength="8000" placeholder="Describe the outcome you need…" required></textarea></label>
-    <div class="grid2"><label>Execution target<select name="target"><option value="central">Central runner</option>${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
+    <div class="grid2"><label>Execution target<select name="target">${state.user.has_central !== false ? '<option value="central">Central runner</option>' : ""}${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
     <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
@@ -576,8 +597,21 @@ function evidence(r) {
     )
     .join("");
 }
+function reviewForm(r, saved) {
+  return `<form id="decision" data-id="${esc(r.id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`;
+}
+function approval(id) {
+  const a = inbox().find(entry => entry.id === id);
+  if (!a) return;
+  if (!state.approvals) return detail(id, true);
+  const grade = a.grade;
+  modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
+    <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
+    ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
+    ${reviewForm(a, "")}</div>`, "approval");
+}
 function detail(id, force = false, supplied = null) {
-  const r = supplied || state.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
+  const r = supplied || state.runs.find((v) => v.id === id) || olderPage?.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
   if (!r) return;
   const identity = JSON.stringify(r);
   if (!force && runId === id && lastRun === identity) return;
@@ -593,9 +627,7 @@ function detail(id, force = false, supplied = null) {
         : r.status === "completed"
           ? "stack"
           : "branches";
-  const review = canReview
-    ? `<form id="decision" data-id="${esc(id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`
-    : "";
+  const review = canReview ? reviewForm(r, saved) : "";
   modal(
     r.workflow.name,
     `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small>Attempt ${r.attempt} / ${r.workflow.max_attempts} · ${esc(r.target)}</small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
@@ -679,12 +711,18 @@ document.addEventListener("click", (e) => {
   if (action === "close") $("#modal").close();
   if (action === "launch") launch(id);
   if (action === "detail") detail(id, true);
+  if (action === "approval") approval(id);
+  if (action === "newer" || action === "older") changeHistory(action === "older");
   if (action === "import" || action === "edit") edit(id);
   if (action === "inbox") navigate("Approvals");
   if (action === "runs") navigate("Runs");
   if (action === "signout") {
     sessionStorage.removeItem("fw-token");
     state = null;
+    olderPage = null;
+    historyCursors.length = 0;
+    historyRequest++;
+    $("#modal").close();
     page = "Workflows";
     selected = "delivery";
     query = "";
@@ -755,7 +793,8 @@ document.addEventListener("submit", async (e) => {
     }
     render();
     if (changedRun && historicalRun?.id === next) historicalRun = changedRun;
-    if (next) detail(next, true, changedRun);
+    if (changedRun?.accepted) $("#modal").close();
+    else if (next) detail(next, true, changedRun);
     else $("#modal").close();
   } catch (e) {
     $("#modal-error").textContent = e.message;

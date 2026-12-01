@@ -90,7 +90,7 @@ async function start() {
     if(!state)state={connections:[]};
     form.elements.template.innerHTML=options(hub.templates.map(t=>[t.id,t.workflow.name]));
     form.elements.reviewer.innerHTML=options(hub.reviewers.map(v=>[v,v]));
-    const targets=["central",...(hub.user.has_runner?["local"]:[]),...(hub.user.has_cloud?["fargate"]:[])];
+    const targets=[...(hub.user.has_central?["central"]:[]),...(hub.user.has_runner?["local"]:[]),...(hub.user.has_cloud?["fargate"]:[])];
     form.elements.target.innerHTML=options(targets.map(v=>[v,v])); kindChanged();
     if(params.has("workflow")){form.elements.template.value=params.get("workflow");$("#editor").open=true;}
   } catch(e) { $("#message").textContent=e.message; $("#login").hidden=false; }

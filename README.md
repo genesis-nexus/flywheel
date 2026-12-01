@@ -2,7 +2,7 @@
 
 Flywheel runs a workflow on a developer machine or a shared runner, collects its evidence, and routes the result to a named reviewer. The local and central consoles share one authoritative run history. The included delivery and research examples run without an AI account or cloud credentials.
 
-[Read the project design](docs/Flywheel-Design.md) · [Jira intake proposal](docs/Jira-Intake.md) · [Configure agents and workers](docs/Integrations.md) · [UI design and assets](DESIGN.md)
+[Runtime security and deployment](docs/Runtime-Security.md) · [Read the project design](docs/Flywheel-Design.md) · [Jira intake proposal](docs/Jira-Intake.md) · [Configure agents and workers](docs/Integrations.md) · [UI design and assets](DESIGN.md)
 
 ## Run the two consoles
 
@@ -17,7 +17,7 @@ On Windows use `py -3 scripts/dev.py` with the MSVC build tools. The launcher bu
 1. In the local UI, choose **Delivery review → Configure run**. Enter a brief and assign **reviewer**. The local execution target is preselected. Choose **Start run**.
 2. In the central UI, open **Approvals → Review outcome**. Inspect the draft and its evaluation. Select **Request changes** with a specific note.
 3. Open the second attempt. Its draft includes the note, while the first attempt remains available. Select **Approve**.
-4. Open **Evaluation** in either UI to compare attempts. The owner, reviewer and users with read access see the same decision history.
+4. Open **Evaluation** in either UI to compare attempts. The owner sees the full decision history. A designated reviewer sees current requests in Approvals.
 
 The demo agent produces a deterministic evidence brief. Model-generated output is available through a configured model adapter. Ctrl+C stops the launcher. Restarting it reuses credentials and the SQLite database under `.flywheel/`. Keep the printed sign-in links private.
 
@@ -48,13 +48,13 @@ Open **Agent Hub** in either console to create, revise, archive or restore a sha
 
 In **Workflows → Customize**, select an agent step and use **Agent runtime** to choose Hermes, Pi, OpenCode, Demo or a registered adapter. Set the step ceiling and run budget for the chosen runtime. **Configure run → Agent runtimes** can override each step for a single run within its existing ceiling.
 
-With your preferred runtimes installed and authenticated, enable them when starting Flywheel:
+Use the [sandboxed runtime](docs/Runtime-Security.md) for workflow inputs. For trusted development fixtures, opt in to running installed native CLIs on your host.
 
 ```sh
-python3 scripts/dev.py --runtime hermes --runtime pi --runtime opencode
+python3 scripts/dev.py --trusted-host-fixtures --runtime hermes --runtime pi --runtime opencode
 ```
 
-Pass only the flags you need. Hermes can use your own local or hosted model. Run `hermes model` on the worker, then start Flywheel with `python3 scripts/dev.py --runtime hermes --hermes-mode cli`. Supply any hosted provider key through Hermes. A local endpoint can run keyless. Existing Hermes API gateway configurations remain supported. Pi and OpenCode require their executables on `PATH`. The picker marks unregistered runtimes as requiring setup. See [runtime configuration](docs/Integrations.md) for adapter settings and charges.
+Pass only the flags you need. Hermes can use your own local or hosted model. Run `hermes model` on the worker, then start Flywheel with `python3 scripts/dev.py --trusted-host-fixtures --runtime hermes --hermes-mode cli`. Supply any hosted provider key through Hermes. A local endpoint can run keyless. Existing Hermes API gateway configurations remain supported. Pi and OpenCode require their executables on `PATH`. The picker marks unregistered runtimes as requiring setup. See [runtime configuration](docs/Integrations.md) for adapter settings and charges.
 
 ## Verify
 
@@ -70,7 +70,7 @@ The smoke test starts two servers, drives both APIs, tests the OpenAI and custom
 
 ## Delivery scope
 
-This is a single-workspace, single-hub development scaffold. The hub has config-backed users, a transactional SQLite store and one built-in central worker. External local and Fargate workers can poll independently. The design specifies the next boundaries for OIDC, workspace administration, production accounting, high availability, larger artifacts and workflow promotion.
+This is a single-workspace, single-hub development scaffold. The hub has config-backed users, a transactional SQLite store. Dedicated workers serve each execution target. External local and Fargate workers can poll independently. The design specifies the next boundaries for OIDC, workspace administration, production accounting, high availability, larger artifacts and workflow promotion.
 
 ## Work intake
 

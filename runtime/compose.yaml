@@ -1,0 +1,18 @@
+services:
+  runtime:
+    build:
+      context: ..
+      dockerfile: infra/fargate/Dockerfile
+    command: ["runtime"]
+    init: true
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cpus: 1
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      FLYWHEEL_CENTRAL_URL: ${FLYWHEEL_CENTRAL_URL:?Set the HTTPS hub origin}
+      FLYWHEEL_WORKER_TOKEN: ${FLYWHEEL_WORKER_TOKEN:?Set the owner runtime token}
+      FLYWHEEL_MODEL_KEY: ${FLYWHEEL_MODEL_KEY:?Set the model provider key}

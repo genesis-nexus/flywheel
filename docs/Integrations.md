@@ -4,13 +4,14 @@
 
 | Command | Required inputs | Behavior |
 | --- | --- | --- |
-| `flywheel hub` | `FLYWHEEL_CONFIG` | Starts the authority, UI and built-in central runner. `FLYWHEEL_DB` defaults to `.flywheel/hub.sqlite`. |
-| `flywheel local` | `FLYWHEEL_CENTRAL_URL` for a remote hub | Serves a local UI and forwards each user's credential to the configured hub. Add `FLYWHEEL_WORKER_TOKEN` to poll the paired queue. |
+| `flywheel hub` | `FLYWHEEL_CONFIG` | Starts the authority and central UI. `FLYWHEEL_DB` defaults to `.flywheel/hub.sqlite`. |
+| `flywheel local` | `FLYWHEEL_CENTRAL_URL` for a remote hub | Serves a local UI and forwards each user's credential to the configured hub. |
+| `flywheel runtime` | `FLYWHEEL_CENTRAL_URL`, `FLYWHEEL_WORKER_TOKEN`, worker registry | Polls the queue for the credential’s owner and target. |
 | `flywheel task` | `FLYWHEEL_CENTRAL_URL`, `FLYWHEEL_WORKER_TOKEN`, `FLYWHEEL_RUN_ID` | Claims the named run, executes one agent step, returns a receipt and exits. |
 
 `FLYWHEEL_BIND` selects a loopback socket address for either server mode. Serve a remote hub through a TLS reverse proxy on the same host. The user credential in the local browser authorizes UI actions. The separately provisioned worker credential authorizes execution for its assigned owner. Multiple local installations with the same worker token compete for that owner's work. Use separate users for isolation in this version.
 
-The launcher generates a complete example in `.flywheel/hub.json`. For a shared installation, copy its structure to a protected config file and manage it separately from the development launcher. It contains `users` and an `adapters` object. Each user has a unique `id`, `role`, random `token` and integer `budget_cents`. Optional `worker_token` and `cloud_token` pair separate execution targets. Optional `read_owners` grants access to those owners’ run records. Restart the hub after changing configuration. Local and cloud workers load their own registry from `FLYWHEEL_LOCAL_ADAPTERS` and default to the zero-cost demo adapter.
+The launcher generates a complete example in `.flywheel/hub.json`. For a shared installation, copy its structure to a protected config file and manage it separately from the development launcher. It contains `users` and an `adapters` object. Each user has a unique `id`, `role`, random `token` and integer `budget_cents`. Optional `central_token`, `worker_token` and `cloud_token` pair the central, local and Fargate queues. Legacy `read_owners` entries carry no run visibility. Restart the hub after changing configuration. Local and cloud workers load their own registry from `FLYWHEEL_LOCAL_ADAPTERS` and default to the zero-cost demo adapter.
 
 ## OpenAI-compatible endpoints and Hermes
 
@@ -27,7 +28,7 @@ Supply `MODEL_API_KEY` in the environment and replace the example model ID befor
 On the worker that will execute the step, run `hermes model` to choose the provider and model. For a hosted provider, configure your own credential through Hermes. For an unauthenticated local model server such as Ollama, select the custom OpenAI-compatible endpoint, enter the server’s `/v1` URL and choose an installed model. Hermes can use an empty provider key for a local endpoint that accepts unauthenticated requests. Verify the selection with `hermes chat --quiet -q "Reply with OK"`. [Hermes provider configuration](https://hermes-agent.nousresearch.com/docs/integrations/providers)
 
 ```sh
-python3 scripts/dev.py --runtime hermes --hermes-mode cli
+python3 scripts/dev.py --trusted-host-fixtures --runtime hermes --hermes-mode cli
 ```
 
 Choose **Hermes** in the Flywheel runtime picker. The worker invokes `hermes chat --quiet --query-file -` and sends the step context on stdin. Install a Hermes CLI that supports these flags. The CLI loads its normal user configuration and environment, including `HERMES_HOME` if set. The launcher creates the loopback shim credential. Flywheel does not ask for a model-provider secret. To use a different model from the configured provider for this worker, append `--hermes-model MODEL_ID`. [Hermes CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands)
@@ -48,21 +49,18 @@ Agent steps can include a `prompt` revision ID and a `skills` array of revision 
 
 A workflow step contains an adapter ID, instruction and maximum reservation. Register a trusted `http` adapter with a fixed `endpoint`, optional `key_env` and a `charge_cents` value. The same adapter ID must be configured on the hub and the executing runner. Central execution uses the hub registry. Local workers advertise the adapter IDs they support. A run stays queued until a matching worker is available.
 
-The runner POSTs this JSON to the registered endpoint. It supplies the lease ID in the `Idempotency-Key` header. The example identifiers below are illustrative.
+The runner POSTs this JSON to the registered endpoint. It sends a stable one-way digest of the lease as the `Idempotency-Key` header. The example identifiers below are illustrative.
 
 ```json
 {
   "protocol": "flywheel.agent.v1",
   "job": {
-    "run_id": "run-uuid",
-    "lease_id": "lease-uuid",
     "adapter": "my-agent",
     "instruction": "Summarize the proposed change and its evidence.",
     "brief": "Review the inventory fix",
     "attempt": 2,
     "feedback": "Include the regression test result.",
-    "previous": {"label":"Previous draft","body":"Earlier evidence","url":null},
-    "ceiling_cents": 8
+    "previous": {"label":"Previous draft","body":"Earlier evidence","url":null}
   }
 }
 ```
@@ -95,7 +93,7 @@ python3 scripts/dev.py --adapters examples/adapters.json
 ```sh
 python3 -m pip install playwright
 python3 -m playwright install chromium
-python3 scripts/dev.py --with-browser
+python3 scripts/dev.py --trusted-host-fixtures --with-browser
 ```
 
 ## Fargate on demand
@@ -112,7 +110,7 @@ The scaffold does not provision AWS resources. The dispatcher limit controls req
 
 ## HTTP surface
 
-All `/api/` endpoints require a bearer credential. The local UI forwards human API requests and its worker connects outbound to the central worker API.
+All `/api/` endpoints require a bearer credential. The local UI forwards human API requests and the separate runtime connects outbound to the central worker API.
 
 | Method and path | Input or result |
 | --- | --- |
@@ -120,6 +118,7 @@ All `/api/` endpoints require a bearer credential. The local UI forwards human A
 | `GET /api/state` | Current user, available reviewers, adapter tariffs, templates, recent visible runs and pending assigned reviews |
 | `GET /api/outcomes` | Visible repository counts and paginated artifact records. Filter by `repo=owner%2Frepo`, `kind=pr` or `kind=all`, `pr` and `offset`. `repo=~` selects unassigned artifacts. Each page contains up to 30 results. |
 | `POST /api/templates` | Validated workflow definition. Returns a new immutable template ID |
+| `GET /api/runs` | Owner history, newest first. Use the returned `before` cursor to read the next 50 runs. |
 | `POST /api/runs` | `template_id`, `brief`, `reviewer` and `target` (`central`, `local`, `fargate`) |
 | `GET /api/runs/{id}` | Authorized run, pinned workflow, evidence, costs and events |
 | `POST /api/runs/{id}/decision` | `attempt`, `cursor`, `decision` (`approve`, `revise`, `reject`) and `note` |

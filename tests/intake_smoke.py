@@ -55,9 +55,12 @@ def main():
         users=[{"id":k,"role":role,"token":secrets.token_urlsafe(32),"budget_cents":100}
                for k,role in (("dev","editor"),("review","reviewer"),("other","viewer"))]
         dev,review,other=[u["token"] for u in users]
+        users[0]["central_token"] = secrets.token_urlsafe(32)
         config={"users":users,"adapters":{"build":{"type":"http","endpoint":f"http://127.0.0.1:{adapter.server_port}/build","charge_cents":0},"demo":{"type":"demo"}}}
         cfg=root/"hub.json"
         cfg.write_text(json.dumps(config))
+        registry=root/"registry.json"
+        registry.write_text(json.dumps(config["adapters"]))
         backend=port()
         hub=f"http://127.0.0.1:{backend}"
         path=root/"hub.sqlite"
@@ -67,6 +70,8 @@ def main():
             wait(lambda:api(hub,"/api/state",dev))
             return proc
         proc=boot()
+        runtime=subprocess.Popen([str(binary),"runtime"],env=dict(os.environ,FLYWHEEL_CENTRAL_URL=hub,
+            FLYWHEEL_WORKER_TOKEN=users[0]["central_token"],FLYWHEEL_LOCAL_ADAPTERS=str(registry)))
         profile={"provider":"jira","site":"https://example.atlassian.net","email":"fixture@example.org","owners":["dev"],"audience":["dev","review"]}
         intake=Intake(path,config,{"Jira":profile},hub)
         server=gateway(0,backend,intake)
@@ -117,11 +122,12 @@ def main():
             run=wait(lambda:(lambda r:r if r["status"]=="review" else None)(api(hub,"/api/runs/"+entry["run"],dev)))
             assert run["artifacts"] and (root/"checkout.pyz").exists()
             origin="/api/intake/origin/"+entry["id"]
-            assert api(base,origin,review)["snapshot"]["revision"]=="Ready"
+            assert api(base,origin,dev)["snapshot"]["revision"]=="Ready"
             api(base,origin,other,status=403)
+            api(base,origin,review,status=403)
             api(base,"/api/intake/state",review,status=403)
-            review_card=api(base,"/api/intake/board",review)[0]
-            assert review_card["lane"]=="review" and review_card["step"]
+            assert api(base,"/api/intake/board",review)==[]
+            assert api(base,"/api/state",review)["approvals"][0]["id"]==entry["run"]
             assert api(base,"/api/intake/board",other)==[]
             gate={"cursor":run["cursor"],"attempt":run["attempt"],"decision":"revise","note":"Check output again"}
             api(base,"/api/runs/"+entry["run"]+"/decision",review,gate)
@@ -143,6 +149,8 @@ def main():
             assert len(action("state")["runs"])==2
             print("PASS: Jira transition, real artifact build, restart, duplicate pulls, reviewer ACL and reviewed CSV reimport")
         finally:
+            runtime.terminate()
+            runtime.wait(timeout=5)
             stop()
             server.shutdown()
             adapter.shutdown()
