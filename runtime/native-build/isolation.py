@@ -26,7 +26,7 @@ def digest(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-async def _run(argv, data, limit, timeout, env):
+async def _run(argv, data, limit, timeout, env, check):
     """Bound stdout while the child is running. Never echo tool output into receipts."""
     proc = await asyncio.create_subprocess_exec(*argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                                 stderr=subprocess.DEVNULL, env=env)
@@ -52,8 +52,10 @@ async def _run(argv, data, limit, timeout, env):
     try:
         _, output = await asyncio.wait_for(asyncio.gather(send(), receive()), timeout)
         code = await asyncio.wait_for(proc.wait(), timeout)
-        require(code == 0, "Tool failed: " + Path(argv[0]).name)
-        return output
+        if check:
+            require(code == 0, "Tool failed: " + Path(argv[0]).name)
+            return output
+        return code, output
     finally:
         if proc.returncode is None:
             try:
@@ -65,8 +67,8 @@ async def _run(argv, data, limit, timeout, env):
             await proc.wait()
 
 
-def run(argv, data=b"", limit=LIMIT, timeout=30, env=None):
-    return asyncio.run(_run(argv, data, limit, timeout, env))
+def run(argv, data=b"", limit=LIMIT, timeout=30, env=None, check=True):
+    return asyncio.run(_run(argv, data, limit, timeout, env, check))
 
 
 def checkout_pack(config, inputs):
@@ -101,7 +103,7 @@ class Docker:
         require(inspect["Id"] == config["image"] and not inspect["Config"].get("Volumes"),
                 "Expected an installed immutable image without declared volumes")
 
-    def create(self, name, config):
+    def create(self, name, config, *, bootstrap=None):
         # Docker clients can inject configured proxy variables even for network=none.
         args = ["--name", name, "--pull=never", "-i", "--network=none", "--read-only",
                 "--user=65534:65534", "--cap-drop=ALL", "--security-opt=no-new-privileges",
@@ -112,7 +114,7 @@ class Docker:
         for key in ("HTTP_PROXY","HTTPS_PROXY","FTP_PROXY","NO_PROXY","ALL_PROXY"):
             args.extend(["-e", key + "=", "-e", key.lower() + "="])
         run(DOCKER + ["create"] + args + [config["image"], "--signal=KILL", str(config["timeout_seconds"]),
-              "/usr/local/bin/python3", "-I", "-B", "-c", GUEST.read_text()])
+              "/usr/local/bin/python3", "-I", "-B", "-c", GUEST.read_text() if bootstrap is None else bootstrap])
 
     def execute(self, name, config, payload):
         data = run(DOCKER + ["start", "-ai", name], canonical(payload).encode(),
