@@ -1,3 +1,25 @@
+// The backend supplies an authorized owner or current-review projection.
+export function buildEvidence(build, esc) {
+  const proof = build.validation?.head_sha === build.head_sha ? build.validation : null;
+  const decision = build.decision || {};
+  const fields = [
+    ["Source revision", [build.source_id, build.source_revision].filter(Boolean).join(" · ")],
+    ["Repository", build.repository],
+    ["Publication audience", build.publication_audience?.replaceAll("_", " ")],
+    ["Base commit", build.base_sha], ["Proposed commit", build.head_sha],
+    ["Validation", proof ? proof.summary : "Current revision needs validation"],
+    ["Reviewer", decision.reviewer], ["Decision", decision.state],
+    ["Draft PR", build.draft_pr_number ? "#" + build.draft_pr_number : null],
+    ["Reported spend", Number.isInteger(build.reported_cents) ? (build.reported_cents / 100).toFixed(2) + " USD" : null],
+    ["Reservation", Number.isInteger(build.reserved_cents) ? (build.reserved_cents / 100).toFixed(2) + " USD" : null],
+  ];
+  const criteria = (build.criteria || []).map(c => `<li>${esc(c.assertion)}</li>`).join("");
+  return `<section class="build-evidence" aria-label="Repository build evidence">
+    ${build.operator_action ? `<p role="status"><strong>Next action</strong> · ${esc(build.operator_action)}</p>` : ""}
+    <dl>${fields.filter(([,v]) => v).map(([key,v]) => `<dt>${key}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+    ${criteria ? `<h3>Acceptance criteria</h3><ul>${criteria}</ul>` : ""}</section>`;
+}
+
 export function readOutcomeRoute(hash) {
   const [path, query = ""] = hash.replace(/^#\/?/, "").split("?");
   const [section, owner, name, pull, num, ...extra] = path.split("/");
@@ -46,6 +68,8 @@ export function mountOutcomes(root,{api,esc,icon,stamp,inspect}) {
     if (!choices.some(g=>g.id === route.repo)) choices.push({id:route.repo,name:scope});
     const options = choices.map(g=>`<option value="${esc(g.id)}" ${g.id === route.repo ? "selected" : ""}>${esc(g.name)}</option>`).join("");
     const rows = items.map(v=>{
+      if (v.build) return `<article class="outcome-row"><div class="outcome-description">
+        <h3>${esc(v.label || v.build.repository)}</h3><details><summary>Build evidence</summary>${buildEvidence(v.build,esc)}</details></div></article>`;
       const ref = v.pr ? `<a class="pr-ref" href="${href({repo:v.repository,pr:v.pr,kind:"pr",offset:0})}">${esc(v.repository)}#${v.pr}</a>` :
         v.repository ? `<a class="pr-ref" href="${href({...choose(v.repository),kind:"all"})}">${esc(v.repository)}</a>` : '<small>Unassigned</small>';
       const open = v.url && /^https:\/\//i.test(v.url) ? `<a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${v.pr ? "Open PR" : "Open link"} ${icon("external")}</a>` : "";
