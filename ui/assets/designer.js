@@ -89,7 +89,7 @@ const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
       ${field("Description", "description", workflow.description, {scope: "workflow", type: "area", limit: 2000})}
       <div class="grid2">${field("Run budget (cents)", "budget_cents", workflow.budget_cents, {scope: "workflow", type: "number"})}
       ${field("Attempt limit", "max_attempts", workflow.max_attempts, {scope: "workflow", type: "number"})}</div>
-      <label>Workflow memory<select data-memory><option value="off" ${!workflow.memory?"selected":""}>Off</option><option value="on" ${workflow.memory?"selected":""}>Learn from completed runs</option></select></label>
+      <label for="workflow-memory">Workflow memory</label><select id="workflow-memory" data-memory><option value="off" ${!workflow.memory?"selected":""}>Off</option><option value="on" ${workflow.memory?"selected":""}>Learn from completed runs</option></select>
       <label for="rework">Rework target</label><select data-loop id="rework">${targets()}</select></details></section>
       <section class="design-inspector" aria-label="Selected step settings">${inspector()}</section></div>`}
       <div class="design-foot"><small role="status">${esc(message || "Saves a new template.")}</small><button class="primary">Save template</button></div></form>`;
