@@ -1,3 +1,6 @@
+#[path = "build_store.rs"]
+pub mod builds;
+
 use crate::config::User;
 use anyhow::{anyhow, Result};
 use flywheel_engine::{Decision, Job, Receipt, Run, Workflow};
@@ -38,7 +41,9 @@ fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
 }
 fn available_slots(tx: &Transaction<'_>, user: &User) -> Result<u32> {
     let active: u32 = tx.query_row(
-        "SELECT COUNT(*) FROM runs WHERE owner=? AND status='running'",
+        "SELECT (SELECT count(*) FROM runs WHERE owner=?1 AND status='running')
+              + (SELECT count(*) FROM build_assignments WHERE owner=?1 AND
+                 coalesce(json_extract(state,'$.outcome'),'awaiting_reconciliation')='awaiting_reconciliation')",
         [&user.id],
         |row| row.get(0),
     )?;
@@ -49,6 +54,7 @@ impl Store {
         let mut db = Connection::open(path)?;
         db.execute_batch(include_str!("../../../db/schema.sql"))?;
         crate::outcomes::migrate(&mut db)?;
+        builds::migrate(&mut db)?;
         for (id, src) in [
             ("delivery", include_str!("../../../templates/delivery.json")),
             ("research", include_str!("../../../templates/research.json")),
@@ -181,7 +187,10 @@ impl Store {
         available: impl Fn(&str) -> bool,
     ) -> Result<Option<Job>> {
         let query = "SELECT snapshot FROM runs WHERE target=?1 AND status='queued'
-                     AND owner=?3 AND (?2 IS NULL OR id=?2) ORDER BY created,rowid";
+                     AND owner=?3 AND (?2 IS NULL OR id=?2) AND NOT EXISTS
+                     (SELECT 1 FROM build_assignments b WHERE b.run_id=runs.id
+                      AND b.cursor=json_extract(runs.snapshot,'$.cursor')
+                      AND b.run_attempt=json_extract(runs.snapshot,'$.attempt')) ORDER BY created,rowid";
         self.tx(|tx| {
             if available_slots(tx, user)? == 0 {
                 return Ok(None);
@@ -198,12 +207,7 @@ impl Store {
                 if !available(adapter) {
                     continue;
                 }
-                let used: u64 = tx.query_row(
-                    "SELECT COALESCE(SUM(committed),0) FROM runs WHERE owner=?",
-                    [&run.owner],
-                    |row| row.get(0),
-                )?;
-                let available_cents = u64::from(user.budget_cents).saturating_sub(used);
+                let available_cents = builds::available_budget(tx, user, &run)?;
                 let mut next = run.claim(now, available_cents);
                 if let Some(job) = &mut next {
                     job.instruction =
@@ -235,7 +239,10 @@ impl Store {
         })
     }
     pub fn demand(&self, target: &str, user: &User) -> Result<Vec<serde_json::Value>> {
-        let query = "SELECT snapshot FROM runs WHERE target=? AND owner=? AND status='queued' ORDER BY created,rowid LIMIT ?";
+        let query = "SELECT snapshot FROM runs WHERE target=? AND owner=? AND status='queued'
+                     AND NOT EXISTS (SELECT 1 FROM build_assignments b WHERE b.run_id=runs.id
+                     AND b.cursor=json_extract(runs.snapshot,'$.cursor')
+                     AND b.run_attempt=json_extract(runs.snapshot,'$.attempt')) ORDER BY created,rowid LIMIT ?";
         self.tx(|tx| {
             let mut stmt = tx.prepare(query)?;
             let limit = available_slots(tx, user)?.min(50);
