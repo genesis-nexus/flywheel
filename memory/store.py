@@ -1,12 +1,12 @@
 """The append-only evidence ledger and its scoped, retrievable lesson projection."""
 from contextlib import closing
 import hashlib
+from http.client import HTTPException
 import json
 import re
 from pathlib import Path
 import sqlite3
 import time
-from urllib.error import URLError
 
 import psycopg
 from psycopg.rows import dict_row
@@ -113,7 +113,7 @@ class Memory:
             return []
         try:
             vector = self.embeddings.vector(query)
-        except (OSError, URLError, ValueError, KeyError, TypeError, IndexError, OverflowError):
+        except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, OverflowError):
             vector = None
         with self.pg() as db:
             terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))[:48]

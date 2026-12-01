@@ -19,6 +19,10 @@ struct Note<'a> {
 }
 
 fn stage(tx: &Transaction<'_>, run: &Run, note: Note<'_>, now: u64) -> Result<()> {
+    // PostgreSQL text cannot represent a NUL. The original stays in the run history.
+    if note.text.contains('\0') {
+        return Ok(());
+    }
     let Some(template) = &run.template_id else {
         return Ok(());
     };

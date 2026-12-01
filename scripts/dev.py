@@ -202,6 +202,7 @@ def main():
         procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
     hub_memory = {}
+    memory_proc = None
     if args.workflow_memory:
         required = ("FLYWHEEL_MEMORY_DSN", "FLYWHEEL_MEMORY_WORKSPACE", "FLYWHEEL_EMBEDDINGS_URL",
                     "FLYWHEEL_EMBEDDINGS_MODEL", "FLYWHEEL_EMBEDDINGS_DIMENSIONS")
@@ -216,11 +217,14 @@ def main():
             memory_port = backend_port()
         hub_memory = {"FLYWHEEL_MEMORY_TOKEN": secrets.token_urlsafe(32),
                       "FLYWHEEL_MEMORY_URL": f"http://127.0.0.1:{memory_port}"}
+        memory_env = {k: os.environ[k] for k in (*required, "FLYWHEEL_EMBEDDINGS_KEY") if k in os.environ}
+        memory_env.update(common, FLYWHEEL_MEMORY_TOKEN=hub_memory["FLYWHEEL_MEMORY_TOKEN"])
+        memory_command = [sys.executable, "-m", "memory.service", "--hub-db", str(STATE/"hub.sqlite"),
+                          "--port", str(memory_port)]
     try:
         if args.workflow_memory:
-            env = {k:os.environ[k] for k in (*required,"FLYWHEEL_EMBEDDINGS_KEY") if k in os.environ}
-            start([sys.executable,"-m","memory.service","--hub-db",str(STATE/"hub.sqlite"),
-                   "--port",str(memory_port)], **env, FLYWHEEL_MEMORY_TOKEN=hub_memory["FLYWHEEL_MEMORY_TOKEN"])
+            memory_proc = subprocess.Popen(memory_command, cwd=ROOT, env=memory_env)
+            retry_at = time.monotonic() + 10
         if args.with_browser:
             shim_routes.append("browser")
         if shim_routes:
@@ -280,6 +284,10 @@ def main():
             flush=True,
         )
         while all(p.poll() is None for p in procs):
+            if memory_proc is not None and memory_proc.poll() is not None and time.monotonic() >= retry_at:
+                print("Restarting workflow memory. Runs can continue during recovery.", file=sys.stderr)
+                memory_proc = subprocess.Popen(memory_command, cwd=ROOT, env=memory_env)
+                retry_at = time.monotonic() + 10
             time.sleep(0.4)
         raise SystemExit("A service stopped. See its log above.")
     except KeyboardInterrupt:
@@ -289,6 +297,8 @@ def main():
         for server in servers:
             server.shutdown()
             server.server_close()
+        if memory_proc is not None:
+            procs.append(memory_proc)
         for p in reversed(procs):
             if p.poll() is None:
                 p.terminate()

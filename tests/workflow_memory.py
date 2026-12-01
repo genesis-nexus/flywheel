@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,43 @@ class Encoder(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(raw)
+
+
+def check_launcher(root, dsn, encoder):
+    # Isolate the developer credentials and hub database from any existing workspace.
+    state = root / "launcher"
+    hport, lport = port(), port()
+    origin = f"http://127.0.0.1:{lport}"
+    command = [sys.executable, "-c",
+               "from scripts import dev; import os; dev.STATE=dev.Path(os.environ['TEST_STATE']); dev.main()",
+               "--bin",str(BIN),"--hub-port",str(hport),"--local-port",str(lport),"--workflow-memory"]
+    env = dict(os.environ, TEST_STATE=str(state), FLYWHEEL_MEMORY_DSN=dsn,
+               FLYWHEEL_MEMORY_WORKSPACE=secrets.token_hex(12), FLYWHEEL_EMBEDDINGS_URL=encoder.url,
+               FLYWHEEL_EMBEDDINGS_MODEL=encoder.model, FLYWHEEL_EMBEDDINGS_DIMENSIONS="3",
+               FLYWHEEL_EMBEDDINGS_KEY="fixture-key")
+    proc = subprocess.Popen(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL)
+    try:
+        wait(lambda:(state/"dev-credentials.json").exists())
+        token = json.loads((state/"dev-credentials.json").read_text())["developer"]
+        wait(lambda:api(origin,"/api/state",token)["memory_available"])
+        workflow = json.loads((ROOT/"templates/delivery.json").read_text())
+        workflow["memory"] = True
+        template = api(origin,"/api/templates",token,workflow)["id"]
+        def run_and_review():
+            run = api(origin,"/api/runs",token,dict(template_id=template,brief="Handle disputed payment",
+                      reviewer="developer",target="local"))["id"]
+            return wait(lambda:(lambda r: r if r["status"]=="review" else None)(api(origin,"/api/runs/"+run,token)))
+        first = run_and_review()
+        note = "Keep the processor transaction identifier."
+        api(origin,"/api/runs/"+first["id"]+"/decision",token,dict(cursor=first["cursor"],
+            attempt=first["attempt"],decision="approve",note=note))
+        wait(lambda:api(origin,"/api/memory/"+template,token)["items"])
+        second = run_and_review()
+        assert note in second["artifacts"][0]["artifact"]["body"]
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGINT)
+        proc.wait(timeout=12)
 
 
 def main():
@@ -83,6 +121,7 @@ def main():
             url = f"http://127.0.0.1:{service.server_port}"
             start("hub",FLYWHEEL_CONFIG=str(cfg),FLYWHEEL_DB=str(root/"hub.sqlite"),
                   FLYWHEEL_BIND=f"127.0.0.1:{hport}",FLYWHEEL_MEMORY_URL=url,FLYWHEEL_MEMORY_TOKEN=broker)
+            wait(lambda: api(hub,"/api/state",owner))
             start("local",FLYWHEEL_CENTRAL_URL=hub,FLYWHEEL_BIND=f"127.0.0.1:{lport}")
             wait(lambda: api(local,"/api/state",owner))
             workflow = json.loads((ROOT/"templates/delivery.json").read_text())
@@ -171,6 +210,16 @@ def main():
             api(local,f"/api/memory/{template}/{learned['id']}/retire",owner,{})
             assert all(h["id"]!=learned["id"] for h in memory.recall(follow,recalled["lease_id"]))
             api(url,"/recall",worker,{"run":follow,"lease":recalled["lease_id"]},401)
+            service.shutdown()
+            service.server_close()
+            outage = launch(template)
+            unavailable = claim(outage)
+            assert not unavailable.get("memory")
+            complete(unavailable)
+            decide(outage,"approve","Keep the offline recovery reference.")
+            assert memory.deliver()==1
+            provider.offline = False
+            check_launcher(root,dsn,encoder)
             print("PASS: approved learning, provenance, scoped hybrid recall, replay, retirement and degraded recall")
         finally:
             for proc in procs:
