@@ -32,8 +32,11 @@ class GuestTests(unittest.TestCase):
             self.assertEqual(result.stdout, b"")
 
     def test_host_import_denied(self):
-        # An otherwise valid module that asks the host for a function.
-        module = bytes.fromhex("0061736d01000000 010401600000 0209010161036c6f670000")
+        # Add one unused, immutable i32 global import to the working reference guest.
+        # Its memory, function signatures and exports remain identical.
+        after_types = 8 + 2 + MODULE[9]
+        host_global = bytes.fromhex("020a0103656e760178037f00")
+        module = MODULE[:after_types] + host_global + MODULE[after_types:]
         self.assertNotEqual(self.invoke(module).returncode, 0)
 
 

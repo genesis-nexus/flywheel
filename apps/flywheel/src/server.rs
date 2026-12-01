@@ -341,6 +341,9 @@ async fn decide(
 ) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
     let r = h.store.get(&id).map_err(|_| unavailable())?;
+    if r.owner != u.id && r.reviewer != u.id {
+        return Err(unavailable());
+    }
     if r.reviewer != u.id || !u.role.review() {
         return Err(denied());
     }
@@ -356,46 +359,19 @@ struct Capabilities {
     adapters: Vec<String>,
     run_id: Option<String>,
 }
-impl Hub {
-    fn claim(
-        &self,
-        target: &str,
-        owner: &str,
-        run_id: Option<&str>,
-        available: impl Fn(&str) -> bool,
-    ) -> Result<Option<Job>> {
-        self.store.claim(
-            target,
-            owner,
-            run_id,
-            now(),
-            |id| {
-                self.config
-                    .users
-                    .iter()
-                    .find(|u| u.id == id)
-                    .map(|u| u.budget_cents as u64)
-                    .unwrap_or(0)
-            },
-            available,
-        )
-    }
-}
 async fn claim(
     State(h): State<Hub>,
     headers: HeaderMap,
     Json(c): Json<Capabilities>,
 ) -> Api<Option<Job>> {
     let u = principal(&h, &headers, true)?;
-    Ok(Json(
-        h.claim(
-            &worker_target(u, &headers),
-            &u.id,
-            c.run_id.as_deref(),
-            |id| c.adapters.iter().any(|a| a == id),
-        )
-        .map_err(db_error)?,
-    ))
+    let target = worker_target(u, &headers);
+    let accepts = |id: &str| c.adapters.iter().any(|a| a == id);
+    let job = h
+        .store
+        .claim(&target, u, c.run_id.as_deref(), now(), accepts)
+        .map_err(db_error)?;
+    Ok(Json(job))
 }
 #[derive(Serialize, Deserialize)]
 pub struct Finish {
@@ -412,7 +388,7 @@ async fn finish(
     let target = worker_target(u, &headers);
     let run = h.store.get(&id).map_err(|_| unavailable())?;
     if run.target != target || run.owner != u.id {
-        return Err(denied());
+        return Err(unavailable());
     }
     let out = match f.result {
         Ok(mut r) => {
@@ -439,7 +415,7 @@ async fn demand(State(h): State<Hub>, headers: HeaderMap) -> Api<Vec<Value>> {
     let u = principal(&h, &headers, true)?;
     Ok(Json(
         h.store
-            .demand(&worker_target(u, &headers), &u.id)
+            .demand(&worker_target(u, &headers), u)
             .map_err(db_error)?,
     ))
 }

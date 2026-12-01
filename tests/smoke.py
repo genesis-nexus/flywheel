@@ -1,6 +1,7 @@
 """Black-box test of the built binary. No dependency beyond Python's standard library."""
 
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -198,6 +199,15 @@ def main():
         adapters["sandbox-model"] = dict(sandbox, module=str(ROOT/"runtime/text-agent.wasm"),
                                           endpoint=origin+"/v1", model="test-model",
                                           key_env="TEST_MODEL_KEY", charge_cents=0)
+        # A valid module with an unbounded prepare phase exercises the supervisor's wall deadline.
+        spin = root / "spin.wasm"
+        reference = (ROOT / "runtime/text-agent.wasm").read_bytes()
+        straight = bytes.fromhex("0a0b02040020000b040020000b")
+        forever = bytes.fromhex("0a1002090003400c000b20000b040020000b")
+        assert reference.endswith(straight)
+        spin.write_bytes(reference[:-len(straight)] + forever)
+        adapters["deadline"] = dict(adapters["sandbox-model"], module=str(spin),
+                                    sha256=hashlib.sha256(spin.read_bytes()).hexdigest())
         users = [
             {"id": k, "role": role, "token": tokens[k], "budget_cents": 7}
             for k, role in [
@@ -209,6 +219,7 @@ def main():
             ]
         ]
         users[0].update(worker_token=tokens["worker"], cloud_token=tokens["cloud"], central_token=tokens["central"])
+        users[0]["max_active_steps"] = 1
         users[3]["central_token"] = tokens["other-worker"]
         users[2]["read_owners"] = ["editor"]
         (root / "config.json").write_text(
@@ -281,13 +292,26 @@ def main():
                 "local",
                 FLYWHEEL_BIND=f"127.0.0.1:{local_port}",
             )
-            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["worker"])
-            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["central"])
             wait(lambda: api(local, "/mode", ""))
             wait(lambda: api(hub, "/mode", ""))
             api(hub, "/api/state", "invalid", status=401)
             api(hub, "/api/worker/claim", tokens["editor"], {"adapters": ["demo"]}, 401)
-            r = at(launch("delivery", "local"), "review")
+            queued = launch("delivery")
+            sibling = launch("delivery", "local")
+            cap = {"adapters": ["demo"], "run_id": queued["id"]}
+            assert api(hub, "/api/worker/demand", tokens["other-worker"]) == []
+            assert api(hub, "/api/worker/claim", tokens["other-worker"], cap) is None
+            lease = api(hub, "/api/worker/claim", tokens["central"], cap)
+            assert lease["run_id"] == queued["id"]
+            assert api(hub, "/api/worker/demand", tokens["worker"]) == []
+            assert api(hub, "/api/worker/claim", tokens["worker"], dict(cap, run_id=sibling["id"])) is None
+            receipt = {"lease_id": lease["lease_id"], "result": {"Err": "Fixture finished"}}
+            path = "/api/worker/" + queued["id"] + "/finish"
+            api(hub, path, tokens["other-worker"], receipt, 404)
+            api(hub, path, tokens["central"], receipt)
+            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["worker"])
+            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["central"])
+            r = at(sibling, "review")
             api(hub, "/api/runs/" + r["id"], tokens["stranger"], status=404)
             for base in (local, hub):
                 for user in ("viewer", "admin", "reviewer", "stranger"):
@@ -334,6 +358,9 @@ def main():
                     assert draft["body"] in evidence and replacement["body"] not in evidence
                     assert "Identify anything that still needs verification." in evidence
                 assert recorded["workflow"]["steps"][0]["adapter"] == runtime
+            expired = api(local, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":"deadline"}))
+            failure = at(expired, "failed")
+            assert "deadline" in failure["events"][-1]["message"].lower()
             w["steps"][0]["skills"] = ["prompt-evidence-v1"]
             api(hub, "/api/templates", tokens["editor"], w, 400)
             review(r, "revise", "Include release evidence")

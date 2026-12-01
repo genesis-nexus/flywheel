@@ -32,6 +32,11 @@ pub struct User {
     pub central_token: Option<String>,
     pub cloud_token: Option<String>,
     pub budget_cents: u32,
+    #[serde(default = "default_active_steps")]
+    pub max_active_steps: u32,
+}
+fn default_active_steps() -> u32 {
+    4
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

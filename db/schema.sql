@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_queue ON runs(target,status,created);
 CREATE INDEX IF NOT EXISTS runs_owner ON runs(owner);
+CREATE INDEX IF NOT EXISTS runs_active_owner ON runs(owner) WHERE status='running';
 CREATE INDEX IF NOT EXISTS runs_pool_owner ON runs(owner,target,status,created);
 CREATE INDEX IF NOT EXISTS runs_reviewer ON runs(reviewer);
 

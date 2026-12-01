@@ -1,3 +1,4 @@
+use crate::config::User;
 use anyhow::{anyhow, Result};
 use flywheel_engine::{Decision, Job, Receipt, Run, Workflow};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -34,6 +35,14 @@ fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
         .optional()?
         .ok_or_else(|| anyhow!("Run unavailable"))?;
     decode(s)
+}
+fn available_slots(tx: &Transaction<'_>, user: &User) -> Result<u32> {
+    let active: u32 = tx.query_row(
+        "SELECT COUNT(*) FROM runs WHERE owner=? AND status='running'",
+        [&user.id],
+        |row| row.get(0),
+    )?;
+    Ok(user.max_active_steps.saturating_sub(active))
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
@@ -166,17 +175,19 @@ impl Store {
     pub fn claim(
         &self,
         target: &str,
-        owner: &str,
+        user: &User,
         run_id: Option<&str>,
         now: u64,
-        budget: impl Fn(&str) -> u64,
         available: impl Fn(&str) -> bool,
     ) -> Result<Option<Job>> {
         let query = "SELECT snapshot FROM runs WHERE target=?1 AND status='queued'
                      AND owner=?3 AND (?2 IS NULL OR id=?2) ORDER BY created,rowid";
         self.tx(|tx| {
+            if available_slots(tx, user)? == 0 {
+                return Ok(None);
+            }
             let mut stmt = tx.prepare(query)?;
-            let queued = stmt.query_map(params![target, run_id, owner], |row| row.get(0))?;
+            let queued = stmt.query_map(params![target, run_id, user.id], |row| row.get(0))?;
             for entry in queued {
                 let mut run = decode(entry?)?;
                 let Some(flywheel_engine::Step::Agent { adapter, .. }) =
@@ -192,7 +203,7 @@ impl Store {
                     [&run.owner],
                     |row| row.get(0),
                 )?;
-                let available_cents = budget(&run.owner).saturating_sub(used);
+                let available_cents = u64::from(user.budget_cents).saturating_sub(used);
                 let mut next = run.claim(now, available_cents);
                 if let Some(job) = &mut next {
                     job.instruction =
@@ -223,11 +234,12 @@ impl Store {
             write(tx, &r)
         })
     }
-    pub fn demand(&self, target: &str, owner: &str) -> Result<Vec<serde_json::Value>> {
-        let query = "SELECT snapshot FROM runs WHERE target=? AND owner=? AND status='queued' ORDER BY created,rowid LIMIT 50";
+    pub fn demand(&self, target: &str, user: &User) -> Result<Vec<serde_json::Value>> {
+        let query = "SELECT snapshot FROM runs WHERE target=? AND owner=? AND status='queued' ORDER BY created,rowid LIMIT ?";
         self.tx(|tx| {
             let mut stmt = tx.prepare(query)?;
-            let rows = stmt.query_map([target, owner], |row| row.get(0))?;
+            let limit = available_slots(tx, user)?.min(50);
+            let rows = stmt.query_map(params![target, user.id, limit], |row| row.get(0))?;
             rows.map(|row| {
                 let run = decode(row?)?;
                 Ok(serde_json::json!({"id":run.id, "attempt":run.attempt, "cursor":run.cursor}))
