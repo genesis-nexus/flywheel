@@ -74,7 +74,10 @@ pub fn client() -> Result<Client> {
 fn demo(j: &Job) -> Artifact {
     let mut body=format!("Objective\n{}\n\nDeliverable\n{}\n\nEvidence\nThis local fixture processed the brief on attempt {}. Review the scope and verify the acceptance criteria before sign-off.",j.brief,j.instruction,j.attempt);
     for hint in &j.memory {
-        body.push_str(&format!("\n\nPrior workflow lesson #{}\n{}", hint.id, hint.text));
+        body.push_str(&format!(
+            "\n\nPrior workflow lesson #{}\n{}",
+            hint.id, hint.text
+        ));
     }
     if !j.feedback.is_empty() {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));

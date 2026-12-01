@@ -89,7 +89,7 @@ def main():
             workflow["memory"] = True
             template = api(hub,"/api/templates",owner,workflow)["id"]
             twin = api(hub,"/api/templates",owner,workflow)["id"]
-            note = "Check the chargeback evidence before returning the reconciliation."
+            note = "Map chargeback reason codes."
             approved = launch(template)
             job = claim(approved)
             assert not job.get("memory")
@@ -109,26 +109,56 @@ def main():
             assert api(hub,"/api/memory/"+template,other)["items"]==[]
             assert api(local,f"/api/memory/{template}?lesson={learned['id']}",other)["items"]==[]
             # Add enough newer lessons to evict the correction from the two-item startup context.
-            for msg in ("Archive the audit reference", "Attach the invoice copy", "Record customer confirmation",note):
+            for msg in ("Archive the audit reference", "Attach the invoice copy", "Record customer confirmation"):
                 run = launch(template)
                 complete(claim(run))
                 decide(run,"approve",msg)
                 assert memory.deliver()==1
-            # Idempotent replay of the same provenance cannot strengthen the lesson again.
-            with memory.pg() as db:
-                row = dict(owner="a",workflow=template,step=0,note=note,run_id=run,
-                           attempt=1,gate=2,kind="approval_note",occurred=1)
-                memory.observe(db,row)
             while memory.index_one():
                 pass
+            probe = launch(template)
+            hits = claim(probe)
+            assert note in [h["text"] for h in hits["memory"]]
+            provider.offline = True
+            assert note not in [h["text"] for h in memory.recall(probe,hits["lease_id"])]
+            provider.offline = False
+            complete(hits)
+            decide(probe,"approve",note)
+            assert memory.deliver()==1
+            # Idempotent replay of the same provenance cannot strengthen the lesson again.
+            with memory.pg() as db:
+                row = dict(owner="a",workflow=template,step=0,note=note,run_id=probe,
+                           attempt=1,gate=2,kind="approval_note",occurred=1)
+                memory.observe(db,row)
+            # A second agent in one template cannot receive the final agent's correction.
+            two = dict(workflow,steps=[workflow["steps"][0], *workflow["steps"]])
+            two_id = api(hub,"/api/templates",owner,two)["id"]
+            run = launch(two_id)
+            complete(claim(run))
+            complete(claim(run))
+            decide(run,"approve",note)
+            assert memory.deliver()==1
+            run = launch(two_id)
+            first = claim(run)
+            assert not first.get("memory")
+            complete(first)
+            last = claim(run)
+            assert last["memory"][0]["text"]==note
+            complete(last)
+            decide(run,"reject","Stop this run.")
+            assert memory.deliver()==0
             fixture_run = launch(template)
             task = start("task",FLYWHEEL_CENTRAL_URL=hub,FLYWHEEL_WORKER_TOKEN=worker,FLYWHEEL_RUN_ID=fixture_run)
             assert task.wait(timeout=10)==0
             evidence = api(local,"/api/runs/"+fixture_run,owner)["artifacts"][0]["artifact"]["body"]
             assert note in evidence
+            events = api(local,"/api/runs/"+fixture_run,owner)["events"]
+            assert any(e["actor"]=="memory" and f"#{learned['id']}" in e["message"] for e in events)
             follow = launch(template)
             recalled = claim(follow)
-            assert recalled["memory"][0]["text"]==note and recalled["memory"][0]["observations"]==2
+            assert any(h["text"]==note and h["observations"]==2 for h in recalled["memory"])
+            separate = Memory(root/"hub.sqlite",dsn,"separate-"+memory.workspace,encoder)
+            assert separate.recall(follow,recalled["lease_id"])==[]
             assert len(recalled["memory"])<=5 and sum(len(h["text"].encode()) for h in recalled["memory"])<=2400
             assert memory.recall(follow,"invalid")==[]
             assert not claim(launch(twin)).get("memory")

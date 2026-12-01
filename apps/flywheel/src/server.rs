@@ -229,18 +229,43 @@ struct MemoryPage {
     lesson: Option<i64>,
     before: Option<i64>,
 }
-async fn lessons(State(h): State<Hub>, headers: HeaderMap, Path(template): Path<String>, Query(q): Query<MemoryPage>) -> Api<Value> {
+async fn lessons(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(template): Path<String>,
+    Query(q): Query<MemoryPage>,
+) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
     let broker = h.memory.as_ref().ok_or_else(memory_unavailable)?;
-    Ok(Json(broker.call("list", json!({"owner":u.id,"workflow":template,"before":q.before,"lesson":q.lesson})).await.map_err(|_| memory_unavailable())?))
+    Ok(Json(
+        broker
+            .call(
+                "list",
+                json!({"owner":u.id,"workflow":template,"before":q.before,"lesson":q.lesson}),
+            )
+            .await
+            .map_err(|_| memory_unavailable())?,
+    ))
 }
-async fn retire(State(h): State<Hub>, headers: HeaderMap, Path((template,id)): Path<(String,i64)>) -> Api<Value> {
+async fn retire(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path((template, id)): Path<(String, i64)>,
+) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
     let broker = h.memory.as_ref().ok_or_else(memory_unavailable)?;
-    Ok(Json(broker.call("retire", json!({"owner":u.id,"workflow":template,"id":id})).await.map_err(|_| memory_unavailable())?))
+    Ok(Json(
+        broker
+            .call("retire", json!({"owner":u.id,"workflow":template,"id":id}))
+            .await
+            .map_err(|_| memory_unavailable())?,
+    ))
 }
 fn memory_unavailable() -> ApiError {
-    ApiError(StatusCode::SERVICE_UNAVAILABLE, "Workflow memory unavailable".into())
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Workflow memory unavailable".into(),
+    )
 }
 async fn resources(
     State(h): State<Hub>,

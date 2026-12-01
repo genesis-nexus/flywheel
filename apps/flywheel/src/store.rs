@@ -222,6 +222,20 @@ impl Store {
             Ok(None)
         })
     }
+    pub fn record_recall(&self, job: &Job, ids: &[String], now: u64) -> Result<()> {
+        self.tx(|tx| {
+            let mut run = load(tx, &job.run_id)?;
+            let lease = run.lease.as_ref().ok_or_else(|| anyhow!("Missing lease"))?;
+            let active = lease.id == job.lease_id && lease.expires_at > now;
+            anyhow::ensure!(active, "Inactive memory lease");
+            run.events.push(flywheel_engine::Event {
+                at: now,
+                actor: "memory".into(),
+                message: format!("Recalled workflow lessons {}", ids.join(", ")),
+            });
+            write(tx, &run)
+        })
+    }
     pub fn finish(
         &self,
         id: &str,
