@@ -41,6 +41,7 @@ def main():
     git("index-pack", "--stdin", data=base64.b64decode(job["pack"], validate=True))
     Path(".git/shallow").write_text(base + "\n")
     git("checkout", "--detach", base)
+    Path("/work/criteria.json").write_text(json.dumps(job["criteria"]), encoding="utf-8")
     Path("/work/dependencies").write_bytes(base64.b64decode(job["dependencies"], validate=True))
     patch = base64.b64decode(job["patch"], validate=True)
     if patch:

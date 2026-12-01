@@ -10,7 +10,7 @@ import sqlite3
 import sys
 
 from broker import DEFS, decode, dependency, provider_patch, validate
-from isolation import Docker, canonical, checkout_pack, digest, require
+from isolation import Docker, GUEST, canonical, checkout_pack, digest, require
 
 VERSION = "flywheel.build.v1"
 
@@ -23,6 +23,8 @@ class Supervisor:
         require(self.identity["principal"] == config["principal"]
                 and self.identity["repository"] == config["repository"]
                 and self.identity["backend_id"] == "pilot-native", "Destination not authorized")
+        self.attempt = grant["attempt"]
+        validate(self.attempt, DEFS["positive"])
         self.cap = grant["reserved_cents"]
         require(type(self.cap) is int and self.cap >= 0, "Missing reservation")
         self.op = self.identity["operation_id"]
@@ -35,7 +37,8 @@ class Supervisor:
           PRAGMA journal_mode=WAL;
           CREATE TABLE IF NOT EXISTS jobs(
             op TEXT PRIMARY KEY, identity TEXT NOT NULL, inputs TEXT NOT NULL,
-            profile TEXT NOT NULL, phase TEXT NOT NULL, cents INTEGER, candidate TEXT);
+            profile TEXT NOT NULL, phase TEXT NOT NULL, cents INTEGER, candidate TEXT,
+            attempt INTEGER NOT NULL);
           CREATE TABLE IF NOT EXISTS events(
             op TEXT NOT NULL, seq INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(op,seq));
         """)
@@ -64,7 +67,7 @@ class Supervisor:
 
     def append(self, kind, **fields):
         seq = self.watermark() + 1
-        event = self.frame(kind, seq=seq, attempt=1, **fields)
+        event = self.frame(kind, seq=seq, attempt=self.row()["attempt"], **fields)
         self.db.execute("INSERT INTO events VALUES(?,?,?)", (self.op, seq, canonical(event)))
         return event
 
@@ -89,7 +92,7 @@ class Supervisor:
                     return self.response("gap", last)
                 rows = self.db.execute("SELECT payload FROM events WHERE op=? AND seq>? ORDER BY seq",
                                        (self.op, msg["after_seq"]))
-                return [self.frame("lookup_result", attempt=1, last_seq=last)] + [json.loads(r[0]) for r in rows]
+                return [self.frame("lookup_result", attempt=row["attempt"], last_seq=last)] + [json.loads(r[0]) for r in rows]
             inputs = msg["inputs"]
             if digest(canonical(inputs).encode()) != self.identity["input_digest"]:
                 return self.response("conflict")
@@ -98,12 +101,12 @@ class Supervisor:
             else:
                 self.check_profile(inputs)
                 self.docker.check(self.config)
-                self.db.execute("INSERT INTO jobs VALUES(?,?,?,?, 'queued',0,NULL)",
-                                (self.op, canonical(self.identity), canonical(inputs), self.profile_digest()))
-            return [self.frame("accepted", attempt=1, last_seq=self.watermark())]
+                self.db.execute("INSERT INTO jobs VALUES(?,?,?,?, 'queued',0,NULL,?)",
+                                (self.op, canonical(self.identity), canonical(inputs), self.profile_digest(), self.attempt))
+            return [self.frame("accepted", attempt=self.row()["attempt"], last_seq=self.watermark())]
 
     def profile_digest(self):
-        return digest(canonical(self.config).encode())
+        return digest(canonical([self.config, digest(GUEST.read_bytes())]).encode())
 
     def check_profile(self, inputs):
         cfg = self.config
@@ -140,10 +143,16 @@ class Supervisor:
             if prior:
                 return [json.loads(prior[0])]
             if row["phase"] in ("failed", "no_change"):
-                return [self.frame("lookup_result", attempt=1, last_seq=self.watermark())]
-            if row["phase"] == "candidate":
+                return [self.frame("lookup_result", attempt=row["attempt"], last_seq=self.watermark())]
+            if row["phase"] == "handed_off":
                 # Downstream authority must check its existing publish intent.
                 return [self.append("cancel_ack", disposition="reconcile_delivery")]
+            if row["phase"] == "candidate":
+                ack = self.append("cancel_ack", disposition="stopping")
+                head = json.loads(row["candidate"])["head_sha"]
+                self.append("outcome", status="cancelled", head_sha=head, reason="Stopped before candidate handoff")
+                self.db.execute("UPDATE jobs SET phase='cancelled',candidate=NULL WHERE op=?", (self.op,))
+                return [ack]
             if row["phase"] == "queued":
                 ack = self.append("cancel_ack", disposition="stopping")
                 self.finish("cancelled", "Execution cancelled before dispatch")
@@ -157,10 +166,21 @@ class Supervisor:
                 return [ack]
         return self.cancel()
 
+    def replace(self):
+        # Only the hub can issue a higher attempt grant. Its prior reservation stays bound.
+        with self.transaction():
+            row = self.row()
+            require(row is not None and row["phase"] == "queued" and self.watermark() == 0
+                    and self.attempt > row["attempt"], "Unsafe worker replacement")
+            require(row["profile"] == self.profile_digest(), "Assigned profile changed")
+            self.check_profile(json.loads(row["inputs"]))
+            self.db.execute("UPDATE jobs SET attempt=? WHERE op=?", (self.attempt, self.op))
+
     def work(self):
         with self.transaction():
             row = self.row()
             require(row is not None and row["phase"] == "queued", "Operation unavailable for dispatch")
+            require(row["attempt"] == self.attempt, "Stale worker grant")
             inputs = json.loads(row["inputs"])
             require(row["profile"] == self.profile_digest(), "Assigned profile changed")
             self.check_profile(inputs)
@@ -182,7 +202,8 @@ class Supervisor:
                     if self.row()["phase"] in ("cancelled","failed"):
                         self.append("usage", report_id="native-final", total_cents=cents, final=True)
                         return
-            payload = dict(base=inputs["base_sha"], argv=self.config["argv"], pack=base64.b64encode(pack).decode(),
+            payload = dict(base=inputs["base_sha"], criteria=inputs["criteria"], argv=self.config["argv"],
+                           pack=base64.b64encode(pack).decode(),
                            dependencies=base64.b64encode(deps).decode(), patch=base64.b64encode(patch).decode())
             with self.transaction():
                 require(self.row()["phase"] == "running", "Operation stopped")
@@ -208,6 +229,7 @@ class Supervisor:
         with self.transaction():
             row = self.row()
             if row and row["phase"] == "running":
+                require(row["attempt"] == self.attempt, "Stale worker grant")
                 self.docker.remove(self.name)
                 self.finish("failed", "Native execution interrupted; reconcile unknown usage")
                 return
@@ -215,16 +237,18 @@ class Supervisor:
             self.cancel()
 
     def candidate(self):
-        row = self.row()
-        require(row is not None and row["phase"] == "candidate", "No candidate available")
-        return json.loads(row["candidate"])
+        with self.transaction():
+            row = self.row()
+            require(row is not None and row["phase"] in ("candidate", "handed_off"), "No candidate available")
+            self.db.execute("UPDATE jobs SET phase='handed_off' WHERE op=?", (self.op,))
+            return json.loads(row["candidate"])
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--grant", required=True, type=Path)
-    parser.add_argument("action", choices=("exchange", "work", "recover", "candidate"))
+    parser.add_argument("action", choices=("exchange", "work", "recover", "replace", "candidate"))
     args = parser.parse_args()
     os.umask(0o077)
     supervisor = Supervisor(decode(args.config.read_bytes()), decode(args.grant.read_bytes()))

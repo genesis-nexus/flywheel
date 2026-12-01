@@ -65,7 +65,7 @@ class Fixture(unittest.TestCase):
         self.inputs["runtime_digest"] = self.config["image"]
         self.identity = self.submit["identity"]
         self.identity["input_digest"] = digest(canonical(self.inputs).encode())
-        self.grant = dict(identity=self.identity.copy(), reserved_cents=75)
+        self.grant = dict(identity=self.identity.copy(), reserved_cents=75, attempt=1)
         return self.grant
 
     def open(self, engine=None):
@@ -123,6 +123,43 @@ class ProtocolTests(Fixture):
             store.work()
         self.assertEqual(store.exchange(self.lookup())[0]["last_seq"], 0)
         self.assertEqual(docker.creates, 0)
+
+    def test_pre_dispatch_replacement_fences_old_grant(self):
+        self.bind()
+        docker = FakeDocker()
+        first = self.open(docker)
+        first.exchange(self.submit)
+        self.grant["attempt"] = 2
+        second = self.open(docker)
+        second.replace()
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            first.work()
+        second.work()
+        replay = first.exchange(self.lookup())
+        self.assertTrue(all(frame["attempt"] == 2 for frame in replay))
+        self.assertEqual(replay[-1]["status"], "no_change")
+        self.assertEqual(docker.creates, 1)
+        with self.assertRaisesRegex(ValueError, "Unsafe"):
+            second.replace()
+
+    def test_cancel_on_either_side_of_candidate_handoff(self):
+        self.bind()
+        docker = FakeDocker()
+        store = self.open(docker)
+        candidate = {"head_sha": "c" * 40, "pack": "fixture"}
+        with patch.object(docker, "execute", return_value=candidate):
+            store.exchange(self.submit)
+            store.work()
+            self.assertEqual(store.exchange(self.cancel())[0]["disposition"], "stopping")
+            with self.assertRaisesRegex(ValueError, "No candidate"):
+                store.candidate()
+            self.identity["operation_id"] = "op-2"
+            self.bind()
+            second = self.open(docker)
+            second.exchange(self.submit)
+            second.work()
+            self.assertEqual(second.candidate(), candidate)
+            self.assertEqual(second.exchange(self.cancel())[0]["disposition"], "reconcile_delivery")
 
     def test_missing_isolation_refuses_admission(self):
         self.bind()
