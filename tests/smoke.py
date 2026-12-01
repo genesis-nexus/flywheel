@@ -242,6 +242,8 @@ def main():
         def at(r, s):
             def check():
                 value = get(r)
+                if value["status"] in ("failed", "budget_blocked") and value["status"] != s:
+                    raise AssertionError((value["workflow"]["steps"][0]["adapter"], value["events"][-1]["message"]))
                 return value if value["status"] == s else None
 
             return wait(check)

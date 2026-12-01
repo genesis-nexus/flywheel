@@ -5,8 +5,14 @@ use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 
 pub async fn transform(module: &str, digest: &str, phase: &str, input: &str) -> Result<String> {
     ensure!(input.len() <= 120_000, "Sandbox input exceeds limit");
-    let mut child = Command::new(std::env::var("FLYWHEEL_NODE").unwrap_or_else(|_| "node".into()))
-        .env_clear()
+    let node = std::env::var("FLYWHEEL_NODE").unwrap_or_else(|_| "node".into());
+    let mut command = Command::new(node);
+    command.env_clear();
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        command.env("SystemRoot", root);
+    }
+    let mut child = command
         .args([
             "--max-old-space-size=32",
             "--wasm-max-mem-pages=32",

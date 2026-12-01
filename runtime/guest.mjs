@@ -10,7 +10,14 @@ try {
   const program = new WebAssembly.Module(bytes);
   if (WebAssembly.Module.imports(program).length) throw Error();
   const guest = new WebAssembly.Instance(program, Object.create(null)).exports;
-  const input = readFileSync(0);
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of process.stdin) {
+    length += chunk.length;
+    if (length > 120000) throw Error();
+    chunks.push(chunk);
+  }
+  const input = Buffer.concat(chunks, length);
   if (!(guest.memory instanceof WebAssembly.Memory) || input.length > 120000 ||
       guest.memory.buffer.byteLength < input.length) throw Error();
   new Uint8Array(guest.memory.buffer).set(input);

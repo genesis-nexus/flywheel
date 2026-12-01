@@ -223,6 +223,9 @@ function shell() {
   document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} · Flywheel`;
 }
 function login() {
+  olderPage = null;
+  historyCursors.length = 0;
+  historyRequest++;
   if ($("#modal").open) $("#modal").close();
   shell();
   $("#view").replaceChildren($("#login").content.cloneNode(true));
@@ -719,10 +722,6 @@ document.addEventListener("click", (e) => {
   if (action === "signout") {
     sessionStorage.removeItem("fw-token");
     state = null;
-    olderPage = null;
-    historyCursors.length = 0;
-    historyRequest++;
-    $("#modal").close();
     page = "Workflows";
     selected = "delivery";
     query = "";
