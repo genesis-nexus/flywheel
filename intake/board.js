@@ -1,3 +1,4 @@
+import { buildEvidence } from "/assets/outcomes.js";
 const lanes = [
   ["backlog", "Backlog"], ["ready", "Ready"], ["active", "In progress"],
   ["review", "In review"], ["blocked", "Blocked"], ["done", "Done"]
@@ -62,7 +63,13 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
       const data = await intake("board");
       if(request!==serial) return;
       const hash = JSON.stringify(data);
-      tasks = data;
+      const laneKeys = {"Blocked":"blocked","In review":"review","Done":"done"};
+      tasks = data.map(t => t.build ? {...t, lane:laneKeys[t.build.lane] || t.lane} : t);
+      if (activeTask?.build && dialog.open) {
+        const next = tasks.find(t => t.id === activeTask.id);
+        if (!next?.build) dialog.close();
+        else if (JSON.stringify(next.build) !== JSON.stringify(activeTask.build)) openTask(next.id);
+      }
       if(force || hash!==signature){signature=hash;render();}
       lastRead=Date.now();
       $("#board-health").textContent="Updated "+new Date(lastRead).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
@@ -84,12 +91,17 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     activeTask=t; pinnedRun=null; candidate=null;
     $("#task-label").textContent=t.label;
     $("#task-title").textContent=t.title;
-    $("#task-body").innerHTML=metadata(t);
+    $("#task-body").innerHTML=t.build ? buildEvidence(t.build,clean) : metadata(t);
     $("#task-error").textContent="";
     if(!dialog.open) dialog.showModal();
     try {
       let content="";
-      if(t.run) {
+      if(t.build) {
+        const b=t.build;
+        if(b.decision?.reviewer===getUser() && b.decision.state==="pending" &&
+          b.head_sha && b.decision.head_sha===b.head_sha && b.validation?.head_sha===b.head_sha &&
+          b.validation.verdict==="verified") content+=button("approve-build","Approve revision",true)+button("reject-build","Reject revision");
+      } else if(t.run) {
         const r=await api("/api/runs/"+encodeURIComponent(t.run));
         if(activeTask!==t) return;
         pinnedRun=r;
@@ -126,7 +138,10 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     busy=true;
     const t=activeTask;
     try {
-      if(["approve","revise","reject"].includes(action)){
+      if(action==="approve-build" || action==="reject-build"){
+        await api("/api/builds/"+encodeURIComponent(t.build.operation_id)+"/decision",{
+          head_sha:t.build.head_sha,decision:action==="approve-build"?"approved":"rejected"});
+      } else if(["approve","revise","reject"].includes(action)){
         await api("/api/runs/"+encodeURIComponent(t.run)+"/decision",{attempt:pinnedRun.attempt,cursor:pinnedRun.cursor,
           decision:action,note:$("#board-note").value});
       } else {
