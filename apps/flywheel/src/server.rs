@@ -1,3 +1,5 @@
+#[path = "pilot.rs"]
+pub(crate) mod pilot;
 use crate::{
     config::{matches_token, Config, User},
     local,
@@ -300,6 +302,12 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         };
         *adapter = runtime;
     }
+    if w.steps
+        .iter()
+        .any(|s| matches!(s,Step::Agent{adapter,..} if adapter=="pilot-native"))
+    {
+        return pilot::launch_build(&h, u, &l.brief, &l.reviewer, target, w, l.template_id);
+    }
     for step in &w.steps {
         if let Step::Agent {
             adapter,
@@ -346,6 +354,9 @@ async fn decide(
     }
     if r.reviewer != u.id || !u.role.review() {
         return Err(denied());
+    }
+    if h.store.build_for_run(&id).map_err(db_error)? {
+        return Err(conflict("Use the revision-bound build decision"));
     }
     let updated = h.store.decide(&id, now(), &u.id, d).map_err(conflict)?;
     Ok(Json(if updated.owner == u.id {
@@ -453,6 +464,7 @@ pub async fn start() -> Result<()> {
                 .route("/api/runs", get(history).post(launch))
                 .route("/api/runs/{id}", get(detail))
                 .route("/api/runs/{id}/decision", post(decide))
+                .merge(pilot::routes())
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))
                 .route("/api/worker/{id}/finish", post(finish))

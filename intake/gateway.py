@@ -58,7 +58,19 @@ def gateway(port, backend, intake):
                     board_read = path=="/api/intake/board" and self.command=="GET"
                     user = intake.user(auth[7:] if auth.startswith("Bearer ") else "",read_board=board_read)
                     if board_read:
-                        return self.send(200,json.dumps(intake.board(user)).encode(),"application/json")
+                        cards = intake.board(user)
+                        req = Request(intake.hub+"/api/builds",headers={"Authorization":auth})
+                        with urlopen(req,timeout=10) as reply:
+                            builds = {b["operation_id"]:b for b in json.load(reply)}
+                        for card in cards:
+                            view = builds.pop(card.get("run"),None)
+                            if view:
+                                card.update(build=view,label=view["status"].replace("_"," "))
+                        for op,view in builds.items():
+                            if view["decision"]["reviewer"]==user["id"]:
+                                cards.append(dict(id=op,kind="jira",reference=view["repository"],title="Review repository build",
+                                                  lane="review",label="Draft awaits decision",build=view))
+                        return self.send(200,json.dumps(cards).encode(),"application/json")
                     action = path.rsplit("/",1)[-1]
                     if action=="state" and self.command=="GET":
                         result = intake.state(user["id"])
