@@ -7,6 +7,8 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import socket
+import threading
 import sys
 import time
 from urllib.request import urlopen
@@ -68,6 +70,8 @@ def main():
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
     parser.add_argument("--adapter-port", type=int, default=7410)
+    parser.add_argument("--intake-connections", type=Path,
+                        help="Operator-owned JSON profiles for Jira, QMetry and GitHub")
     args = parser.parse_args()
     runtimes = list(dict.fromkeys(args.runtime))
     overrides = json.loads(args.adapters.read_text()) if args.adapters else {}
@@ -81,6 +85,10 @@ def main():
     for runtime in shim_routes:
         if not shutil.which(runtime):
             parser.error(f"Install {runtime} on PATH and configure its model before enabling it")
+    profiles = json.loads(args.intake_connections.read_text()) if args.intake_connections else {}
+    sys.path.insert(0,str(ROOT))
+    from intake.service import Intake
+    from intake.gateway import gateway
     if args.with_browser:
         try:
             import playwright.sync_api  # noqa: F401
@@ -155,13 +163,25 @@ def main():
     users[0]["worker_token"] = creds["runner"]
     private_json(STATE / "hub.json", {"users": users, "adapters": registry})
     private_json(STATE / "local-adapters.json", registry)
+    def backend_port():
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1",0))
+            return sock.getsockname()[1]
+    hub_backend, local_backend = backend_port(), backend_port()
+    while local_backend == hub_backend:
+        local_backend = backend_port()
+    internal = f"http://127.0.0.1:{hub_backend}"
     hub = f"http://127.0.0.1:{args.hub_port}"
     local = f"http://127.0.0.1:{args.local_port}"
     common = dict(
         os.environ,
         FLYWHEEL_SHIM_TOKEN=os.environ.get("FLYWHEEL_SHIM_TOKEN", creds["shim"]),
     )
+    for profile in profiles.values():
+        common.pop(profile["token_env"],None)
     procs = []
+    servers = []
+    stop = threading.Event()
 
     def start(command, **env):
         procs.append(subprocess.Popen(command, cwd=ROOT, env=dict(common, **env)))
@@ -180,16 +200,16 @@ def main():
             [str(binary), "hub"],
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),
             FLYWHEEL_DB=str(STATE / "hub.sqlite"),
-            FLYWHEEL_BIND=f"127.0.0.1:{args.hub_port}",
+            FLYWHEEL_BIND=f"127.0.0.1:{hub_backend}",
         )
         start(
             [str(binary), "local"],
-            FLYWHEEL_BIND=f"127.0.0.1:{args.local_port}",
-            FLYWHEEL_CENTRAL_URL=hub,
+            FLYWHEEL_BIND=f"127.0.0.1:{local_backend}",
+            FLYWHEEL_CENTRAL_URL=internal,
             FLYWHEEL_WORKER_TOKEN=creds["runner"],
             FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"),
         )
-        for origin in [hub, local]:
+        for origin in [internal, f"http://127.0.0.1:{local_backend}"]:
             for _ in range(50):
                 if any(proc.poll() is not None for proc in procs):
                     raise SystemExit(
@@ -203,6 +223,10 @@ def main():
                     time.sleep(0.1)
             else:
                 raise SystemExit("Service readiness timed out.")
+        intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal)
+        for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
+            servers.append(gateway(port,backend,intake))
+        threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         print(
             "Local developer     " + local + "/#token=" + creds["developer"], flush=True
         )
@@ -220,6 +244,10 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
+        for server in servers:
+            server.shutdown()
+            server.server_close()
         for p in reversed(procs):
             if p.poll() is None:
                 p.terminate()

@@ -1,0 +1,141 @@
+"""Durable observations and an atomic receipt in the hub's existing run transaction."""
+import json
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from .providers import digest
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS intake_sources(
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, spec TEXT NOT NULL, enabled INTEGER DEFAULT 1,
+ initialized INTEGER DEFAULT 0, last_ok INTEGER DEFAULT 0, due INTEGER DEFAULT 0,
+ error TEXT DEFAULT '', failures INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS intake_items(
+ id TEXT PRIMARY KEY, source TEXT NOT NULL, canonical TEXT NOT NULL, snapshot TEXT NOT NULL,
+ state TEXT NOT NULL, seen INTEGER NOT NULL, UNIQUE(source,canonical));
+CREATE TABLE IF NOT EXISTS intake_dispatch(
+ id TEXT PRIMARY KEY, owner TEXT NOT NULL, family TEXT NOT NULL, canonical TEXT NOT NULL,
+ version TEXT NOT NULL, item TEXT NOT NULL, template TEXT NOT NULL, reviewer TEXT NOT NULL,
+ target TEXT NOT NULL, brief TEXT NOT NULL, snapshot TEXT NOT NULL, actor TEXT NOT NULL,
+ run TEXT, error TEXT DEFAULT '', UNIQUE(owner,family,canonical,version));
+CREATE TABLE IF NOT EXISTS intake_holds(
+ owner TEXT NOT NULL, family TEXT NOT NULL, canonical TEXT NOT NULL, version TEXT NOT NULL,
+ reason TEXT NOT NULL, PRIMARY KEY(owner,family,canonical,version));
+CREATE TABLE IF NOT EXISTS intake_files(
+ owner TEXT NOT NULL, hash TEXT NOT NULL, name TEXT NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(owner,hash));
+CREATE INDEX IF NOT EXISTS intake_match ON intake_dispatch(owner,brief);
+CREATE TRIGGER IF NOT EXISTS intake_single_run BEFORE INSERT ON runs
+WHEN EXISTS(SELECT 1 FROM intake_dispatch WHERE owner=NEW.owner AND brief=json_extract(NEW.snapshot,'$.brief')
+ AND run IS NOT NULL AND run!=NEW.id)
+BEGIN SELECT RAISE(ABORT,'Intake run already admitted'); END;
+CREATE TRIGGER IF NOT EXISTS intake_receipt AFTER INSERT ON runs
+BEGIN
+ UPDATE intake_dispatch SET run=NEW.id,error='' WHERE owner=NEW.owner
+ AND brief=json_extract(NEW.snapshot,'$.brief') AND template=json_extract(NEW.snapshot,'$.template_id')
+ AND reviewer=NEW.reviewer AND target=NEW.target AND run IS NULL;
+END;
+"""
+
+
+@contextmanager
+def db(path, *, write=True):
+    conn = sqlite3.connect(path,timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def next_due(spec, now):
+    if not spec.get("daily"):
+        return now+60*int(spec["minutes"])
+    zone = ZoneInfo(spec["timezone"])
+    local = datetime.fromtimestamp(now,zone)
+    hh,mm = map(int,spec["daily"].split(":"))
+    t = local.replace(hour=hh,minute=mm,second=0,microsecond=0)
+    return int((t if t>local else t+timedelta(days=1)).timestamp())
+
+
+def brief(s, r):
+    evidence = {k:v for k,v in r["evidence"].items() if k not in ("regions","file_id","inputs")}
+    return (f'{r["title"]}\n\n{r["body"]}\n\nRepository: {s["repository"]}\n'
+            f'Source: {r["link"] or r["key"]}\nRevision: {r["revision"]}\n'
+            + json.dumps(evidence,ensure_ascii=False))
+
+
+def identity(owner, spec, record):
+    material = [record["title"], record["body"], spec["repository"]]
+    if spec["kind"] == "qmetry":
+        material.append(record["evidence"])
+    version = digest(material) if spec.get("on_change") else "first"
+    return (owner, spec["family"], record["key"], version)
+
+
+def admit(c, source, row, text, actor, *, automatic=False):
+    spec = json.loads(source["spec"])
+    r = json.loads(row["snapshot"])
+    key = identity(source["owner"], spec, r)
+    if c.execute("SELECT 1 FROM intake_holds WHERE (owner,family,canonical,version)=(?,?,?,?)", key).fetchone():
+        if automatic:
+            return False
+        raise ValueError("Release the task hold before launching")
+    request = str(uuid.uuid4())
+    full = text.strip()+"\n\nBuild repository: "+spec["repository"]+"\nIntake receipt: "+request
+    if not text.strip() or len(full.encode())>8000:
+        raise ValueError("Scope the brief to fit 8,000 bytes including its receipt")
+    existing = c.execute("SELECT id FROM intake_dispatch WHERE owner=? AND family=? AND canonical=? AND version=?",key).fetchone()
+    if existing:
+        state = "already admitted"
+    else:
+        target = spec["target"]
+        if target!="central":
+            target += "/"+source["owner"]
+        c.execute("""INSERT INTO intake_dispatch(id,owner,family,canonical,version,item,template,
+          reviewer,target,brief,snapshot,actor) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+          (request,*key,row["id"],spec["template"],spec["reviewer"],target,full,row["snapshot"],actor))
+        state = "admitted"
+    c.execute("UPDATE intake_items SET state=? WHERE id=?",(state,row["id"]))
+    return True
+
+
+def observe(c, source, records, upload=False, now=None):
+    now = int(time.time()) if now is None else now
+    spec = json.loads(source["spec"])
+    seen = set()
+    for r in records:
+        seen.add(r["key"])
+        old = c.execute("SELECT * FROM intake_items WHERE source=? AND canonical=?",(source["id"],r["key"])).fetchone()
+        snap = json.dumps(r,sort_keys=True,ensure_ascii=False)
+        id_ = old["id"] if old else str(uuid.uuid4())
+        if old and old["snapshot"]==snap and old["state"]!="out of scope":
+            state = old["state"]
+        elif not r["ready"]:
+            state = "ineligible"
+        elif not upload and (not source["initialized"] or (old and old["state"]=="baseline")):
+            state = "baseline"
+        elif upload or not spec["automatic"] or not r["valid"] or not r["body"].strip() or len((brief(spec,r)+spec["repository"]).encode())>7920:
+            state = "review"
+        else:
+            state = "queued"
+        c.execute("""INSERT INTO intake_items VALUES(?,?,?,?,?,?) ON CONFLICT(source,canonical)
+           DO UPDATE SET snapshot=excluded.snapshot,state=excluded.state,seen=excluded.seen""",
+           (id_,source["id"],r["key"],snap,state,now))
+    if not upload:
+        for old in c.execute("SELECT id,canonical FROM intake_items WHERE source=?",(source["id"],)).fetchall():
+            if old["canonical"] not in seen:
+                c.execute("UPDATE intake_items SET state='out of scope' WHERE id=?",(old["id"],))
+    count = 0
+    for row in c.execute("SELECT * FROM intake_items WHERE source=? AND state='queued' ORDER BY rowid",
+                         (source["id"],)).fetchall():
+        if admit(c,source,row,brief(spec,json.loads(row["snapshot"])),"automatic",automatic=True):
+            count += 1
+            if count >= spec["cap"]:
+                break
+    c.execute("UPDATE intake_sources SET initialized=1,last_ok=?,due=?,error='',failures=0 WHERE id=?",
+              (now,next_due(spec,now),source["id"]))

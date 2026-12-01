@@ -1,0 +1,160 @@
+const lanes = [
+  ["backlog", "Backlog"], ["ready", "Ready"], ["active", "In progress"],
+  ["review", "In review"], ["blocked", "Blocked"], ["done", "Done"]
+];
+const providers = {jira:"Jira",qmetry:"QMetry",issues:"GitHub issue",projects:"GitHub Project",
+  dependabot:"Dependabot",scanning:"Code scanning",upload:"File"};
+const $ = selector => document.querySelector(selector);
+const clean = v => String(v ?? "").replace(/[&<>"']/g, ch =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[ch]);
+
+export function createBoard({api, intake, user, editor, refreshLegacy}) {
+  const grid = $("#task-grid"), dialog = $("#task-detail");
+  const closed = new Set();
+  let tasks = [], activeTask = null, pinnedRun = null, candidate = null;
+  let serial = 0, signature = "", lastRead = 0, busy = false;
+  const button = (act,label,primary=false) => `<button type="button" data-task-action="${act}" class="${primary?"primary-action":""}">${label}</button>`;
+  const getUser = () => user()?.id;
+  const shouldPoll = () => getUser() && !document.hidden && !$("#board-view").hidden && !$("#workspace").hidden;
+
+  function card(t) {
+    const index = Math.min(t.steps||0, (t.cursor??0)+1);
+    const pct = t.lane==="done" ? 100 : Math.min(100,100*(t.cursor||0)/(t.steps||1));
+    const step = t.steps ? `<small class="step-info">${t.lane==="done" ? "All "+t.steps+" steps complete" : "Step "+index+" of "+t.steps+(t.attempt>1?" · Attempt "+t.attempt:"")}</small><span class="step-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : "";
+    return `<button type="button" class="task-card ${t.lane}" data-task="${clean(t.id)}">
+      <span class="task-key">${clean(providers[t.kind]||t.kind)} · ${clean(t.reference)}</span>
+      <strong>${clean(t.title)}</strong><span class="card-state"><i></i>${clean(t.label)}</span>${step}</button>`;
+  }
+
+  function render() {
+    const activeId = document.activeElement?.dataset.task;
+    const search = $("#board-search").value.trim().toLowerCase();
+    const groupBy = $("#board-group").value, status = $("#board-stage").value;
+    const visible = tasks.filter(t =>
+      (!t.archived || $("#board-archive").checked) && (!status || t.lane===status) &&
+      [t.title,t.key,t.reference,t.repository,t.workflow,t.reviewer,t.kind,providers[t.kind]].join(" ").toLowerCase().includes(search));
+    const groups = new Map();
+    for(const t of visible) {
+      const label = groupBy==="none" ? "All tasks" : String(t[groupBy]);
+      if(!groups.has(label)) groups.set(label,[]);
+      groups.get(label).push(t);
+    }
+    const heads = lanes.map(([key,label])=>`<div class="lane-head ${key}"><i></i>${label}<span>${visible.filter(t=>t.lane===key).length}</span></div>`).join("");
+    const rows = [...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([label,items])=>{
+      const cells = lanes.map(([lane,title])=>{
+        const cards = items.filter(t=>t.lane===lane);
+        return `<div class="swim-cell ${lane} ${cards.length?"":"empty-cell"}" role="group" aria-label="${title}"><span class="mobile-heading">${title} · ${cards.length}</span>${cards.map(card).join("")}</div>`;
+      }).join("");
+      const key=groupBy+"/"+label;
+      return `<details class="swim" data-group="${clean(key)}" ${closed.has(key)?"":"open"}><summary>${clean(label)}<span>${items.length} ${items.length===1?"task":"tasks"}</span></summary><div class="swim-cells">${cells}</div></details>`;
+    }).join("");
+    const empty = tasks.length ? "No tasks match these filters." : editor()
+      ? "No intake tasks yet. Add a source to start tracking work."
+      : "No intake runs are visible to your account yet.";
+    grid.innerHTML = `<div class="board-scroll"><div class="board-table"><div class="board-cols">${heads}</div>${rows}</div></div>`
+      + (rows ? "" : `<p class="empty-board">${empty}</p>`);
+    if(activeId) grid.querySelector(`[data-task="${CSS.escape(activeId)}"]`)?.focus({preventScroll:true});
+  }
+
+  async function refresh(force=false) {
+    const request = ++serial;
+    try {
+      const data = await intake("board");
+      if(request!==serial) return;
+      const hash = JSON.stringify(data);
+      tasks = data;
+      if(force || hash!==signature){signature=hash;render();}
+      lastRead=Date.now();
+      $("#board-health").textContent="Updated "+new Date(lastRead).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"});
+    } catch(error) {
+      if(request===serial) $("#board-health").textContent=(lastRead?"Showing last update. ":"")+error.message;
+    }
+  }
+
+  function metadata(t) {
+    const fields=[["Workflow",t.workflow],["Repository",t.repository],["Reviewer",t.reviewer],
+      ["Source",t.reference],["Revision",t.revision],["Current step",t.step],["Hold reason",t.hold]];
+    const sourceLink = t.link ? `<p><a href="${clean(t.link)}" target="_blank" rel="noopener noreferrer">Open source ↗</a></p>` : "";
+    return "<dl>"+fields.filter(([,v])=>v).map(([k,v])=>`<dt>${k}</dt><dd>${clean(v)}</dd>`).join("")+"</dl>"+sourceLink;
+  }
+
+  async function openTask(id) {
+    const t=tasks.find(x=>x.id===id);
+    if(!t) return;
+    activeTask=t; pinnedRun=null; candidate=null;
+    $("#task-label").textContent=t.label;
+    $("#task-title").textContent=t.title;
+    $("#task-body").innerHTML=metadata(t);
+    $("#task-error").textContent="";
+    if(!dialog.open) dialog.showModal();
+    try {
+      let content="";
+      if(t.run) {
+        const r=await api("/api/runs/"+encodeURIComponent(t.run));
+        if(activeTask!==t) return;
+        pinnedRun=r;
+        const artifact=r.artifacts[r.artifacts.length-1]?.artifact;
+        if(artifact) content+=`<h3>${clean(artifact.label)}</h3><pre>${clean(artifact.body)}</pre>`;
+        content+=`<details><summary>Run brief</summary><pre>${clean(r.brief)}</pre></details>
+          <details><summary>Run history</summary><ol>${r.events.map(e=>`<li>${clean(e.message)}</li>`).join("")}</ol></details>
+          <p><a href="/intake?receipt=${encodeURIComponent(t.receipt)}">View captured source</a></p>`;
+        if(r.status==="review" && r.reviewer===getUser()) content+=`<h3>Review decision</h3><label>Reviewer note<textarea id="board-note" maxlength="2000"></textarea></label>${button("approve","Approve",true)}${button("revise","Request changes")}${button("reject","Reject")}`;
+      } else if(t.receipt) {
+        content+=`<p>${clean(t.error||t.label)}</p>`;
+        if(t.error && editor() && t.owner===getUser()) content+=button("retry","Retry launch",true);
+      } else if(editor() && t.owner===getUser()) {
+        const legacy=await intake("state");
+        if(activeTask!==t) return;
+        candidate=legacy.items.find(i=>i.id===t.item);
+        if(!candidate) throw Error("Task changed. Refresh the board.");
+        if(t.hold) content+=button("release","Release hold",true);
+        else {
+          if(t.enabled && ["review","baseline","queued"].includes(candidate.state)) content+=
+            `<label>Build brief<textarea id="board-brief">${clean(candidate.brief)}</textarea></label>${button("accept","Launch reviewed brief",true)}${button("skip","Skip task")}`;
+          else content+=`<details><summary>Source brief</summary><pre>${clean(candidate.brief)}</pre></details>`;
+          if(["ineligible","baseline","queued","review"].includes(candidate.state)) content+=
+            `<details><summary>Put task on hold</summary><label>Reason<textarea id="board-reason" maxlength="500"></textarea></label>${button("hold","Save hold")}</details>`;
+        }
+      }
+      if(activeTask===t) $("#task-body").insertAdjacentHTML("beforeend",content);
+    } catch(e){if(activeTask===t) $("#task-error").textContent=e.message;}
+  }
+
+  $("#task-body").addEventListener("click",async e=>{
+    const action=e.target.closest("[data-task-action]")?.dataset.taskAction;
+    if(!action||!activeTask||busy)return;
+    busy=true;
+    const t=activeTask;
+    try {
+      if(["approve","revise","reject"].includes(action)){
+        await api("/api/runs/"+encodeURIComponent(t.run)+"/decision",{attempt:pinnedRun.attempt,cursor:pinnedRun.cursor,
+          decision:action,note:$("#board-note").value});
+      } else {
+        await intake(action,{source:t.source,id:action==="retry"?t.receipt:t.item,revision:candidate?.revision,
+          brief:$("#board-brief")?.value,reason:$("#board-reason")?.value});
+      }
+      dialog.close();
+      await refresh(true);
+      await refreshLegacy();
+    } catch(err){$("#task-error").textContent=err.message;}
+    finally{busy=false;}
+  });
+  grid.addEventListener("click", e=>{const id=e.target.closest("[data-task]")?.dataset.task;if(id)openTask(id);});
+  grid.addEventListener("toggle",e=>{
+    if(e.target.matches(".swim")) {
+      const key=e.target.dataset.group;
+      if(e.target.open) closed.delete(key);else closed.add(key);
+    }
+  },true);
+  $("#close-task").onclick=()=>dialog.close();
+  dialog.addEventListener("close",()=>{const id=activeTask?.id;activeTask=null;if(id)grid.querySelector(`[data-task="${CSS.escape(id)}"]`)?.focus();});
+  $("#board-stage").insertAdjacentHTML("beforeend",lanes.map(([v,l])=>`<option value="${v}">${l}</option>`).join(""));
+  for(const id of ["board-search","board-group","board-stage","board-archive"]) $("#"+id).addEventListener("input",render);
+  $("#board-refresh").onclick=()=>refresh(true);
+  document.addEventListener("visibilitychange",()=>{if(shouldPoll())refresh();});
+  let polling=false;
+  setInterval(async()=>{
+    if(shouldPoll()&&!polling){polling=true;try{await refresh();}finally{polling=false;}}
+  },5000);
+  return {refresh};
+}

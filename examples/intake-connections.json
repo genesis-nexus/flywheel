@@ -1,0 +1,43 @@
+{
+  "Shop Jira": {
+    "provider": "jira",
+    "site": "https://your-site.atlassian.net",
+    "cloud_id": "replace-with-cloud-id",
+    "projects": ["SHOP"],
+    "email": "flywheel@example.org",
+    "token_env": "FLYWHEEL_JIRA_TOKEN",
+    "owners": ["developer"],
+    "audience": ["developer", "reviewer", "operator", "viewer"]
+  },
+  "Checkout GitHub": {
+    "provider": "github",
+    "resources": ["your-org/checkout", "replace-with-project-node-id"],
+    "token_env": "FLYWHEEL_GITHUB_TOKEN",
+    "owners": ["developer"],
+    "audience": ["developer", "reviewer", "operator", "viewer"]
+  },
+  "Shop QMetry": {
+    "provider": "qmetry",
+    "site": "https://qtmcloud.qmetry.com",
+    "token_env": "FLYWHEEL_QMETRY_OPEN_API_KEY",
+    "owners": ["developer"],
+    "audience": ["developer", "reviewer", "operator", "viewer"],
+    "collections": {
+      "checkout-cases": {
+        "asset": "case",
+        "project": "SHOP",
+        "path": "/rest/api/latest/testcases/search",
+        "method": "POST",
+        "parameters": {"filter": {"projectId": 10000}},
+        "rows": "data",
+        "total_field": "total",
+        "id": "id",
+        "revision": "versionNo",
+        "status": "status",
+        "title": "summary",
+        "body": "description",
+        "evidence": {"steps": "steps", "expected": "expectedResult"}
+      }
+    }
+  }
+}

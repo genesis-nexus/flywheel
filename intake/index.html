@@ -1,0 +1,32 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Work intake · Flywheel</title><link rel="stylesheet" href="/style.css"><style>
+[hidden]{display:none!important}input[type=checkbox]{width:auto}label:has(.compose-pick){display:flex;align-items:center}main{max-width:1120px;margin:2rem auto;padding:0 1.5rem}header,section{margin-bottom:2rem}h1{font-size:clamp(2.3rem,6vw,4rem);margin:.3em 0}article,details.panel,fieldset{border:1px solid #5557;border-radius:8px;padding:1rem;margin:.65rem 0}label{display:grid;gap:.35rem;margin:.6rem 0}button{padding:.5rem .85rem;margin:.25rem}input,textarea,select{width:100%;padding:.5rem}textarea{min-height:7rem}pre{white-space:pre-wrap;overflow-wrap:anywhere}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:0 1rem}small{display:block;overflow-wrap:anywhere}summary{cursor:pointer}a{color:inherit}#message{position:sticky;top:0;background:#17202b;color:white;padding:.5rem;z-index:2}#message:empty{display:none}</style><link rel="stylesheet" href="/intake-board.css"></head><body><main>
+<header class="board-mast"><a href="/">← Flywheel workspace</a><h1>Work <em>intake</em></h1></header><p id="message" role="status"></p>
+<form id="login" hidden><label>Workspace token<input name="token" type="password" required></label><button>Sign in</button></form>
+<div id="workspace" hidden><nav class="intake-nav" aria-label="Intake views">
+<button type="button" data-page="board" aria-current="page">Task board</button>
+<button type="button" data-page="sources">Sources</button>
+<button type="button" data-page="inbox">Intake inbox</button>
+<button type="button" data-page="history">Launch history</button></nav>
+<section id="board-view" data-view="board">
+<div class="board-tools"><label class="search-label">Find tasks<input id="board-search" type="search" placeholder="Title, source key, repository…"></label>
+<label>Swimlanes<select id="board-group"><option value="workflow">Workflow</option><option value="repository">Repository</option><option value="none">None</option></select></label>
+<label>Status<select id="board-stage"><option value="">All statuses</option></select></label>
+<label class="archive-check"><input id="board-archive" type="checkbox"> Include inactive</label>
+<button type="button" id="board-refresh">Refresh board</button></div>
+<p id="board-health" role="status"></p><div id="task-grid" aria-label="Intake tasks"></div></section>
+<section data-view="sources" hidden><details class="panel" id="editor"><summary>Configure a workflow source</summary><form id="source"><div class="grid">
+<label>Workflow<select name="template"></select></label><label>Source<select name="kind"><option value="upload">Uploaded definitions</option><option value="jira">Jira stories</option><option value="qmetry">QMetry</option><option value="issues">GitHub issues</option><option value="dependabot">Dependabot alerts</option><option value="scanning">Code scanning alerts</option><option value="projects">GitHub Projects</option></select></label>
+<label>Repository destination<input name="repository" placeholder="team/checkout" required></label>
+<label>Reviewer<select name="reviewer"></select></label><label>Runner<select name="target"></select></label>
+<label>Workflow family (optional)<input name="family" placeholder="Defaults to the workflow ID"></label></div>
+<fieldset id="remote" hidden><legend>Connection and polling</legend><div class="grid"><label>Connection<select name="connection"></select><small id="connection-note" hidden>Add a matching profile with the launcher’s --intake-connections option.</small></label>
+<label><span id="selector-label">Selector</span><input name="selector"></label><label><span id="ready-label">Ready value</span><input name="ready"></label>
+<label id="extra">Extra Project fields (comma-separated)<input name="extra"></label><label id="ecosystem">Ecosystem (optional)<input name="ecosystem"></label><label id="tool">Scanning tool (optional)<input name="tool"></label><label id="rule">Scanning rule (optional)<input name="rule"></label><label id="criteria">Acceptance criteria field<input name="criteria_field" placeholder="description"></label><label id="status">Project status field<input name="status_field" placeholder="Status"></label>
+<label>Pull every N minutes<input type="number" name="minutes" value="15" min="1" max="10080"></label><label>Or daily at<input type="time" name="daily"></label><label>Daily time zone<input name="timezone" value="UTC"></label>
+<label>Builds per pull<input name="cap" type="number" min="1" max="500" value="10"></label><label>Launch mode<select name="automatic"><option value="">Review in inbox</option><option value="yes">Automatically when eligible</option></select></label></div></fieldset>
+<label>Subsequent builds<select name="on_change"><option value="">First eligible item only</option><option value="yes">When build inputs change</option></select></label>
+<button value="preview">Preview</button><button value="create">Enable source</button><pre id="preview"></pre></form></details>
+<h2>Connected sources</h2><div id="sources"></div></section><section data-view="inbox" hidden><h2>Intake inbox</h2><button id="refresh">Refresh</button><div id="items"></div><details class="panel"><summary>Split or merge file candidates</summary><label>Draft briefs for selected items. Separate briefs with a line containing three dashes.<textarea id="parts"></textarea></label><button type="button" id="compose">Save drafts for review</button></details></section>
+<section data-view="history" hidden><h2>Launch history</h2><div id="runs"></div></section></div></main><dialog id="task-detail" aria-labelledby="task-title">
+<div class="drawer-header"><span id="task-label"></span><button id="close-task" aria-label="Close task">Close</button></div>
+<h2 id="task-title"></h2><div id="task-body"></div><p id="task-error" role="alert"></p></dialog><script type="module" src="/intake.js"></script></body></html>
