@@ -1,0 +1,329 @@
+[
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "submit",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "inputs": {
+      "principal": "owner-ada",
+      "run_id": "run-17",
+      "step_id": "fix",
+      "repository": "fixture/calendar",
+      "source_id": "jira/CAL-7",
+      "source_revision": "7",
+      "base_ref": "refs/heads/main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "runtime_digest": "sha256:7411d1526eadd6b7b79c84b5314ccaf1911e2adeb0fda41a0096be9fa2f10e7b",
+      "backend_id": "pilot-native",
+      "criteria": [
+        {
+          "profile": "python-regression-v1",
+          "assertion": "Weekend days are excluded",
+          "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+        }
+      ],
+      "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+      "budget_cents": 75,
+      "evidence_audience": {
+        "owner": "owner-ada",
+        "reviewer": "reviewer-lee"
+      },
+      "publication_audience": "private_repository"
+    }
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "accepted",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "attempt": 1,
+    "last_seq": 0
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "lookup",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "after_seq": 0
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "lookup_result",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "attempt": 1,
+    "last_seq": 0
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "progress",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 1,
+    "attempt": 1,
+    "phase": "validating",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "validation",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 2,
+    "attempt": 1,
+    "proof": {
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+      "profile": "python-regression-v1",
+      "assertion": "Weekend days are excluded",
+      "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877",
+      "base_exit": 1,
+      "head_exit": 0,
+      "base_result": "expected_assertion",
+      "verdict": "verified",
+      "log_digest": "sha256:f4c40285d17dfb5c1508f46db11561aeb4391200c3115fb7cc29132a3b3f926e",
+      "summary": "Base failed the weekend assertion. Head passed."
+    }
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "publish_intent",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 3,
+    "attempt": 1,
+    "destination": {
+      "repository": "fixture/calendar",
+      "base_ref": "refs/heads/main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_ref": "refs/heads/flywheel/op-17-r1",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected_prior_sha": null
+    }
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "effect_receipt",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 4,
+    "attempt": 1,
+    "effect": "branch_push",
+    "destination": {
+      "repository": "fixture/calendar",
+      "base_ref": "refs/heads/main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_ref": "refs/heads/flywheel/op-17-r1",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected_prior_sha": null
+    },
+    "status": "confirmed",
+    "draft_pr_number": null,
+    "operator_action": null
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "effect_receipt",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 5,
+    "attempt": 1,
+    "effect": "draft_pr",
+    "destination": {
+      "repository": "fixture/calendar",
+      "base_ref": "refs/heads/main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_ref": "refs/heads/flywheel/op-17-r1",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected_prior_sha": null
+    },
+    "status": "unresolved",
+    "draft_pr_number": null,
+    "operator_action": "Publisher must look up the draft by operation, refs and head."
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "outcome",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 6,
+    "attempt": 1,
+    "status": "awaiting_reconciliation",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason": "Draft creation response was lost."
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "lookup",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "after_seq": 4
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "lookup_result",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "attempt": 1,
+    "last_seq": 6
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "effect_receipt",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 5,
+    "attempt": 1,
+    "effect": "draft_pr",
+    "destination": {
+      "repository": "fixture/calendar",
+      "base_ref": "refs/heads/main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_ref": "refs/heads/flywheel/op-17-r1",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected_prior_sha": null
+    },
+    "status": "unresolved",
+    "draft_pr_number": null,
+    "operator_action": "Publisher must look up the draft by operation, refs and head."
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "outcome",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 6,
+    "attempt": 1,
+    "status": "awaiting_reconciliation",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason": "Draft creation response was lost."
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "effect_receipt",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 7,
+    "attempt": 1,
+    "effect": "draft_pr",
+    "destination": {
+      "repository": "fixture/calendar",
+      "base_ref": "refs/heads/main",
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_ref": "refs/heads/flywheel/op-17-r1",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "expected_prior_sha": null
+    },
+    "status": "confirmed",
+    "draft_pr_number": 12,
+    "operator_action": null
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "usage",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 8,
+    "attempt": 1,
+    "report_id": "report-1",
+    "total_cents": 24,
+    "final": true
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "outcome",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "seq": 9,
+    "attempt": 1,
+    "status": "verified_draft_pr",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "reason": "Draft 12 verified for the validated revision."
+  }
+]
