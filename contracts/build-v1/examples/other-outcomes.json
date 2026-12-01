@@ -1,0 +1,232 @@
+{
+  "no_change": [
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "submit",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "inputs": {
+        "principal": "owner-ada",
+        "run_id": "run-17",
+        "step_id": "fix",
+        "repository": "fixture/calendar",
+        "source_id": "jira/CAL-7",
+        "source_revision": "7",
+        "base_ref": "refs/heads/main",
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "runtime_digest": "sha256:7411d1526eadd6b7b79c84b5314ccaf1911e2adeb0fda41a0096be9fa2f10e7b",
+        "backend_id": "pilot-native",
+        "criteria": [
+          {
+            "profile": "python-regression-v1",
+            "assertion": "Weekend days are excluded",
+            "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+          }
+        ],
+        "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+        "budget_cents": 75,
+        "evidence_audience": {
+          "owner": "owner-ada",
+          "reviewer": "reviewer-lee"
+        },
+        "publication_audience": "private_repository"
+      }
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "accepted",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "attempt": 1,
+      "last_seq": 0
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "outcome",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "seq": 1,
+      "attempt": 1,
+      "status": "no_change",
+      "head_sha": null,
+      "reason": "No edits required."
+    }
+  ],
+  "failed": [
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "submit",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "inputs": {
+        "principal": "owner-ada",
+        "run_id": "run-17",
+        "step_id": "fix",
+        "repository": "fixture/calendar",
+        "source_id": "jira/CAL-7",
+        "source_revision": "7",
+        "base_ref": "refs/heads/main",
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "runtime_digest": "sha256:7411d1526eadd6b7b79c84b5314ccaf1911e2adeb0fda41a0096be9fa2f10e7b",
+        "backend_id": "pilot-native",
+        "criteria": [
+          {
+            "profile": "python-regression-v1",
+            "assertion": "Weekend days are excluded",
+            "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+          }
+        ],
+        "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+        "budget_cents": 75,
+        "evidence_audience": {
+          "owner": "owner-ada",
+          "reviewer": "reviewer-lee"
+        },
+        "publication_audience": "private_repository"
+      }
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "accepted",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "attempt": 1,
+      "last_seq": 0
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "outcome",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "seq": 1,
+      "attempt": 1,
+      "status": "failed",
+      "head_sha": null,
+      "reason": "Build setup failed."
+    }
+  ],
+  "cancelled": [
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "submit",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "inputs": {
+        "principal": "owner-ada",
+        "run_id": "run-17",
+        "step_id": "fix",
+        "repository": "fixture/calendar",
+        "source_id": "jira/CAL-7",
+        "source_revision": "7",
+        "base_ref": "refs/heads/main",
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "runtime_digest": "sha256:7411d1526eadd6b7b79c84b5314ccaf1911e2adeb0fda41a0096be9fa2f10e7b",
+        "backend_id": "pilot-native",
+        "criteria": [
+          {
+            "profile": "python-regression-v1",
+            "assertion": "Weekend days are excluded",
+            "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+          }
+        ],
+        "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+        "budget_cents": 75,
+        "evidence_audience": {
+          "owner": "owner-ada",
+          "reviewer": "reviewer-lee"
+        },
+        "publication_audience": "private_repository"
+      }
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "accepted",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "attempt": 1,
+      "last_seq": 0
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "cancel",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "reason": "Owner withdrew the request."
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "cancel_ack",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "seq": 1,
+      "attempt": 1,
+      "disposition": "stopping"
+    },
+    {
+      "protocol": "flywheel.build.v1",
+      "kind": "outcome",
+      "identity": {
+        "operation_id": "op-17-r1",
+        "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+        "principal": "owner-ada",
+        "repository": "fixture/calendar",
+        "backend_id": "pilot-native"
+      },
+      "seq": 2,
+      "attempt": 1,
+      "status": "cancelled",
+      "head_sha": null,
+      "reason": "Cancellation acknowledged."
+    }
+  ]
+}

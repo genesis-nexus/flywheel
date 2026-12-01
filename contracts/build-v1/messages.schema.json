@@ -1,0 +1,804 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Flywheel repository build v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/submit"
+    },
+    {
+      "$ref": "#/$defs/accepted"
+    },
+    {
+      "$ref": "#/$defs/lookup"
+    },
+    {
+      "$ref": "#/$defs/lookup_result"
+    },
+    {
+      "$ref": "#/$defs/progress"
+    },
+    {
+      "$ref": "#/$defs/cancel"
+    },
+    {
+      "$ref": "#/$defs/cancel_ack"
+    },
+    {
+      "$ref": "#/$defs/validation"
+    },
+    {
+      "$ref": "#/$defs/publish_intent"
+    },
+    {
+      "$ref": "#/$defs/effect_receipt"
+    },
+    {
+      "$ref": "#/$defs/usage"
+    },
+    {
+      "$ref": "#/$defs/outcome"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "text": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,199}$"
+    },
+    "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "cursor": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "cents": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "criteria": {
+      "type": "object",
+      "properties": {
+        "assertion": {
+          "$ref": "#/$defs/text"
+        },
+        "profile": {
+          "$ref": "#/$defs/id"
+        },
+        "test_inputs_digest": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [
+        "assertion",
+        "profile",
+        "test_inputs_digest"
+      ],
+      "additionalProperties": false
+    },
+    "inputs": {
+      "type": "object",
+      "properties": {
+        "principal": {
+          "$ref": "#/$defs/id"
+        },
+        "run_id": {
+          "$ref": "#/$defs/id"
+        },
+        "step_id": {
+          "$ref": "#/$defs/id"
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "source_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source_revision": {
+          "$ref": "#/$defs/text"
+        },
+        "base_ref": {
+          "$ref": "#/$defs/id"
+        },
+        "base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "runtime_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "backend_id": {
+          "$ref": "#/$defs/id"
+        },
+        "criteria": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/criteria"
+          },
+          "minItems": 1
+        },
+        "contract_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "budget_cents": {
+          "$ref": "#/$defs/cents"
+        },
+        "evidence_audience": {
+          "type": "object",
+          "properties": {
+            "owner": {
+              "$ref": "#/$defs/id"
+            },
+            "reviewer": {
+              "$ref": "#/$defs/id"
+            }
+          },
+          "required": [
+            "owner",
+            "reviewer"
+          ],
+          "additionalProperties": false
+        },
+        "publication_audience": {
+          "enum": [
+            "private_repository",
+            "public_repository"
+          ]
+        }
+      },
+      "required": [
+        "principal",
+        "run_id",
+        "step_id",
+        "repository",
+        "source_id",
+        "source_revision",
+        "base_ref",
+        "base_sha",
+        "runtime_digest",
+        "backend_id",
+        "criteria",
+        "contract_digest",
+        "budget_cents",
+        "evidence_audience",
+        "publication_audience"
+      ],
+      "additionalProperties": false
+    },
+    "identity": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "$ref": "#/$defs/id"
+        },
+        "input_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "principal": {
+          "$ref": "#/$defs/id"
+        },
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "backend_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "operation_id",
+        "input_digest",
+        "principal",
+        "repository",
+        "backend_id"
+      ],
+      "additionalProperties": false
+    },
+    "destination": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "base_ref": {
+          "$ref": "#/$defs/id"
+        },
+        "base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "head_ref": {
+          "$ref": "#/$defs/id"
+        },
+        "expected_prior_sha": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "head_sha": {
+          "$ref": "#/$defs/sha"
+        }
+      },
+      "required": [
+        "repository",
+        "base_ref",
+        "base_sha",
+        "head_ref",
+        "expected_prior_sha",
+        "head_sha"
+      ],
+      "additionalProperties": false
+    },
+    "proof": {
+      "type": "object",
+      "properties": {
+        "base_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "head_sha": {
+          "$ref": "#/$defs/sha"
+        },
+        "contract_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "test_inputs_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "assertion": {
+          "$ref": "#/$defs/text"
+        },
+        "profile": {
+          "$ref": "#/$defs/id"
+        },
+        "base_exit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "head_exit": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "base_result": {
+          "enum": [
+            "expected_assertion",
+            "passed",
+            "different_failure",
+            "setup_error"
+          ]
+        },
+        "verdict": {
+          "enum": [
+            "verified",
+            "inconclusive",
+            "failed"
+          ]
+        },
+        "log_digest": {
+          "$ref": "#/$defs/digest"
+        },
+        "summary": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": [
+        "base_sha",
+        "head_sha",
+        "contract_digest",
+        "test_inputs_digest",
+        "assertion",
+        "profile",
+        "base_exit",
+        "head_exit",
+        "base_result",
+        "verdict",
+        "log_digest",
+        "summary"
+      ],
+      "additionalProperties": false
+    },
+    "outcome_status": {
+      "enum": [
+        "no_change",
+        "cancelled",
+        "failed",
+        "awaiting_reconciliation",
+        "verified_draft_pr"
+      ]
+    },
+    "effect": {
+      "enum": [
+        "branch_push",
+        "draft_pr"
+      ]
+    },
+    "submit": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "submit"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "inputs": {
+          "$ref": "#/$defs/inputs"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "inputs"
+      ],
+      "additionalProperties": false
+    },
+    "accepted": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "accepted"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "last_seq": {
+          "$ref": "#/$defs/cursor"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "last_seq"
+      ],
+      "additionalProperties": false
+    },
+    "lookup": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "lookup"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "after_seq": {
+          "$ref": "#/$defs/cursor"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "after_seq"
+      ],
+      "additionalProperties": false
+    },
+    "lookup_result": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "lookup_result"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "last_seq": {
+          "$ref": "#/$defs/cursor"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "last_seq"
+      ],
+      "additionalProperties": false
+    },
+    "progress": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "progress"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "phase": {
+          "enum": [
+            "started",
+            "building",
+            "validating"
+          ]
+        },
+        "head_sha": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "phase",
+        "head_sha"
+      ],
+      "additionalProperties": false
+    },
+    "cancel": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "cancel"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "reason": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "cancel_ack": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "cancel_ack"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "disposition": {
+          "enum": [
+            "stopping",
+            "reconcile_delivery",
+            "already_finished"
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "disposition"
+      ],
+      "additionalProperties": false
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "validation"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "proof": {
+          "$ref": "#/$defs/proof"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "proof"
+      ],
+      "additionalProperties": false
+    },
+    "publish_intent": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "publish_intent"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "destination"
+      ],
+      "additionalProperties": false
+    },
+    "effect_receipt": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "effect_receipt"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "effect": {
+          "$ref": "#/$defs/effect"
+        },
+        "destination": {
+          "$ref": "#/$defs/destination"
+        },
+        "status": {
+          "enum": [
+            "confirmed",
+            "conflict",
+            "unresolved"
+          ]
+        },
+        "draft_pr_number": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/positive"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "operator_action": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "effect",
+        "destination",
+        "status",
+        "draft_pr_number",
+        "operator_action"
+      ],
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "usage"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "report_id": {
+          "$ref": "#/$defs/id"
+        },
+        "total_cents": {
+          "$ref": "#/$defs/cents"
+        },
+        "final": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "report_id",
+        "total_cents",
+        "final"
+      ],
+      "additionalProperties": false
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "outcome"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "attempt": {
+          "$ref": "#/$defs/positive"
+        },
+        "seq": {
+          "$ref": "#/$defs/positive"
+        },
+        "status": {
+          "$ref": "#/$defs/outcome_status"
+        },
+        "head_sha": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "$ref": "#/$defs/text"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "attempt",
+        "seq",
+        "status",
+        "head_sha",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "response": {
+      "type": "object",
+      "properties": {
+        "protocol": {
+          "const": "flywheel.build.v1"
+        },
+        "kind": {
+          "const": "response"
+        },
+        "identity": {
+          "$ref": "#/$defs/identity"
+        },
+        "code": {
+          "enum": [
+            "duplicate",
+            "conflict",
+            "stale",
+            "gap",
+            "unknown",
+            "unsupported"
+          ]
+        },
+        "last_seq": {
+          "$ref": "#/$defs/cursor"
+        }
+      },
+      "required": [
+        "protocol",
+        "kind",
+        "identity",
+        "code",
+        "last_seq"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,80 @@
+[
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "response",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "code": "duplicate",
+    "last_seq": 3
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "response",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "code": "conflict",
+    "last_seq": 0
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "response",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "code": "stale",
+    "last_seq": 3
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "response",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "code": "gap",
+    "last_seq": 3
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "response",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "code": "unknown",
+    "last_seq": 0
+  },
+  {
+    "protocol": "flywheel.build.v1",
+    "kind": "response",
+    "identity": {
+      "operation_id": "op-17-r1",
+      "input_digest": "sha256:7df1f28e5dd204615ab7aaf3ca31575dd4c13b62f1758d47ab8e4ca6d18e00dd",
+      "principal": "owner-ada",
+      "repository": "fixture/calendar",
+      "backend_id": "pilot-native"
+    },
+    "code": "unsupported",
+    "last_seq": 0
+  }
+]

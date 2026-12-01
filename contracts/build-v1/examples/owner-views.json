@@ -1,0 +1,161 @@
+{
+  "needs_review": {
+    "protocol": "flywheel.build.v1",
+    "operation_id": "op-17-r1",
+    "owner": "owner-ada",
+    "source_id": "jira/CAL-7",
+    "source_revision": "7",
+    "repository": "fixture/calendar",
+    "criteria": [
+      {
+        "profile": "python-regression-v1",
+        "assertion": "Weekend days are excluded",
+        "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+      }
+    ],
+    "publication_audience": "private_repository",
+    "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "validation": {
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+      "profile": "python-regression-v1",
+      "assertion": "Weekend days are excluded",
+      "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877",
+      "base_exit": 1,
+      "head_exit": 0,
+      "base_result": "expected_assertion",
+      "verdict": "verified",
+      "log_digest": "sha256:f4c40285d17dfb5c1508f46db11561aeb4391200c3115fb7cc29132a3b3f926e",
+      "summary": "Base failed the weekend assertion. Head passed."
+    },
+    "decision": {
+      "reviewer": "reviewer-lee",
+      "state": "pending",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "lane": "In review",
+    "status": "verified_draft_pr",
+    "draft_pr_number": 12,
+    "operator_action": null,
+    "reserved_cents": 75,
+    "reported_cents": 24
+  },
+  "approved": {
+    "protocol": "flywheel.build.v1",
+    "operation_id": "op-17-r1",
+    "owner": "owner-ada",
+    "source_id": "jira/CAL-7",
+    "source_revision": "7",
+    "repository": "fixture/calendar",
+    "criteria": [
+      {
+        "profile": "python-regression-v1",
+        "assertion": "Weekend days are excluded",
+        "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+      }
+    ],
+    "publication_audience": "private_repository",
+    "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "validation": {
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+      "profile": "python-regression-v1",
+      "assertion": "Weekend days are excluded",
+      "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877",
+      "base_exit": 1,
+      "head_exit": 0,
+      "base_result": "expected_assertion",
+      "verdict": "verified",
+      "log_digest": "sha256:f4c40285d17dfb5c1508f46db11561aeb4391200c3115fb7cc29132a3b3f926e",
+      "summary": "Base failed the weekend assertion. Head passed."
+    },
+    "decision": {
+      "reviewer": "reviewer-lee",
+      "state": "approved",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "lane": "Done",
+    "status": "verified_draft_pr",
+    "draft_pr_number": 12,
+    "operator_action": null,
+    "reserved_cents": 75,
+    "reported_cents": 24
+  },
+  "lost_receipt": {
+    "protocol": "flywheel.build.v1",
+    "operation_id": "op-17-r1",
+    "owner": "owner-ada",
+    "source_id": "jira/CAL-7",
+    "source_revision": "7",
+    "repository": "fixture/calendar",
+    "criteria": [
+      {
+        "profile": "python-regression-v1",
+        "assertion": "Weekend days are excluded",
+        "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+      }
+    ],
+    "publication_audience": "private_repository",
+    "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "validation": {
+      "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "head_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "contract_digest": "sha256:732e42163040c234220d720fb6ca143ffb1277ef296c76287e3d3370b16dc05c",
+      "profile": "python-regression-v1",
+      "assertion": "Weekend days are excluded",
+      "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877",
+      "base_exit": 1,
+      "head_exit": 0,
+      "base_result": "expected_assertion",
+      "verdict": "verified",
+      "log_digest": "sha256:f4c40285d17dfb5c1508f46db11561aeb4391200c3115fb7cc29132a3b3f926e",
+      "summary": "Base failed the weekend assertion. Head passed."
+    },
+    "decision": {
+      "reviewer": "reviewer-lee",
+      "state": "unavailable",
+      "head_sha": null
+    },
+    "lane": "Blocked",
+    "status": "awaiting_reconciliation",
+    "draft_pr_number": null,
+    "operator_action": "Publisher must look up the draft by operation, refs and head.",
+    "reserved_cents": 75,
+    "reported_cents": 0
+  },
+  "changed_head": {
+    "protocol": "flywheel.build.v1",
+    "operation_id": "op-17-r1",
+    "owner": "owner-ada",
+    "source_id": "jira/CAL-7",
+    "source_revision": "7",
+    "repository": "fixture/calendar",
+    "criteria": [
+      {
+        "profile": "python-regression-v1",
+        "assertion": "Weekend days are excluded",
+        "test_inputs_digest": "sha256:408dfcc621b77dcd5577c65e1077580287d0095ce241b088936d45ea6867a877"
+      }
+    ],
+    "publication_audience": "private_repository",
+    "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "head_sha": "cccccccccccccccccccccccccccccccccccccccc",
+    "validation": null,
+    "decision": {
+      "reviewer": "reviewer-lee",
+      "state": "unavailable",
+      "head_sha": null
+    },
+    "lane": "Blocked",
+    "status": "validation_required",
+    "draft_pr_number": null,
+    "operator_action": "Validate the new head and request a fresh decision.",
+    "reserved_cents": 75,
+    "reported_cents": 24
+  }
+}

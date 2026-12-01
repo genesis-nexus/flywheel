@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Owner build card v1",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "const": "flywheel.build.v1"
+    },
+    "operation_id": {
+      "$ref": "messages.schema.json#/$defs/id"
+    },
+    "owner": {
+      "$ref": "messages.schema.json#/$defs/id"
+    },
+    "source_id": {
+      "$ref": "messages.schema.json#/$defs/id"
+    },
+    "source_revision": {
+      "$ref": "messages.schema.json#/$defs/text"
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "$ref": "messages.schema.json#/$defs/criteria"
+      },
+      "minItems": 1
+    },
+    "publication_audience": {
+      "enum": [
+        "private_repository",
+        "public_repository"
+      ]
+    },
+    "base_sha": {
+      "$ref": "messages.schema.json#/$defs/sha"
+    },
+    "head_sha": {
+      "oneOf": [
+        {
+          "$ref": "messages.schema.json#/$defs/sha"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "validation": {
+      "oneOf": [
+        {
+          "$ref": "messages.schema.json#/$defs/proof"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "decision": {
+      "type": "object",
+      "properties": {
+        "reviewer": {
+          "$ref": "messages.schema.json#/$defs/id"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "approved",
+            "revise",
+            "rejected",
+            "unavailable"
+          ]
+        },
+        "head_sha": {
+          "oneOf": [
+            {
+              "$ref": "messages.schema.json#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "reviewer",
+        "state",
+        "head_sha"
+      ],
+      "additionalProperties": false
+    },
+    "lane": {
+      "enum": [
+        "Blocked",
+        "In review",
+        "Done"
+      ]
+    },
+    "status": {
+      "enum": [
+        "no_change",
+        "cancelled",
+        "failed",
+        "awaiting_reconciliation",
+        "verified_draft_pr",
+        "validation_required"
+      ]
+    },
+    "draft_pr_number": {
+      "oneOf": [
+        {
+          "$ref": "messages.schema.json#/$defs/positive"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "operator_action": {
+      "oneOf": [
+        {
+          "$ref": "messages.schema.json#/$defs/text"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "reserved_cents": {
+      "$ref": "messages.schema.json#/$defs/cents"
+    },
+    "reported_cents": {
+      "$ref": "messages.schema.json#/$defs/cents"
+    }
+  },
+  "required": [
+    "protocol",
+    "operation_id",
+    "owner",
+    "source_id",
+    "source_revision",
+    "repository",
+    "criteria",
+    "publication_audience",
+    "base_sha",
+    "head_sha",
+    "validation",
+    "decision",
+    "lane",
+    "status",
+    "draft_pr_number",
+    "operator_action",
+    "reserved_cents",
+    "reported_cents"
+  ],
+  "additionalProperties": false
+}
