@@ -1,0 +1,25 @@
+{
+  "connection": {"site": "https://calendar.example.invalid", "email": "intake@example.invalid", "projects": ["CAL"]},
+  "selection": {"selector": "project = CAL", "ready": "Ready", "criteria_field": "customfield_10001"},
+  "repository": "fixture/calendar",
+  "repository_users": ["owner-ada", "member-bo"],
+  "assigned_reviewer": "reviewer-lee",
+  "issue": {
+    "id": "10007",
+    "key": "CAL-7",
+    "fields": {
+      "project": {"key": "CAL"},
+      "issuetype": {"name": "Bug"},
+      "status": {"name": "Ready"},
+      "summary": "Business-day count includes Saturday",
+      "description": "Friday through Monday (exclusive) should count one weekday.",
+      "customfield_10001": "Weekend days are excluded",
+      "updated": "2026-01-01T00:00:00.000+0000"
+    }
+  },
+  "observations": [
+    {},
+    {},
+    {"updated": "2026-01-02T00:00:00.000+0000", "description": "Friday through Monday (exclusive) returns two days. The expected result is one."}
+  ]
+}
