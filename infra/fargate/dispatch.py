@@ -50,21 +50,25 @@ def main():
     )
     p.add_argument("--usage-file", help="Import trusted, immutable billing lines")
     p.add_argument("--metrics", action="store_true")
+    p.add_argument("--recover-task",nargs=2,metavar=("RESERVATION","TASK_ARN"),help="Verify a task ARN with ECS and resume reconciliation")
     args = p.parse_args()
     with open(args.config) as f:
         config = json.load(f)
     ledger = None
-    if args.apply or args.metrics or args.usage_file:
+    if args.apply or args.metrics or args.usage_file or args.recover_task:
         if not os.environ.get("FLYWHEEL_ORCHESTRATION_DSN"):
             p.error("Applying capacity or accounting requires the shared orchestration authority")
         from capacity import Capacity
         ledger = Capacity(None,config)
+    if args.recover_task:
+        import boto3
+        ledger.recover_arn(boto3.client("ecs"),*args.recover_task)
     if args.usage_file:
         with open(args.usage_file) as source:
             ledger.settle(json.load(source))
     if args.metrics:
         print(json.dumps(ledger.metrics(int(time.time())),indent=2))
-    if (args.metrics or args.usage_file) and not args.apply:
+    if (args.metrics or args.usage_file or args.recover_task) and not args.apply:
         return
     base = os.environ["FLYWHEEL_CENTRAL_URL"].rstrip("/")
     url = urlsplit(base)

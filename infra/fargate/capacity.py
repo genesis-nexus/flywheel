@@ -105,9 +105,21 @@ class Capacity:
             return int(value.timestamp()) if hasattr(value,"timestamp") else value
         with db(self.path) as c:
             c.execute("""UPDATE ecs_capacity SET arn=coalesce(arn,?),state=?,claimed_until=?,
-                         launched=coalesce(launched,?),stopped=coalesce(stopped,?) WHERE token=? AND state!='stopped'""",
+                         launched=coalesce(launched,?),stopped=coalesce(stopped,?) WHERE token=? AND claimed_until=? AND state!='stopped'""",
                       (arn,state,0 if release else now+90,stamp(started) or (now if state=="running" else None),
-                       (stamp(stopped) or now) if state=="stopped" else None,token))
+                       (stamp(stopped) or now) if state=="stopped" else None,token,now+90))
+
+    def recover_arn(self,ecs,token,arn):
+        """Bind an operator-located task from ECS or retained task events after a lost acknowledgment."""
+        result=ecs.describe_tasks(cluster=self.cluster,tasks=[arn])
+        tasks=result.get("tasks",[])
+        if len(tasks)!=1 or tasks[0]["taskArn"]!=arn or tasks[0].get("startedBy")!=token[:32]:
+            raise ValueError("ECS did not verify the reservation identity")
+        with db(self.path) as c:
+            changed=c.execute("""UPDATE ecs_capacity SET arn=? WHERE owner=? AND cluster=? AND token=? AND state!='stopped'
+                              AND (arn IS NULL OR arn=?)""",(arn,self.owner,self.cluster,token,arn)).rowcount
+            if not changed:
+                raise ValueError("Unknown reservation")
 
     def settle(self,entries):
         with db(self.path) as c:
