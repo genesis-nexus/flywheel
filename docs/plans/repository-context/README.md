@@ -2,6 +2,8 @@
 
 Feature branch `feature/repository-context-benchmark` starts at `92e8bb4188d06b38240f397b3fdd32bdd7fbb8ed` on `integration/repository-builds`. [GitHub task tracker](https://github.com/genesis-nexus/flywheel/issues/19) · [Benchmark design and acceptance criteria](benchmark.md)
 
+**Latest checkpoint.** [RC01 verification and RC02 pickup](handoffs/RC01.md). The offline control is complete. RC02 is ready to claim.
+
 | Task | Scope | Dependency |
 | --- | --- | --- |
 | [RC01 · Reference metering](https://github.com/genesis-nexus/flywheel/issues/20) | Exact request bytes, independent fixture verification, durable usage/outcome files, reference score | Foundation |
