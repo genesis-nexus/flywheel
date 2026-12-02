@@ -88,7 +88,10 @@ class Handler(BaseHTTPRequestHandler):
             if route == "hermes-coding":
                 from runner.hermes_coding import CodingError, coding_artifact
                 try:
-                    artifact = coding_artifact(self.server.coding_profile, job)
+                    artifact = self.server.coding_jobs.execute(
+                        self.headers.get("Idempotency-Key"), job,
+                        lambda: coding_artifact(self.server.coding_profile, job),
+                    )
                 except CodingError as error:
                     return self.reply(422, {"error": str(error)})
             elif route == "browser":
@@ -120,7 +123,10 @@ if __name__ == "__main__":
         if not args.coding_profile:
             parser.error("--enable hermes-coding requires --coding-profile")
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from runner.hermes_coding import load_profile
+        from runner.hermes_coding import CodingJobs, load_profile
+        state = Path(__file__).resolve().parents[1] / ".flywheel"
+        state.mkdir(mode=0o700, exist_ok=True)
+        server.coding_jobs = CodingJobs(state / "hermes-coding.sqlite")
         server.coding_profile = load_profile(args.coding_profile)
     server.hermes_model = args.hermes_model
     server.token = token

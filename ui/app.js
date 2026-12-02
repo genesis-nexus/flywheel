@@ -289,7 +289,7 @@ function inspector(t) {
     [, fig] = styleFor(t.id),
     needs = missing(w);
   const note = needs.length
-    ? `Register ${needs.join(", ")} or choose an available runtime in Configure run.`
+    ? `Register ${needs.join(", ")}${needs.includes("hermes-coding") ? " with the coding profile" : " or choose an available runtime in Configure run"}.`
     : !canFund(w)
       ? "A runtime exceeds its step ceiling. Select an eligible runtime or customize the ceiling."
       : "";
@@ -523,7 +523,10 @@ function launch(id) {
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
     <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
-      const options=[...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])].map(key=>{
+      const runtimes = s.adapter === "hermes-coding"
+        ? [s.adapter]
+        : [...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])];
+      const options=runtimes.map(key=>{
         const registered=Object.hasOwn(state.adapters,key);
         const fits=registered && state.adapters[key]<=s.ceiling_cents;
         const names={hermes:"Hermes",pi:"Pi",opencode:"OpenCode",demo:"Demo"};

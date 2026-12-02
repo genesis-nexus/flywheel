@@ -44,6 +44,12 @@ pub fn matches_token(secret: &str, token: &str) -> bool {
 pub fn registry_valid(reg: &Registry) -> Result<()> {
     for (id, a) in reg {
         ensure!(!id.trim().is_empty(), "Empty adapter name");
+        if id == "hermes-coding" {
+            ensure!(
+                matches!(a, Adapter::HermesCoding { .. }),
+                "Register the Hermes coding runtime with its verifier"
+            );
+        }
         match a {
             Adapter::Demo => {}
             Adapter::HermesCoding {

@@ -280,6 +280,9 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
             return Err(bad("Runtime overrides require an agent step"));
         };
+        if adapter == "hermes-coding" && runtime != *adapter {
+            return Err(bad("The Hermes coding step requires its verified runtime"));
+        }
         *adapter = runtime;
     }
     for step in &w.steps {

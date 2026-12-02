@@ -7,10 +7,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, CodingError, coding_artifact, load_profile
+from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, CodingError, CodingJobs, coding_artifact, load_profile
 
 
 class CodingTests(unittest.TestCase):
@@ -34,6 +36,23 @@ class CodingTests(unittest.TestCase):
         self.path = self.root / "profile.json"
         self.path.write_text(json.dumps(self.profile))
         self.job = dict(instruction="Edit value", brief="change it", feedback="", previous=None)
+
+    def test_idempotent_lease_survives_retry_and_reopen(self):
+        key = str(uuid.uuid4())
+        job = dict(self.job, lease_id=key)
+        calls = []
+        def run():
+            calls.append(1)
+            return {"body": "one artifact"}
+        path = self.root / "jobs.sqlite"
+        jobs = CodingJobs(path)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: jobs.execute(key, job, run), range(2)))
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(CodingJobs(path).execute(key, job, run), results[0])
+        with self.assertRaises(CodingError):
+            jobs.execute(key, dict(job, brief="different"), run)
+        self.assertEqual(len(calls), 1)
 
     def test_profile_pins_source_and_forbids_host_network(self):
         self.assertEqual(load_profile(self.path)["checkout"], str(self.repo))

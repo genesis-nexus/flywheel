@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
+from contextlib import closing
 import subprocess
 import tempfile
 import time
@@ -14,6 +16,51 @@ import uuid
 
 class CodingError(ValueError):
     pass
+
+
+class CodingJobs:
+    """Claim one model invocation per lease, including after a shim restart."""
+    def __init__(self, database):
+        self.database = database
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS coding_jobs
+                (lease TEXT PRIMARY KEY, request TEXT NOT NULL, started INTEGER NOT NULL,
+                 receipt TEXT, error TEXT)""")
+
+    def execute(self, key, job, run):
+        try:
+            lease = str(uuid.UUID(key))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise CodingError("A valid lease key is required") from exc
+        if lease != job.get("lease_id"):
+            raise CodingError("Lease and request key disagree")
+        request = hashlib.sha256(json.dumps(job, sort_keys=True).encode()).hexdigest()
+        with closing(sqlite3.connect(self.database)) as db:
+            with db:
+                claimed = db.execute("INSERT OR IGNORE INTO coding_jobs (lease,request,started) "
+                                     "VALUES (?,?,?)", (lease, request, int(time.time()))).rowcount
+            if not claimed:
+                while True:
+                    previous, started, receipt, error = db.execute(
+                        "SELECT request,started,receipt,error FROM coding_jobs WHERE lease=?", (lease,)
+                    ).fetchone()
+                    if previous != request:
+                        raise CodingError("Lease was already used for a different request")
+                    if receipt is not None:
+                        return json.loads(receipt)
+                    if error is not None or time.time() - started >= 1080:
+                        raise CodingError(error or "Previous execution is unresolved; inspect the run")
+                    time.sleep(1)
+            try:
+                artifact = run()
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, CodingError) else "Coding worker failed"
+                with db:
+                    db.execute("UPDATE coding_jobs SET error=? WHERE lease=?", (reason, lease))
+                raise CodingError(reason) from exc
+            with db:
+                db.execute("UPDATE coding_jobs SET receipt=? WHERE lease=?", (json.dumps(artifact), lease))
+            return artifact
 
 
 def load_profile(path):

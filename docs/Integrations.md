@@ -172,7 +172,11 @@ and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and
 LFS content hydration are outside this version. The model has up to ten
 minutes and the independent check up to three. A coding worker renews its
 120-second lease every 35 seconds, up to 20 minutes from claim. The hub retains
-the running state if a browser reconnects. If the worker is lost, the normal
+the running state if a browser reconnects. The shim stores per-lease receipts
+and terminal failures in `.flywheel/hermes-coding.sqlite`, which contains
+patches and should follow the same access and retention policy as the hub
+database. Retrying the same lease returns its original outcome. An interrupted
+invocation remains unresolved and is never automatically sent to the model again. If the worker is lost, the normal
 lease expiry and reconciliation rules apply. A hard kill of the shim or Docker
 daemon may leave a volume labelled `io.flywheel.hermes-coding=true`; remove
 orphan volumes after confirming that no container is using them.

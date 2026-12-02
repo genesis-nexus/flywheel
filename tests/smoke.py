@@ -71,6 +71,12 @@ class Model(BaseHTTPRequestHandler):
             assert payload["model"] == "hermes-agent"
             instruction = payload["messages"][0]["content"]
             body = {"choices": [{"message": {"content": "Hermes test runtime\\n" + instruction}}]}
+        elif self.path == "/coding":
+            brief = payload["job"]["brief"]
+            artifact = {"label": "Independent check", "body": brief, "url": None}
+            if brief != "omit result":
+                artifact["tests_passed"] = brief == "good patch"
+            body = {"artifact": artifact}
         elif self.path in ("/pi", "/opencode"):
             runtime = self.path[1:]
             job = payload["job"]
@@ -188,6 +194,8 @@ def main():
             },
         }
         adapters["hermes"] = dict(adapters["model"], endpoint=origin + "/hermes/v1", model="hermes-agent", charge_cents=0)
+        adapters["hermes-coding"] = dict(adapters["custom"], type="hermes_coding",
+                                        endpoint=origin + "/coding", charge_cents=0)
         for runtime in ("pi", "opencode"):
             adapters[runtime] = dict(adapters["custom"], endpoint=origin + "/" + runtime, charge_cents=0)
         users = [
@@ -202,6 +210,7 @@ def main():
         ]
         users[0].update(worker_token=tokens["worker"], cloud_token=tokens["cloud"])
         users[2]["read_owners"] = ["editor"]
+        users[4]["budget_cents"] = 100
         (root / "config.json").write_text(
             json.dumps({"users": users, "adapters": adapters})
         )
@@ -274,6 +283,18 @@ def main():
             wait(lambda: api(hub, "/mode", ""))
             api(hub, "/api/state", "invalid", status=401)
             api(hub, "/api/worker/claim", tokens["editor"], {"adapters": ["demo"]}, 401)
+            coding = dict(template_id="hermes-coding", target="central", reviewer="reviewer")
+            api(hub, "/api/runs", tokens["admin"], dict(coding,brief="override",runtimes={"0":"demo"}), 400)
+            for brief, expected in (("good patch","review"),("failed check","failed"),("omit result","failed")):
+                run = api(local, "/api/runs", tokens["admin"], dict(coding,brief=brief))
+                def final_coding_state():
+                    state = api(hub, "/api/runs/"+run["id"], tokens["admin"])
+                    return state if state["status"] == expected else None
+                state = wait(final_coding_state)
+                if brief == "omit result":
+                    assert not state["artifacts"]
+                else:
+                    assert state["artifacts"][0]["artifact"]["tests_passed"] == (brief == "good patch")
             r = at(launch("delivery", "local"), "review")
             api(hub, "/api/runs/" + r["id"], tokens["stranger"], status=404)
             assert (
