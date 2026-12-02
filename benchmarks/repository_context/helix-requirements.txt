@@ -1,0 +1,2 @@
+helix-db==0.4.0
+helix-db-embedded==0.4.0

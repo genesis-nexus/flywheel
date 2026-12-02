@@ -16,6 +16,12 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify embedded HelixDB and SQLite parity
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --only-binary=:all: -r benchmarks/repository_context/helix-requirements.txt
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$HOME" "$(command -v python)" tests/repository_context_helix.py -v
       - name: Exercise the isolated repository build backend
         if: runner.os == 'Linux'
         run: python tests/build_backend.py

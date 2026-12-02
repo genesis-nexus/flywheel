@@ -10,6 +10,8 @@ import tempfile
 import time
 import uuid
 
+from . import parity
+from .helix import HelixUnavailable, PINS, build_helix
 from .meter import append_event, metered_send, read_events, score
 from .retrieval import build_index, retrieve
 from .snapshot import Grant, Snapshot
@@ -56,7 +58,11 @@ def regression(repo, sha, directory, patch=""):
                           cwd=directory, capture_output=True, text=True, timeout=10)
 
 
-def run_fixture(output, mode="A-reference"):
+def run_fixture(output, mode="A-reference", ranking=None):
+    if ranking is None and mode in ("C", "D"):
+        ranking = parity.RANKING
+    if ranking and not (mode == "C" or (mode == "D" and ranking == parity.RANKING)):
+        raise ValueError("Ranking is only configurable for a graph arm")
     output.mkdir(parents=True, exist_ok=False)
     usage_path = output / "usage.jsonl"
     outcomes_path = output / "outcomes.jsonl"
@@ -67,16 +73,28 @@ def run_fixture(output, mode="A-reference"):
         work = Path(tmp)
         repo = work / "mirror"
         sha = create_repository(repo)["base_sha"]
-        if mode in ("B", "C"):
+        manifest = {"schema_version": 1, "task": "CAL-7", "base_sha": sha,
+                    "mode": mode, "usage_source": "synthetic-recording-provider",
+                    "trial_ids": list(scenarios)}
+        if ranking:
+            manifest["ranking"] = ranking
+        manifest_path = output / "manifest.json"
+        if mode in ("B", "C", "D"):
             grant = Grant("offline-fixture", "fixture/calendar", sha, ("business_days.py",))
             snapshot = Snapshot(repo, grant, owner=grant.owner, repository=grant.repository, sha=sha)
             index = work / (snapshot.key + ".sqlite")
             if mode == "C":
-                build_index(snapshot, index)
-        manifest = {"schema_version": 1, "task": "CAL-7", "base_sha": sha,
-                    "mode": mode, "usage_source": "synthetic-recording-provider",
-                    "trial_ids": list(scenarios)}
-        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+                build_index(snapshot, index, ranking=ranking)
+            elif mode == "D":
+                index = work / (snapshot.key + ".helix")
+                manifest["helix_packages"] = PINS
+                try:
+                    build_helix(snapshot, index)
+                except HelixUnavailable as exc:
+                    manifest.update(status="unavailable", reason=str(exc))
+                    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+                    return
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         base = regression(repo, sha, work / "base")
         if base.returncode != 1 or "AssertionError: 2 != 1 : Weekend days are excluded" not in base.stderr:
             raise RuntimeError("Base did not reproduce the expected CAL-7 failure")
@@ -89,6 +107,8 @@ def run_fixture(output, mode="A-reference"):
                     body = reference_body(repo, sha, retry=attempt > 1)
                 else:
                     packet = retrieve(snapshot, mode, "weekday", index=index)
+                    if packet["used"] != mode:
+                        raise RuntimeError("Fixture index disappeared during the run")
                     content = packet.pop("content")
                     append_event(output / "retrieval.jsonl", dict(packet, trial_id=trial_id, attempt=attempt))
                     task = "Exclude weekend days from the business-day count."
@@ -118,8 +138,12 @@ def run_fixture(output, mode="A-reference"):
 
 def report(directory):
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    return score(manifest, read_events(directory / "usage.jsonl"),
-                 read_events(directory / "outcomes.jsonl"))
+    if manifest.get("status") == "unavailable":
+        return {k: manifest[k] for k in ("mode", "status", "reason", "ranking", "helix_packages")}
+    result = score(manifest, read_events(directory / "usage.jsonl"), read_events(directory / "outcomes.jsonl"))
+    if "ranking" in manifest:
+        result["ranking"] = manifest["ranking"]
+    return result
 
 
 def main():
@@ -127,11 +151,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     fixture = commands.add_parser("fixture")
     fixture.add_argument("directory", type=Path)
-    fixture.add_argument("--mode", choices=("A-reference", "B", "C"), default="A-reference")
+    fixture.add_argument("--mode", choices=("A-reference", "B", "C", "D"), default="A-reference")
+    fixture.add_argument("--ranking", choices=(parity.RANKING, parity.LEGACY))
     commands.add_parser("score").add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "fixture":
-        run_fixture(args.directory, args.mode)
+        run_fixture(args.directory, args.mode, args.ranking)
     print(json.dumps(report(args.directory), indent=2, sort_keys=True))
 
 

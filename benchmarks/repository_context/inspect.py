@@ -3,6 +3,8 @@ import argparse
 import json
 from pathlib import Path
 
+from . import parity
+from .helix import build_helix
 from .graph import export_graph
 from .retrieval import build_index, retrieve
 from .snapshot import Grant, Snapshot, canonical
@@ -13,9 +15,12 @@ def main():
     parser.add_argument("profile", type=Path, help="Trusted local JSON with mirror and grant")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("export")
-    commands.add_parser("index").add_argument("database", type=Path)
+    index = commands.add_parser("index")
+    index.add_argument("database", type=Path)
+    index.add_argument("--backend", choices=("sqlite", "helix"), default="sqlite")
+    index.add_argument("--ranking", choices=(parity.LEGACY, parity.RANKING))
     query = commands.add_parser("query")
-    query.add_argument("mode", choices=("B", "C"))
+    query.add_argument("mode", choices=("B", "C", "D"))
     query.add_argument("text")
     query.add_argument("--database", type=Path)
     query.add_argument("--symbol")
@@ -26,7 +31,12 @@ def main():
     if args.command == "export":
         print(canonical(export_graph(snap)))
     elif args.command == "index":
-        build_index(snap, args.database)
+        if args.backend == "helix":
+            if args.ranking == parity.LEGACY:
+                parser.error("Helix requires the shared parity ranking")
+            build_helix(snap, args.database)
+        else:
+            build_index(snap, args.database, ranking=args.ranking or parity.LEGACY)
         print(snap.key)
     else:
         result = retrieve(snap, args.mode, args.text, symbol=args.symbol, index=args.database)
