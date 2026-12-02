@@ -5,6 +5,7 @@ import hmac
 import json
 import os
 import subprocess
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -84,7 +85,16 @@ class Handler(BaseHTTPRequestHandler):
             if request["protocol"] != "flywheel.agent.v1":
                 return self.reply(400, {"error": "Unsupported protocol"})
             job = request["job"]
-            artifact = browser_artifact(job) if route == "browser" else cli_artifact(route, job, self.server.hermes_model)
+            if route == "hermes-coding":
+                from runner.hermes_coding import CodingError, coding_artifact
+                try:
+                    artifact = coding_artifact(self.server.coding_profile, job)
+                except CodingError as error:
+                    return self.reply(422, {"error": str(error)})
+            elif route == "browser":
+                artifact = browser_artifact(job)
+            else:
+                artifact = cli_artifact(route, job, self.server.hermes_model)
             return self.reply(200, {"artifact": artifact})
         except Exception as exc:
             print(f"Adapter failure: {type(exc).__name__}", flush=True)
@@ -94,9 +104,10 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-model", help="Model override for the Hermes CLI route")
+    parser.add_argument("--coding-profile", type=Path, help="Operator-owned Hermes coding configuration")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
-        "--enable", choices=["browser", *CLI_COMMANDS], action="append", required=True
+        "--enable", choices=["browser", "hermes-coding", *CLI_COMMANDS], action="append", required=True
     )
     args = parser.parse_args()
     token = os.environ.get("FLYWHEEL_SHIM_TOKEN", "")
@@ -105,6 +116,12 @@ if __name__ == "__main__":
             "Set FLYWHEEL_SHIM_TOKEN to a random credential of 24 or more characters"
         )
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    if "hermes-coding" in args.enable:
+        if not args.coding_profile:
+            parser.error("--enable hermes-coding requires --coding-profile")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from runner.hermes_coding import load_profile
+        server.coding_profile = load_profile(args.coding_profile)
     server.hermes_model = args.hermes_model
     server.token = token
     server.routes = set(args.enable)

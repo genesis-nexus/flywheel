@@ -66,6 +66,8 @@ def main():
     parser.add_argument(
         "--hermes-model", help="Override the configured Hermes CLI model for this worker",
     )
+    parser.add_argument("--hermes-coding", type=Path, metavar="PROFILE",
+                        help="Enable the sandboxed Hermes coding workflow for one pinned repository")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
@@ -143,6 +145,17 @@ def main():
             "charge_cents": registry["hermes"]["charge_cents"],
             "key_env": "FLYWHEEL_SHIM_TOKEN",
         }
+    if args.hermes_coding:
+        if not shutil.which("docker"):
+            parser.error("--hermes-coding requires Docker with Linux containers")
+        from runner.hermes_coding import load_profile
+        load_profile(args.hermes_coding)
+        registry["hermes-coding"] = {
+            "type": "hermes_coding", "charge_cents": 10,
+            "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes-coding",
+            "key_env": "FLYWHEEL_SHIM_TOKEN",
+        }
+        shim_routes.append("hermes-coding")
     if args.with_browser:
         registry["browser"] = {
             "type": "http",
@@ -193,6 +206,8 @@ def main():
             command = [sys.executable, str(ROOT / "examples/shim.py"), "--port", str(args.adapter_port)]
             for route in shim_routes:
                 command.extend(["--enable", route])
+            if args.hermes_coding:
+                command.extend(["--coding-profile", str(args.hermes_coding.resolve())])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
             start(command)

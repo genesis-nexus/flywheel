@@ -42,6 +42,14 @@ Open **Outcomes** to find recorded pull requests by repository. Select a PR numb
 
 To open the same interface offline with sample outcomes, run `python3 scripts/preview.py Flywheel-Preview.html` and open the generated file. Sample runs and reviews last for the current page session.
 
+## Run a coding task with Hermes
+
+Register a pinned repository, a Docker-hosted Hermes CLI and a separate verifier
+with `python3 scripts/dev.py --hermes-coding /path/to/profile.json`. Open the
+**Hermes coding** workflow to prepare a patch, inspect the independent test
+result and send a passing candidate for review.
+[Configure the coding worker](docs/Integrations.md#hermes-coding-worker).
+
 ## Agent runtimes, prompts and skills
 
 Open **Agent Hub** in either console to create, revise, archive or restore a shared prompt or skill. Editors and admins can publish revisions. Other signed-in users can browse them and inspect their history. A skill contains reusable Markdown or plain-text instructions. Workflow authors can attach one prompt and up to eight skills per agent step. Previously saved templates keep their pinned versions.

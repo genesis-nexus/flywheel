@@ -43,6 +43,7 @@ fn receipt(body: &str) -> Receipt {
     Receipt {
         cost_cents: 2,
         artifact: Artifact {
+            tests_passed: None,
             repository: None,
             label: "Draft".into(),
             body: body.into(),
@@ -124,4 +125,27 @@ fn invalid_rework_graph_is_rejected() {
     w.rework_from = 0;
     w.max_attempts = 0;
     assert!(w.validate().is_err());
+}
+
+#[test]
+fn renewed_job_preserves_failing_test_evidence_after_original_expiry() {
+    let mut r = run();
+    let job = r.claim(10, 3).unwrap();
+    assert!(r.renew(90, "other").is_err());
+    r.renew(90, &job.lease_id).unwrap();
+    let mut failed = receipt("The independent verifier returned exit 1");
+    failed.artifact.tests_passed = Some(false);
+    r.complete(140, &job.lease_id, Ok(failed)).unwrap();
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(r.artifacts[0].artifact.tests_passed, Some(false));
+    assert_eq!(r.spent_cents, 2);
+    assert!(r.review_due.is_none());
+    assert!(r.renew(141, &job.lease_id).is_err());
+}
+
+#[test]
+fn expired_lease_cannot_be_resurrected() {
+    let mut r = run();
+    let job = r.claim(10, 3).unwrap();
+    assert!(r.renew(130, &job.lease_id).is_err());
 }

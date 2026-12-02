@@ -45,6 +45,10 @@ impl Store {
             ("research", include_str!("../../../templates/research.json")),
             ("browser", include_str!("../../../templates/browser.json")),
             (
+                "hermes-coding",
+                include_str!("../../../templates/hermes-coding.json"),
+            ),
+            (
                 "assisted",
                 include_str!("../../../templates/assisted-review.json"),
             ),
@@ -184,6 +188,14 @@ impl Store {
                 }
             }
             Ok(None)
+        })
+    }
+    pub fn renew(&self, id: &str, target: &str, now: u64, lease: &str) -> Result<()> {
+        self.tx(|tx| {
+            let mut r = load(tx, id)?;
+            anyhow::ensure!(r.target == target, "Runner target mismatch");
+            r.renew(now, lease)?;
+            write(tx, &r)
         })
     }
     pub fn finish(

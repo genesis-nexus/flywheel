@@ -1,5 +1,5 @@
 //! Deterministic workflow transitions. All timestamps are supplied by the caller.
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -137,6 +137,8 @@ pub enum Status {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests_passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub label: String,
     pub body: String,
@@ -164,6 +166,8 @@ pub struct Event {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lease {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_until: Option<u64>,
     pub id: String,
     pub expires_at: u64,
     pub reserved_cents: u32,
@@ -361,6 +365,7 @@ impl Run {
             ceiling_cents: *ceiling_cents,
         };
         self.lease = Some(Lease {
+            renew_until: Some(now + 1200),
             id: lease_id,
             expires_at: now + 120,
             reserved_cents: *ceiling_cents,
@@ -368,6 +373,17 @@ impl Run {
         self.status = Status::Running;
         self.event(now, "runner", "Claimed agent step");
         Some(job)
+    }
+    pub fn renew(&mut self, now: u64, lease_id: &str) -> Result<()> {
+        let lease = self.lease.as_mut().context("No active lease")?;
+        ensure!(
+            self.status == Status::Running && lease.id == lease_id && now < lease.expires_at,
+            "Stale worker heartbeat"
+        );
+        let limit = lease.renew_until.context("Lease is not renewable")?;
+        ensure!(now < limit, "Step time limit reached");
+        lease.expires_at = (now + 120).min(limit);
+        Ok(())
     }
     pub fn fail_lease(&mut self, now: u64, reason: &str) {
         if let Some(lease) = self.lease.take() {
@@ -403,12 +419,18 @@ impl Run {
                 );
                 self.spent_cents += out.cost_cents;
                 self.lease = None;
+                let checks_failed = out.artifact.tests_passed == Some(false);
                 self.artifacts.push(Evidence {
                     attempt: self.attempt,
                     step: self.cursor,
                     artifact: out.artifact,
                 });
                 self.event(now, "runner", "Recorded step outcome");
+                if checks_failed {
+                    self.status = Status::Failed;
+                    self.event(now, "verifier", "Candidate failed independent verification");
+                    return Ok(());
+                }
                 self.cursor += 1;
                 self.status = Status::Queued;
                 self.advance(now);

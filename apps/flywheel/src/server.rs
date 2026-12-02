@@ -11,7 +11,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use flywheel_adapters::{client, execute, validate_artifact};
+use flywheel_adapters::client;
 use flywheel_engine::{Job, Receipt, Run, Step, Workflow};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -394,16 +394,16 @@ async fn finish(
     }
     let out = match f.result {
         Ok(mut r) => {
-            validate_artifact(&r.artifact).map_err(bad)?;
             let Some(Step::Agent { adapter, .. }) = run.workflow.steps.get(run.cursor) else {
                 return Err(conflict("Inactive step"));
             };
-            r.cost_cents = h
+            let adapter = h
                 .config
                 .adapters
                 .get(adapter)
-                .ok_or_else(|| bad("Unknown adapter"))?
-                .charge();
+                .ok_or_else(|| bad("Unknown adapter"))?;
+            adapter.validate_result(&r.artifact).map_err(bad)?;
+            r.cost_cents = adapter.charge();
             Ok(r)
         }
         Err(s) => Err(s.chars().take(300).collect()),
@@ -412,6 +412,22 @@ async fn finish(
         .finish(&id, &target, now(), &f.lease_id, out)
         .map_err(conflict)?;
     Ok(Json(json!({"accepted":true})))
+}
+#[derive(Deserialize)]
+struct Heartbeat {
+    lease_id: String,
+}
+async fn renew(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(beat): Json<Heartbeat>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, true)?;
+    h.store
+        .renew(&id, &worker_target(u, &headers), now(), &beat.lease_id)
+        .map_err(conflict)?;
+    Ok(Json(json!({"renewed":true})))
 }
 async fn demand(State(h): State<Hub>, headers: HeaderMap) -> Api<Vec<Value>> {
     let u = principal(&h, &headers, true)?;
@@ -425,9 +441,11 @@ async fn central_runner(h: Hub, client: reqwest::Client) {
     loop {
         match h.claim("central", None, |id| h.config.adapters.contains_key(id)) {
             Ok(Some(job)) => {
-                let out = execute(&client, &h.config.adapters, &job)
-                    .await
-                    .map_err(|e| e.to_string());
+                let out = crate::worker::execute(&client, &h.config.adapters, &job, || async {
+                    h.store.renew(&job.run_id, "central", now(), &job.lease_id)
+                })
+                .await
+                .map_err(|e| e.to_string());
                 if let Err(e) = h
                     .store
                     .finish(&job.run_id, "central", now(), &job.lease_id, out)
@@ -480,6 +498,7 @@ pub async fn start() -> Result<()> {
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))
                 .route("/api/worker/{id}/finish", post(finish))
+                .route("/api/worker/{id}/renew", post(renew))
                 .with_state(h);
             (ui("Central").merge(api), "127.0.0.1:7400")
         }

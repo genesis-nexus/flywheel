@@ -128,3 +128,56 @@ All `/api/` endpoints require a bearer credential. The local UI forwards human A
 | `POST /api/worker/{id}/finish` | `lease_id` and either `{"result":{"Ok":{"artifact":{...},"cost_cents":0}}}` or an `Err` string inside `result` |
 
 The hub resolves remote charges from its own registry. A server-side decision conflict returns HTTP 409. The local UI reports a connection error when it cannot reach the hub. Workflow state and pending approvals persist across restarts.
+
+## Hermes coding worker
+
+The **Hermes coding** template creates a candidate patch against one operator-pinned
+commit. The existing `hermes` review adapter remains available. The coding
+adapter runs the Hermes CLI in its own Docker container with file tools, then
+uses a separate, offline verifier to reconstruct and check the exact patch.
+It has no GitHub write credential and never pushes the candidate.
+
+1. Use a local Docker daemon running Linux containers and a local Git checkout.
+   Install the Hermes image on that daemon. Its `hermes` executable must support
+   `chat --query-file - --toolsets file --provider custom --model ... --base-url ...`
+   for a noninteractive, OpenAI-compatible inference endpoint. Configure a
+   dedicated Docker network with access to that endpoint. Restrict the network's
+   egress at deployment time. A named network alone does not filter destinations.
+2. Build an operator-owned verifier image with POSIX sh, Git, chmod, find,
+   project dependencies and an executable under `/opt` that runs the required
+   acceptance checks from the current directory. Make it return nonzero if no
+   checks ran or any check failed. For example, a Python project's verifier can
+   include an independently maintained test script at `/opt/checks/acceptance`
+   which exercises the checked-out code. Both images must run as UID/GID 65532
+   with a read-only root filesystem and writable temporary storage.
+3. Copy `examples/hermes-coding.json`. Supply the repository name, checkout
+   path, full commit SHA, the two installed image references and model endpoint.
+   Pin image digests for reproducible runs. If the endpoint requires a key, add
+   `"key_env": "MY_MODEL_KEY"` and set that variable on the launcher. Only the
+   Hermes container receives it as `OPENAI_API_KEY`. Local or private inference
+   gateways can run keyless from the worker. Use a trusted, dedicated worker.
+4. Run `python3 scripts/dev.py --hermes-coding /path/to/profile.json`. In either
+   console open **Workflows → Hermes coding → Configure run**. Select a local
+   or central worker registered for this profile, enter the task, and start.
+   The operator's profile determines the repository and base for every task on
+   this adapter. A repository mentioned in a brief does not change the target.
+5. Inspect the base SHA, patch SHA-256, independent check result, bounded
+   output and complete patch in the run's artifact. Passing checks lead to
+   reviewer sign-off. Failed checks retain the evidence and end the run.
+   A revision starts again from the pinned base with previous evidence and
+   reviewer feedback. The configured charge is 10 accounting cents per step.
+
+Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,
+and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and
+LFS content hydration are outside this version. The model has up to ten
+minutes and the independent check up to three. A coding worker renews its
+120-second lease every 35 seconds, up to 20 minutes from claim. The hub retains
+the running state if a browser reconnects. If the worker is lost, the normal
+lease expiry and reconciliation rules apply. A hard kill of the shim or Docker
+daemon may leave a volume labelled `io.flywheel.hermes-coding=true`; remove
+orphan volumes after confirming that no container is using them.
+
+For the Git and profile regression tests run `python3 tests/hermes_coding.py -v`.
+On a Linux Docker host, `FLYWHEEL_TEST_CODING_DOCKER=1 python3 tests/hermes_coding.py -v`
+also exercises the whole container pipeline using a deterministic stand-in for
+the model-driven edit. A live Hermes run requires a configured inference endpoint.

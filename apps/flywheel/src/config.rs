@@ -46,6 +46,14 @@ pub fn registry_valid(reg: &Registry) -> Result<()> {
         ensure!(!id.trim().is_empty(), "Empty adapter name");
         match a {
             Adapter::Demo => {}
+            Adapter::HermesCoding {
+                endpoint: e,
+                key_env,
+                ..
+            } => {
+                ensure!(key_env.is_some(), "Coding adapter requires a credential");
+                endpoint(e)?;
+            }
             Adapter::Http { endpoint: e, .. } | Adapter::Openai { endpoint: e, .. } => {
                 endpoint(e)?;
             }
