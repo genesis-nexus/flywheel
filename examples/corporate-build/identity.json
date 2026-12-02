@@ -1,0 +1,6 @@
+{
+  "issuer": "https://id.example.invalid",
+  "audience": "flywheel-pilot",
+  "keys": {"YOUR-KEY-ID": "REPLACE_WITH_BASE64URL_RAW_ED25519_PUBLIC_KEY"},
+  "subjects": {"YOUR-OWNER-SUBJECT": "pilot-owner", "YOUR-REVIEWER-SUBJECT": "pilot-reviewer"}
+}

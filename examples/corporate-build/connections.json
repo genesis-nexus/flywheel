@@ -1,0 +1,12 @@
+{
+  "corporate-jira": {
+    "provider": "jira",
+    "deployment": "cloud",
+    "site": "https://YOUR-SITE.atlassian.net",
+    "email": "pilot-reader@example.invalid",
+    "projects": ["PILOT"],
+    "token_env": "CORP_JIRA_TOKEN",
+    "owners": ["pilot-owner"],
+    "audience": ["pilot-owner", "pilot-reviewer"]
+  }
+}

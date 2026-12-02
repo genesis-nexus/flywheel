@@ -1,0 +1,15 @@
+{
+  "kind": "jira",
+  "connection": "corporate-jira",
+  "template": "repository-build",
+  "target": "central",
+  "reviewer": "pilot-reviewer",
+  "repository": "YOUR-ORG/YOUR-TEST-REPO",
+  "selector": "key = PILOT-1",
+  "ready": "Ready for build",
+  "criteria_field": "description",
+  "automatic": false,
+  "on_change": false,
+  "cap": 1,
+  "minutes": 60
+}

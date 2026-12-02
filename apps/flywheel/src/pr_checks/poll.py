@@ -128,7 +128,8 @@ def main():
     policy=cfg["followups"]
     if not all(type(policy[k]) is int and policy[k]>=0 for k in ("rounds","round_cents","budget_cents")):
         raise ValueError("Invalid follow-up limits")
-    provider=GitHub(cfg["repository"],cfg["repository_id"],cfg["bot_login"],os.environ["FLYWHEEL_CHECKS_TOKEN"],None)
+    provider = GitHub.from_profile(cfg, os.environ.get("FLYWHEEL_CHECKS_TOKEN"),
+                                   token_file=os.environ.get("FLYWHEEL_CHECKS_TOKEN_FILE"))
     database=os.environ.get("FLYWHEEL_DB",".flywheel/hub.sqlite")
     def validate(job,head):
         base=job["intent"]["base_sha"]

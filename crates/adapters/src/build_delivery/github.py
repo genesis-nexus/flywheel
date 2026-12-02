@@ -1,9 +1,12 @@
 """GitHub App installation transport for the trusted publisher, configured by the operator."""
+import base64
 import json
 import os
+from pathlib import Path
+import re
 import subprocess
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import build_opener, HTTPRedirectHandler, Request
 
 
@@ -13,18 +16,48 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, repository, repository_id, bot_login, token, object_store):
+    def __init__(self, repository, repository_id, bot_login, token, object_store, *,
+                 api_url="https://api.github.com", git_url="https://github.com",
+                 api_version="2022-11-28", token_file=None, publication_audience=None):
         self.repo, self.repo_id, self.bot = repository, repository_id, bot_login
-        self.token, self.objects = token, object_store
-        self.url = "https://api.github.com/repos/" + "/".join(quote(x, safe="") for x in repository.split("/"))
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) or any(
+                part in (".", "..") for part in repository.split("/")):
+            raise ValueError("Expected owner/repository")
+        for endpoint in (api_url, git_url):
+            parsed = urlsplit(endpoint)
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                    or parsed.password is not None or parsed.query or parsed.fragment):
+                raise ValueError("GitHub endpoints require credential-free HTTPS URLs")
+        self.token, self.token_file, self.objects = token, token_file, object_store
+        self.api_version = api_version
+        self.url = api_url.rstrip("/") + "/repos/" + repository
+        self.clone_url = git_url.rstrip("/") + "/" + repository + ".git"
         self.http = build_opener(NoRedirect())
-        if self.api("")["id"] != repository_id:
-            raise ValueError("Repository ID mismatch")
+        metadata = self.api("")
+        if metadata["id"] != repository_id or metadata["clone_url"] != self.clone_url:
+            raise ValueError("GitHub repository ID or clone URL mismatch")
+        if publication_audience and publication_audience != metadata["visibility"] + "_repository":
+            raise ValueError("GitHub repository visibility differs from the build profile")
+
+    @classmethod
+    def from_profile(cls, cfg, token, *, token_file=None, object_store=None):
+        return cls(cfg["repository"], cfg["repository_id"], cfg["bot_login"], token, object_store,
+                   api_url=cfg.get("github_api_url", "https://api.github.com"),
+                   git_url=cfg.get("github_git_url", "https://github.com"),
+                   api_version=cfg.get("github_api_version", "2022-11-28"),
+                   token_file=token_file, publication_audience=cfg.get("publication_audience"))
+
+    def installation_token(self):
+        token = Path(self.token_file).read_text().strip() if self.token_file else self.token
+        if not token:
+            raise ValueError("Missing GitHub App installation token")
+        return token
 
     def api(self, path, body=None):
+        token = self.installation_token()
         request = Request(self.url + path, data=None if body is None else json.dumps(body).encode(),
-                          headers={"Authorization":"Bearer "+self.token,"Accept":"application/vnd.github+json",
-                                   "Content-Type":"application/json","X-GitHub-Api-Version":"2022-11-28"})
+                          headers={"Authorization":"Bearer "+token,"Accept":"application/vnd.github+json",
+                                   "Content-Type":"application/json","X-GitHub-Api-Version":self.api_version})
         with self.http.open(request,timeout=15) as response:
             raw = response.read(4_000_001)
         if len(raw)>4_000_000:
@@ -49,11 +82,16 @@ class GitHub:
 
     def push(self, repo, ref, prior, head):
         self.scope(repo)
-        # The operator provisions the scoped Git credential helper in the trusted bare
-        # object store. Use a fixed URL and disable hooks and HTTP redirects.
-        result = subprocess.run(["git","-C",self.objects,"-c","core.hooksPath=/dev/null","-c","http.followRedirects=false",
-            "push","--force-with-lease="+ref+":"+(prior or ""), "https://github.com/"+repo+".git",head+":"+ref],
-            env=dict(os.environ,GIT_TERMINAL_PROMPT="0"),capture_output=True,timeout=45)
+        git = ["git", "-C", self.objects, "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false"]
+        env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
+        if self.token_file:
+            # Limit the header to the verified clone URL. Keep its value out of argv and Git config files.
+            creds = base64.b64encode(("x-access-token:" + self.installation_token()).encode()).decode()
+            env["FLYWHEEL_GIT_AUTH_HEADER"] = "Authorization: Basic " + creds
+            git.extend(["-c", "credential.helper=", "--config-env=http." + self.clone_url + ".extraHeader=FLYWHEEL_GIT_AUTH_HEADER"])
+        result = subprocess.run(git + ["push", "--force-with-lease=" + ref + ":" + (prior or ""),
+                                       self.clone_url, head + ":" + ref],
+                                env=env, capture_output=True, timeout=45)
         if result.returncode:
             raise RuntimeError("Push requires reconciliation")
 
