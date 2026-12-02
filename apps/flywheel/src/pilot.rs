@@ -128,6 +128,16 @@ pub(crate) fn projection(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<
         "lane":lane,"status":if stale{"validation_required"}else{status},"draft_pr_number":if stale {Value::Null} else {s["receipts"]["draft_pr"]["draft_pr_number"].clone()},
         "operator_action":action});
     if owner {
+        if let Some((head,checks,action))=tx.query_row("SELECT head,checks,action FROM pr_tracking WHERE operation=? AND owner=? AND applied>0",
+                params![id,actor],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?{
+            v["check_head"]=json!(head);
+            v["checks"]=serde_json::from_str(&checks)?;
+            v["followup_action"]=json!(action);
+            let mut stmt=tx.prepare("SELECT head,round,ceiling,state,proof FROM pr_followups WHERE operation=? ORDER BY round")?;
+            let rows=stmt.query_map([id],|r|Ok(json!({"head":r.get::<_,String>(0)?,"round":r.get::<_,u32>(1)?,
+                "reserved_cents":r.get::<_,u32>(2)?,"state":r.get::<_,String>(3)?,"evidence":r.get::<_,Option<String>>(4)?})))?;
+            v["followups"]=json!(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
         for k in ["source_id", "source_revision"] {
             v[k] = i[k].clone();
         }
