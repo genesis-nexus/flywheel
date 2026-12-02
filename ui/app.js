@@ -299,7 +299,7 @@ function inspector(t) {
   return `<div class="inspector-main">
     <div class="inspector-copy"><h2 id="selected-name">${esc(w.name)}</h2><p>${esc(w.description)}</p>
       <dl class="specs"><div><dt>Run ceiling</dt><dd>${money(w.budget_cents)}</dd></div><div><dt>Attempt limit</dt><dd>${w.max_attempts}</dd></div></dl>
-      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}</div>
+      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}${w.memory && state.memory_available ? btn("memory","Workflow memory",t.id,"secondary") : ""}</div>
     </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
     ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
     <div class="sequence"><h3>Workflow steps <span>${String(w.steps.length).padStart(2, "0")}</span></h3>${flow(w)}</div>`;
@@ -532,6 +532,24 @@ function modal(title, html, kind = "form") {
   if (!d.open) d.showModal();
   syncFigures();
 }
+async function showMemory(template, lesson = null, before = null) {
+  const current = token();
+  const params = new URLSearchParams();
+  if (lesson) params.set("lesson", lesson);
+  if (before) params.set("before", before);
+  try {
+    const data = await api("memory/" + encodeURIComponent(template) + "?" + params);
+    if (token() !== current) return;
+    const workflow = state.templates.find(t => t.id === template)?.workflow;
+    const rows = data.items.map(item => lesson
+      ? `<article><p>${esc(item.text)}</p><small>Run ${esc(item.run_id)} · Attempt ${item.attempt} · ${esc(item.kind.replaceAll("_"," "))}</small>${item.build ? `<p>Draft ${esc(item.build.repository)}#${esc(item.build.draft_pr)} · <code>${esc(item.build.head_sha)}</code></p>` : ""}</article>`
+      : `<article><h3>${esc(workflow?.steps[item.step]?.name ?? "Agent step")}</h3><p>${esc(item.text)}</p>
+         <div class="actions">${btn("memory-sources",item.observations+" source"+(item.observations===1?"":"s"),item.id)}${btn("memory-retire","Retire lesson",item.id)}</div></article>`);
+    modal(lesson ? "Lesson sources" : "Workflow memory", `<div data-memory-template="${esc(template)}" data-lesson="${lesson ?? ""}">
+      ${rows.join("") || '<p>No lessons recorded yet.</p>'}<div class="actions">${lesson ? btn("memory","All lessons",template) : ""}
+      ${data.before ? btn("memory-next","Older",data.before) : ""}</div></div>`, "memory");
+  } catch (error) { notice(error.message); }
+}
 function launch(id) {
   const t = state.templates.find((x) => x.id === id);
   if (!t || !canStart()) return;
@@ -560,6 +578,7 @@ function launch(id) {
       }).join("");
       return `<label>${esc(s.name)}<select data-step-runtime="${i}">${options}</select></label>`;
     }).join("")}</fieldset>
+    ${w.memory ? `<p class="hint">${state.memory_available ? "This workflow can use lessons from your completed runs. Reviewer notes and corrected rubric failures can become lessons." : "The memory service is offline. This run can proceed without recalled lessons."}</p>` : ""}
     <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
     <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
   );
@@ -614,7 +633,7 @@ function approval(id) {
   if (!state.approvals) return detail(id, true);
   if(a.build) {
     modal(a.workflow.name,buildEvidence(a.build,esc)+`<form id="decision" data-id="${esc(id)}" data-head="${esc(a.build.head_sha)}">
-      <button value="reject">Reject revision</button><button class="primary" value="approve">Approve revision</button></form>`,"approval");
+      ${a.build.memory_enabled ? '<label>Note for future builds<textarea name="build_note" maxlength="2000"></textarea></label>' : ''}<button value="reject">Reject revision</button><button class="primary" value="approve">Approve revision</button></form>`,"approval");
     return;
   }
   const grade = a.grade;
@@ -725,6 +744,17 @@ document.addEventListener("click", (e) => {
   if (action === "launch") launch(id);
   if (action === "detail") detail(id, true);
   if (action === "approval") approval(id);
+  if (action === "memory") showMemory(id);
+  const panel = b.closest("[data-memory-template]");
+  if (panel) {
+    const template = panel.dataset.memoryTemplate;
+    if (action === "memory-sources") showMemory(template, id);
+    if (action === "memory-next") showMemory(template, panel.dataset.lesson || null, id);
+    if (action === "memory-retire") {
+      api("memory/" + encodeURIComponent(template) + "/" + id + "/retire", {})
+        .then(() => showMemory(template)).catch(error => notice(error.message));
+    }
+  }
   if (action === "newer" || action === "older") changeHistory(action === "older");
   if (action === "import" || action === "edit") edit(id);
   if (action === "inbox") navigate("Approvals");
@@ -787,7 +817,7 @@ document.addEventListener("submit", async (e) => {
       created = (await api("templates", designer())).id;
     if (form.id === "decision") {
       next = form.dataset.id;
-      if(form.dataset.head) await api(`builds/${next}/decision`,{head_sha:form.dataset.head,decision:action==="approve"?"approved":"rejected"});
+      if(form.dataset.head) await api(`builds/${next}/decision`,{head_sha:form.dataset.head,note:form.elements.build_note?.value || "",decision:action==="approve"?"approved":"rejected"});
       else changedRun = await api(`runs/${next}/decision`, {
         attempt: Number(form.dataset.attempt),
         cursor: Number(form.dataset.cursor),

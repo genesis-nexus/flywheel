@@ -176,7 +176,7 @@ class Supervisor:
             self.check_profile(json.loads(row["inputs"]))
             self.db.execute("UPDATE jobs SET attempt=? WHERE op=?", (self.attempt, self.op))
 
-    def work(self):
+    def work(self, memory=None):
         with self.transaction():
             row = self.row()
             require(row is not None and row["phase"] == "queued", "Operation unavailable for dispatch")
@@ -205,6 +205,10 @@ class Supervisor:
             payload = dict(base=inputs["base_sha"], criteria=inputs["criteria"], argv=self.config["argv"],
                            pack=base64.b64encode(pack).decode(),
                            dependencies=base64.b64encode(deps).decode(), patch=base64.b64encode(patch).decode())
+            if memory:
+                require(isinstance(memory,list) and len(memory)<=5 and sum(len(h["text"].encode()) for h in memory)<=2400,
+                        "Memory exceeds execution limit")
+                payload["memory"]=[{"id":h["id"],"text":h["text"]} for h in memory]
             with self.transaction():
                 require(self.row()["phase"] == "running", "Operation stopped")
                 self.docker.create(self.name, self.config)

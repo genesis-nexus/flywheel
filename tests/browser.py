@@ -43,9 +43,12 @@ def verify(project_root, local, hub, tokens):
         editor.locator("button[data-move='1']").drag_to(rows.last, target_position={"x": 40, "y": 48})
         expect(rows.last).to_contain_text("Prepare release memo")
         editor.get_by_role("button", name="Move step 4 up", exact=True).click()
+        editor.get_by_text("Workflow settings", exact=True).click()
+        editor.get_by_label("Workflow memory", exact=True).select_option("on")
         editor.get_by_role("button", name="JSON", exact=True).click()
         definition = json.loads(editor.get_by_label("Workflow definition").input_value())
         assert [s["kind"] for s in definition["steps"]] == ["agent", "evaluate", "agent", "approval"]
+        assert definition["memory"] is True
         assert definition["steps"][0]["prompt"]
         assert definition["steps"][0]["skills"] == ["skill-review-v1"]
         assert definition["steps"][definition["rework_from"]]["name"] == "Prepare change proposal"

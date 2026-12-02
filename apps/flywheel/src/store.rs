@@ -212,6 +212,7 @@ impl Store {
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {
             let mut r = load(tx, id)?;
+            crate::memory::review(tx, &r, review.decision, &review.note, now)?;
             r.decide(
                 now,
                 actor,
@@ -220,6 +221,7 @@ impl Store {
                 review.decision,
                 review.note,
             )?;
+            crate::memory::transition(tx, &r, now)?;
             write(tx, &r)?;
             Ok(r)
         })
@@ -259,12 +261,29 @@ impl Store {
                     job.instruction =
                         crate::resources::instructions(tx, &run.workflow.steps[run.cursor])?;
                 }
+                if run.status == flywheel_engine::Status::BudgetBlocked {
+                    crate::memory::transition(tx, &run, now)?;
+                }
                 write(tx, &run)?;
                 if next.is_some() {
                     return Ok(next);
                 }
             }
             Ok(None)
+        })
+    }
+    pub fn record_recall(&self, job: &Job, ids: &[String], now: u64) -> Result<()> {
+        self.tx(|tx| {
+            let mut run = load(tx, &job.run_id)?;
+            let lease = run.lease.as_ref().ok_or_else(|| anyhow!("Missing lease"))?;
+            let active = lease.id == job.lease_id && lease.expires_at > now;
+            anyhow::ensure!(active, "Inactive memory lease");
+            run.events.push(flywheel_engine::Event {
+                at: now,
+                actor: "memory".into(),
+                message: format!("Recalled workflow lessons {}", ids.join(", ")),
+            });
+            write(tx, &run)
         })
     }
     pub fn finish(
@@ -281,6 +300,7 @@ impl Store {
             let previous = r.artifacts.len();
             r.complete(now, lease, out)?;
             crate::outcomes::index(tx, &r, previous)?;
+            crate::memory::transition(tx, &r, now)?;
             write(tx, &r)
         })
     }
@@ -311,6 +331,7 @@ impl Store {
                         now,
                         "Lease expired; reservation retained for reconciliation",
                     );
+                    crate::memory::transition(tx, &r, now)?;
                     write(tx, &r)?;
                 }
             }

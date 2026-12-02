@@ -42,7 +42,7 @@ CLI_COMMANDS = {
 
 def cli_artifact(runtime, job, hermes_model=None):
     prompt = json.dumps(
-        {k: job[k] for k in ["instruction", "brief", "feedback", "previous"]},
+        {k: job[k] for k in ["instruction", "brief", "feedback", "previous", "workflow_memory"] if k in job},
         ensure_ascii=False,
     )
     command = CLI_COMMANDS[runtime]

@@ -84,3 +84,28 @@ jobs:
           for i in {1..30}; do docker exec failover-pg pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
           docker exec failover-pg pg_isready -h 127.0.0.1 -U postgres
           FLYWHEEL_TEST_PG_DSN=postgresql://postgres@127.0.0.1:55432/postgres python tests/central_failover.py
+  workflow-memory:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: memory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 build --locked
+      - run: python -m pip install -r memory/requirements.txt
+      - run: |
+          python tests/workflow_memory.py
+          python tests/build_memory.py
+        env:
+          FLYWHEEL_MEMORY_DSN: postgresql://postgres:fixture@127.0.0.1:5432/memory_test

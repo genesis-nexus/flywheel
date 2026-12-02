@@ -21,6 +21,7 @@ pub fn routes() -> Router<Hub> {
         .route("/api/publisher/builds/{id}", post(update))
         .route("/api/worker/builds", get(queue))
         .route("/api/worker/builds/{id}/journal", get(worker_journal))
+        .route("/api/worker/builds/{id}/memory", get(build_recall))
         .route("/api/worker/builds/{id}", post(update))
 }
 
@@ -130,6 +131,13 @@ pub(crate) fn projection(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<
         "decision":{"reviewer":i["evidence_audience"]["reviewer"],"state":decision,"head_sha":if head.is_empty(){Value::Null}else{json!(head)}},
         "lane":lane,"status":if stale{"validation_required"}else{status},"draft_pr_number":if stale {Value::Null} else {s["receipts"]["draft_pr"]["draft_pr_number"].clone()},
         "operator_action":action});
+    v["memory_enabled"] = tx
+        .query_row(
+            "SELECT coalesce(json_extract(snapshot,'$.workflow.memory'),0) FROM runs WHERE id=?",
+            [id],
+            |r| r.get::<_, bool>(0),
+        )?
+        .into();
     if owner {
         if let Some((head,checks,action))=tx.query_row("SELECT head,checks,action FROM pr_tracking WHERE operation=? AND owner=? AND applied>0",
                 params![id,actor],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).optional()?{
@@ -212,6 +220,9 @@ async fn decision(
         ensure!(tx.execute("UPDATE build_decisions SET decision=? WHERE operation=? AND head=? AND observed=? AND decision='pending'
             AND operation IN (SELECT operation FROM build_assignments WHERE json_extract(state,'$.inputs.evidence_audience.reviewer')=?)",
             params![requested,id,head,head,u.id])?==1,"Unavailable decision");
+        if requested=="requested_approved" {
+            crate::memory::build_review(tx,&id,head,msg["note"].as_str().unwrap_or(""),now())?;
+        }
         Ok(json!({"accepted":true}))
     }).map(Json).map_err(|_|unavailable())
 }
@@ -326,4 +337,36 @@ async fn worker_journal(
             Json(rows)
         })
         .map_err(db_error)
+}
+
+async fn build_recall(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, true)?;
+    let target = worker_target(u, &headers);
+    let key = identity(&h, &u.id, &id, Some(&target)).map_err(|_| unavailable())?;
+    let Some(broker) = h.memory.as_ref() else {
+        return Ok(Json(json!([])));
+    };
+    let s = h.store.build_state(&key).map_err(db_error)?;
+    if s.last_seq != 0 || s.cancellation.is_some() || s.deadline <= now() || s.outcome.is_some() {
+        return Ok(Json(json!([])));
+    }
+    let run = super::identity::scoped_run(&h, &id, &u.id, false, Some(&target))
+        .map_err(|_| unavailable())?;
+    if !run.workflow.memory || run.template_id.is_none() {
+        return Ok(Json(json!([])));
+    }
+    let request = json!({"run":id,"owner":u.id,"target":target,"attempt":s.attempt});
+    let value = broker
+        .call("build-recall", request)
+        .await
+        .unwrap_or_else(|_| json!([]));
+    let hints: Vec<flywheel_engine::MemoryHint> = serde_json::from_value(value).unwrap_or_default();
+    if hints.len() > 5 || hints.iter().map(|h| h.text.len()).sum::<usize>() > 2400 {
+        return Ok(Json(json!([])));
+    }
+    Ok(Json(json!(hints)))
 }

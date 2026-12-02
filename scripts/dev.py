@@ -68,6 +68,8 @@ def main():
     )
     parser.add_argument("--trusted-host-fixtures", action="store_true",
                         help="Allow unisolated CLI or browser fixtures for trusted development inputs")
+    parser.add_argument("--workflow-memory", action="store_true",
+                        help="Start the workflow memory service using PostgreSQL and an embedding endpoint")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
@@ -201,7 +203,31 @@ def main():
     def start(command, **env):
         procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
+    hub_memory = {}
+    memory_proc = None
+    if args.workflow_memory:
+        required = ("FLYWHEEL_MEMORY_DSN", "FLYWHEEL_MEMORY_WORKSPACE", "FLYWHEEL_EMBEDDINGS_URL",
+                    "FLYWHEEL_EMBEDDINGS_MODEL", "FLYWHEEL_EMBEDDINGS_DIMENSIONS")
+        missing = [key for key in required if not os.environ.get(key)]
+        if missing:
+            parser.error("Configure " + ", ".join(missing))
+        import importlib.util
+        if importlib.util.find_spec("psycopg") is None:
+            parser.error("Install memory/requirements.txt for PostgreSQL support")
+        memory_port = backend_port()
+        while memory_port in (hub_backend, local_backend, args.hub_port, args.local_port, args.adapter_port):
+            memory_port = backend_port()
+        hub_memory = {"FLYWHEEL_MEMORY_TOKEN": secrets.token_urlsafe(32),
+                      "FLYWHEEL_MEMORY_URL": f"http://127.0.0.1:{memory_port}"}
+        memory_env = {k: os.environ[k] for k in (*required, "FLYWHEEL_EMBEDDINGS_KEY") if k in os.environ}
+        memory_env.update({k:v for k,v in control_env.items() if k.startswith("FLYWHEEL_ORCHESTRATION_")})
+        memory_env.update(common, FLYWHEEL_MEMORY_TOKEN=hub_memory["FLYWHEEL_MEMORY_TOKEN"])
+        memory_command = [sys.executable, "-m", "memory.service", "--hub-db", str(STATE/"hub.sqlite"),
+                          "--port", str(memory_port)]
     try:
+        if args.workflow_memory:
+            memory_proc = subprocess.Popen(memory_command, cwd=ROOT, env=memory_env)
+            retry_at = time.monotonic() + 10
         if args.with_browser:
             shim_routes.append("browser")
         if shim_routes:
@@ -210,15 +236,14 @@ def main():
                 command.extend(["--enable", route])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
-            fixture_env = {k: v for k, v in os.environ.items() if k not in control_env
-                           and not k.startswith(("FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
+            fixture_env = {k:v for k,v in os.environ.items() if k not in control_env and not k.startswith(("FLYWHEEL_MEMORY_", "FLYWHEEL_EMBEDDINGS_", "FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
             fixture_env["FLYWHEEL_SHIM_TOKEN"] = runtime_env["FLYWHEEL_SHIM_TOKEN"]
             start(command, **fixture_env)
         start(
             [str(binary), "hub"],
-            **control_env,
+            **control_env, **hub_memory,
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),
             FLYWHEEL_DB=str(STATE / "hub.sqlite"),
             FLYWHEEL_BIND=f"127.0.0.1:{hub_backend}",
@@ -263,6 +288,10 @@ def main():
             flush=True,
         )
         while all(p.poll() is None for p in procs):
+            if memory_proc is not None and memory_proc.poll() is not None and time.monotonic() >= retry_at:
+                print("Restarting workflow memory. Runs can continue during recovery.", file=sys.stderr)
+                memory_proc = subprocess.Popen(memory_command, cwd=ROOT, env=memory_env)
+                retry_at = time.monotonic() + 10
             time.sleep(0.4)
         raise SystemExit("A service stopped. See its log above.")
     except KeyboardInterrupt:
@@ -272,6 +301,8 @@ def main():
         for server in servers:
             server.shutdown()
             server.server_close()
+        if memory_proc is not None:
+            procs.append(memory_proc)
         for p in reversed(procs):
             if p.poll() is None:
                 p.terminate()
