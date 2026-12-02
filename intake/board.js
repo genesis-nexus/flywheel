@@ -100,7 +100,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
         const b=t.build;
         if(b.decision?.reviewer===getUser() && b.decision.state==="pending" &&
           b.head_sha && b.decision.head_sha===b.head_sha && b.validation?.head_sha===b.head_sha &&
-          b.validation.verdict==="verified") content+=button("approve-build","Approve revision",true)+button("reject-build","Reject revision");
+          b.validation.verdict==="verified") content+=(b.memory_enabled ? '<label>Note for future builds<textarea id="board-note" maxlength="2000"></textarea></label>' : "")+button("approve-build","Approve revision",true)+button("reject-build","Reject revision");
       } else if(t.run) {
         const r=await api("/api/runs/"+encodeURIComponent(t.run));
         if(activeTask!==t) return;
@@ -140,7 +140,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     try {
       if(action==="approve-build" || action==="reject-build"){
         await api("/api/builds/"+encodeURIComponent(t.build.operation_id)+"/decision",{
-          head_sha:t.build.head_sha,decision:action==="approve-build"?"approved":"rejected"});
+          head_sha:t.build.head_sha,note:$("#board-note")?.value || "",decision:action==="approve-build"?"approved":"rejected"});
       } else if(["approve","revise","reject"].includes(action)){
         await api("/api/runs/"+encodeURIComponent(t.run)+"/decision",{attempt:pinnedRun.attempt,cursor:pinnedRun.cursor,
           decision:action,note:$("#board-note").value});

@@ -32,16 +32,18 @@ class Memory:
                                options="-c statement_timeout=2500 -c lock_timeout=1500")
 
     @contextmanager
-    def hub(self):
+    def hub(self, *, write=False):
         if "FLYWHEEL_ORCHESTRATION_DSN" in os.environ:
             from intake.store import db
-            with db(None) as conn:
+            with db(None,write=write) as conn:
                 yield conn
             return
         conn = sqlite3.connect(self.hub_db, uri=True, timeout=1)
         conn.row_factory = sqlite3.Row
         with closing(conn):
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             yield conn
+            conn.commit()
 
     def migrate(self):
         with self.pg() as db:
@@ -58,18 +60,29 @@ class Memory:
             RETURNING id""", (self.workspace, row["owner"], row["workflow"], row["step"],
                               fingerprint, text, row["run_id"], row["occurred"])).fetchone()["id"]
         added = db.execute("""INSERT INTO fw_memory_evidence
-            (lesson,workspace,run_id,attempt,gate,kind,verbatim,occurred) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+            (lesson,workspace,run_id,attempt,gate,kind,verbatim,occurred,build) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb)
             ON CONFLICT(workspace,run_id,attempt,gate,kind) DO NOTHING RETURNING id""",
-            (lesson,self.workspace,row["run_id"],row["attempt"],row["gate"],row["kind"],row["note"],row["occurred"])).fetchone()
+            (lesson,self.workspace,row["run_id"],row["attempt"],row["gate"],row["kind"],row["note"],row["occurred"],row["build"] if "build" in row.keys() else None)).fetchone()
         if added:
             db.execute("""UPDATE fw_memory_lessons SET observations=observations+1,
                 source_run=CASE WHEN last_seen<=%s THEN %s ELSE source_run END,
                 last_seen=greatest(last_seen,%s) WHERE id=%s""", (row["occurred"], row["run_id"], row["occurred"], lesson))
 
     def deliver(self):
-        with self.hub() as hub:
-            rows = hub.execute("""SELECT o.* FROM workflow_memory_outbox o JOIN runs r ON r.id=o.run_id
-                WHERE r.status='completed' AND r.owner=o.owner ORDER BY o.id LIMIT 32""").fetchall()
+        with self.hub(write=True) as hub:
+            rows = hub.execute("""SELECT o.*,e.evidence AS build FROM workflow_memory_outbox o JOIN runs r ON r.id=o.run_id
+                LEFT JOIN build_assignments a ON a.run_id=o.run_id AND a.owner=o.owner
+                LEFT JOIN build_memory_evidence e ON e.operation=a.operation
+                LEFT JOIN build_decisions d ON d.operation=a.operation
+                WHERE r.status='completed' AND r.owner=o.owner AND
+                ((a.operation IS NULL AND o.kind!='verified_build_review') OR
+                (o.kind='verified_build_review' AND d.decision='approved' AND d.observed=e.head AND d.head=e.head
+                AND json_extract(r.snapshot,'$.workflow.memory')=1 AND json_extract(r.snapshot,'$.template_id')=o.workflow
+                AND json_extract(a.state,'$.outcome')='verified_draft_pr' AND json_extract(a.state,'$.head_sha')=e.head
+                AND json_extract(a.state,'$.receipts.branch_push.status')='confirmed'
+                AND json_extract(a.state,'$.receipts.draft_pr.status')='confirmed'
+                AND json_extract(a.state,'$.proofs')=json_extract(e.evidence,'$.proofs')))
+                ORDER BY o.id LIMIT 32""").fetchall()
             if rows:
                 with self.pg() as db:
                     for row in rows:
@@ -111,6 +124,24 @@ class Memory:
 
     def recall(self, run_id, lease):
         claimed = self.claim_scope(run_id, lease)
+        return self.retrieve(claimed)
+
+    def build_recall(self, run, owner, target, attempt):
+        with self.hub() as hub:
+            row=hub.execute("""SELECT r.snapshot,a.cursor FROM runs r JOIN build_assignments a ON a.run_id=r.id
+                WHERE a.operation=? AND r.owner=? AND a.owner=r.owner AND r.target=?
+                AND json_extract(r.snapshot,'$.workflow.memory')=1 AND json_extract(a.state,'$.deadline')>?
+                AND json_extract(a.state,'$.attempt')=? AND json_extract(a.state,'$.last_seq')=0
+                AND json_extract(a.state,'$.cancellation') IS NULL AND json_extract(a.state,'$.outcome') IS NULL""",
+                (run,owner,target,int(time.time()),attempt)).fetchone()
+        if not row:
+            return []
+        snapshot=json.loads(row["snapshot"])
+        if not snapshot.get("template_id"):
+            return []
+        return self.retrieve(((self.workspace,owner,snapshot["template_id"],row["cursor"]), bounded(snapshot["brief"],2000)))
+
+    def retrieve(self,claimed):
         if not claimed:
             return []
         scope, query = claimed
@@ -166,7 +197,7 @@ class Memory:
                     WHERE workspace=%s AND owner=%s AND workflow=%s AND NOT retired AND id<%s
                     ORDER BY id DESC LIMIT 21""", (*scope,before)).fetchall()
             else:
-                rows = db.execute("""SELECT e.id,e.run_id,e.attempt,e.kind,left(e.verbatim,4000) AS text FROM fw_memory_evidence e
+                rows = db.execute("""SELECT e.id,e.run_id,e.attempt,e.kind,e.build,left(e.verbatim,4000) AS text FROM fw_memory_evidence e
                     JOIN fw_memory_lessons l ON l.id=e.lesson WHERE l.workspace=%s AND l.owner=%s AND l.workflow=%s
                     AND NOT l.retired AND l.id=%s AND e.id<%s ORDER BY e.id DESC LIMIT 9""",
                     (*scope,lesson,before)).fetchall()
