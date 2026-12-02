@@ -67,3 +67,9 @@ CREATE TABLE IF NOT EXISTS workflow_memory_outbox (
     occurred INTEGER NOT NULL,
     UNIQUE(run_id, attempt, gate, kind)
 );
+
+CREATE TABLE IF NOT EXISTS build_memory_evidence (
+    operation TEXT PRIMARY KEY,
+    head TEXT NOT NULL,
+    evidence TEXT NOT NULL
+);

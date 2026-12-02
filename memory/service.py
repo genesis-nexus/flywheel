@@ -54,6 +54,8 @@ def listener(port, memory, token):
                 b = json.loads(self.rfile.read(size))
                 if self.path == "/recall":
                     result = memory.recall(b["run"], b["lease"])
+                elif self.path == "/build-recall":
+                    result = memory.build_recall(b["run"],b["owner"],b["target"],b["attempt"])
                 elif self.path == "/list":
                     result = memory.page(b["owner"], b["workflow"], b.get("before"), b.get("lesson"))
                 elif self.path == "/retire":

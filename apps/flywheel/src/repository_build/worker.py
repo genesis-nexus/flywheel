@@ -134,7 +134,11 @@ class Worker:
                 def execute():
                     child=self.supervisor(self.cfg,dict(identity=identity,attempt=state["attempt"],reserved_cents=inputs["budget_cents"]))
                     try:
-                        child.work()
+                        try:
+                            hints=self.hub.call("/api/worker/builds/"+op+"/memory")
+                        except (OSError,ValueError):
+                            hints=[]
+                        child.work(hints)
                     finally:
                         child.db.close()
                 with ThreadPoolExecutor(max_workers=1) as pool:

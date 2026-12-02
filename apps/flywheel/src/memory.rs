@@ -172,3 +172,75 @@ impl Broker {
         Ok(())
     }
 }
+
+/// Stage the human's note and the evidence they reviewed. Delivery also checks
+/// completion and the publisher's final observation under the orchestration lock.
+pub(crate) fn build_review(
+    tx: &Transaction<'_>,
+    id: &str,
+    head: &str,
+    note: &str,
+    now: u64,
+) -> Result<()> {
+    if note.trim().is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        note.len() <= 2000 && !note.contains('\0'),
+        "Invalid reviewer note"
+    );
+    let run = crate::store::load(tx, id)?;
+    if !run.workflow.memory {
+        return Ok(());
+    }
+    let raw: String = tx.query_row(
+        "SELECT state FROM build_assignments WHERE operation=? AND owner=?",
+        params![id, run.owner],
+        |r| r.get(0),
+    )?;
+    let state: Value = serde_json::from_str(&raw)?;
+    let proofs = state["proofs"].as_object().context("Missing validation")?;
+    let criteria = state["inputs"]["criteria"]
+        .as_array()
+        .context("Missing criteria")?;
+    ensure!(
+        state["outcome"] == "verified_draft_pr"
+            && state["head_sha"] == head
+            && !criteria.is_empty()
+            && state["receipts"]["branch_push"]["status"] == "confirmed"
+            && state["receipts"]["draft_pr"]["status"] == "confirmed",
+        "Confirmed delivery required"
+    );
+    for criterion in criteria {
+        let proof = proofs
+            .get(&crate::store::builds::canonical_digest(criterion)?)
+            .context("Missing regression proof")?;
+        ensure!(
+            proof["head_sha"] == head
+                && proof["base_sha"] == state["inputs"]["base_sha"]
+                && proof["verdict"] == "verified"
+                && proof["contract_digest"] == state["inputs"]["contract_digest"]
+                && proof["base_result"] == "expected_assertion"
+                && proof["head_exit"] == 0,
+            "Current regression proof required"
+        );
+    }
+    let evidence = json!({"repository":state["identity"]["repository"],"draft_pr":state["receipts"]["draft_pr"]["draft_pr_number"],
+                        "head_sha":head,"base_sha":state["inputs"]["base_sha"],"source_revision":state["inputs"]["source_revision"],
+                        "contract_digest":state["inputs"]["contract_digest"],"reviewer":run.reviewer,"proofs":proofs});
+    tx.execute(
+        "INSERT INTO build_memory_evidence VALUES(?,?,?)",
+        params![id, head, evidence.to_string()],
+    )?;
+    stage(
+        tx,
+        &run,
+        Note {
+            gate: run.cursor,
+            attempt: run.attempt,
+            kind: "verified_build_review",
+            text: note,
+        },
+        now,
+    )
+}

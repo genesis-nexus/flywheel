@@ -16,3 +16,4 @@ CREATE TABLE IF NOT EXISTS fw_memory_evidence (
     UNIQUE (workspace,run_id,attempt,gate,kind)
 );
 CREATE INDEX IF NOT EXISTS fw_memory_sources ON fw_memory_evidence(lesson,id DESC);
+ALTER TABLE fw_memory_evidence ADD COLUMN IF NOT EXISTS build jsonb;

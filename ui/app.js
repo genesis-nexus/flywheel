@@ -542,7 +542,7 @@ async function showMemory(template, lesson = null, before = null) {
     if (token() !== current) return;
     const workflow = state.templates.find(t => t.id === template)?.workflow;
     const rows = data.items.map(item => lesson
-      ? `<article><p>${esc(item.text)}</p><small>Run ${esc(item.run_id)} · Attempt ${item.attempt} · ${esc(item.kind.replaceAll("_"," "))}</small></article>`
+      ? `<article><p>${esc(item.text)}</p><small>Run ${esc(item.run_id)} · Attempt ${item.attempt} · ${esc(item.kind.replaceAll("_"," "))}</small>${item.build ? `<p>Draft ${esc(item.build.repository)}#${esc(item.build.draft_pr)} · <code>${esc(item.build.head_sha)}</code></p>` : ""}</article>`
       : `<article><h3>${esc(workflow?.steps[item.step]?.name ?? "Agent step")}</h3><p>${esc(item.text)}</p>
          <div class="actions">${btn("memory-sources",item.observations+" source"+(item.observations===1?"":"s"),item.id)}${btn("memory-retire","Retire lesson",item.id)}</div></article>`);
     modal(lesson ? "Lesson sources" : "Workflow memory", `<div data-memory-template="${esc(template)}" data-lesson="${lesson ?? ""}">
@@ -633,7 +633,7 @@ function approval(id) {
   if (!state.approvals) return detail(id, true);
   if(a.build) {
     modal(a.workflow.name,buildEvidence(a.build,esc)+`<form id="decision" data-id="${esc(id)}" data-head="${esc(a.build.head_sha)}">
-      <button value="reject">Reject revision</button><button class="primary" value="approve">Approve revision</button></form>`,"approval");
+      ${a.build.memory_enabled ? '<label>Note for future builds<textarea name="build_note" maxlength="2000"></textarea></label>' : ''}<button value="reject">Reject revision</button><button class="primary" value="approve">Approve revision</button></form>`,"approval");
     return;
   }
   const grade = a.grade;
@@ -817,7 +817,7 @@ document.addEventListener("submit", async (e) => {
       created = (await api("templates", designer())).id;
     if (form.id === "decision") {
       next = form.dataset.id;
-      if(form.dataset.head) await api(`builds/${next}/decision`,{head_sha:form.dataset.head,decision:action==="approve"?"approved":"rejected"});
+      if(form.dataset.head) await api(`builds/${next}/decision`,{head_sha:form.dataset.head,note:form.elements.build_note?.value || "",decision:action==="approve"?"approved":"rejected"});
       else changedRun = await api(`runs/${next}/decision`, {
         attempt: Number(form.dataset.attempt),
         cursor: Number(form.dataset.cursor),
