@@ -81,3 +81,5 @@ See [Work intake setup](docs/Work-Intake-Setup.md) for provider profiles, schedu
 ## Workflow memory
 
 Opt a saved template into memory under **Customize → Workflow settings**. Successful corrections and reviewer notes can then help the same owner's agent step on a later run. The control plane combines a bounded set of reinforced lessons with lexical and semantic search in PostgreSQL/pgvector. [Set up workflow memory and an embedding endpoint](docs/Workflow-Memory.md).
+
+For a Jira-to-draft-PR run in a separate corporate environment, copy the [corporate pilot configuration and runbook](examples/corporate-build/README.md).

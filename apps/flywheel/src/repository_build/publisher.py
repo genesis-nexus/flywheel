@@ -73,7 +73,9 @@ def main():
     cfg=json.loads(parser.parse_args().profile.read_text())
     hub=PublisherHub(os.environ["FLYWHEEL_CENTRAL_URL"],os.environ.get("FLYWHEEL_PUBLICATION_GRANT") or os.environ.get("FLYWHEEL_WORKER_TOKEN",""),
                      os.environ.get("FLYWHEEL_PUBLICATION_GRANT_FILE"))
-    provider=GitHub(cfg["repository"],cfg["repository_id"],cfg["bot_login"],os.environ["FLYWHEEL_PUBLISHER_TOKEN"],cfg["object_store"])
+    provider = GitHub.from_profile(cfg, os.environ.get("FLYWHEEL_PUBLISHER_TOKEN"),
+                                   token_file=os.environ.get("FLYWHEEL_PUBLISHER_TOKEN_FILE"),
+                                   object_store=cfg["object_store"])
     service=Service(hub,cfg,provider)
     class Handler(socketserver.StreamRequestHandler):
         def handle(self):

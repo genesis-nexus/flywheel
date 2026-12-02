@@ -102,3 +102,42 @@ def gateway(port, backend, intake):
     server = ThreadingHTTPServer(("127.0.0.1",port),Handler)
     threading.Thread(target=server.serve_forever,daemon=True).start()
     return server
+
+
+def main():
+    """Serve both consoles and run one intake scheduler against an existing hosted hub."""
+    import argparse
+    import os
+    from contextlib import ExitStack
+    from .service import Intake
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--connections", type=Path, required=True)
+    parser.add_argument("--hub-backend-port", type=int, default=7500)
+    parser.add_argument("--local-backend-port", type=int, default=7501)
+    parser.add_argument("--hub-port", type=int, default=7400)
+    parser.add_argument("--local-port", type=int, default=7401)
+    args = parser.parse_args()
+    ports = [args.hub_backend_port, args.local_backend_port, args.hub_port, args.local_port]
+    if len(set(ports)) != 4 or not all(1 <= port <= 65535 for port in ports):
+        parser.error("Choose four distinct TCP ports between 1 and 65535")
+    for key in ("FLYWHEEL_CONFIG", "FLYWHEEL_DB", "FLYWHEEL_IDENTITY_PROFILE", "FLYWHEEL_INTAKE_TOKENS"):
+        if not os.environ.get(key):
+            parser.error("Set " + key)
+    intake = Intake(
+        Path(os.environ["FLYWHEEL_DB"]), json.loads(Path(os.environ["FLYWHEEL_CONFIG"]).read_text()),
+        json.loads(args.connections.read_text()), f"http://127.0.0.1:{args.hub_backend_port}",
+    )
+    with ExitStack() as stack:
+        for port, backend in [(args.hub_port, args.hub_backend_port), (args.local_port, args.local_backend_port)]:
+            server = gateway(port, backend, intake)
+            stack.callback(server.server_close)
+            stack.callback(server.shutdown)
+        try:
+            intake.scheduler(threading.Event())
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

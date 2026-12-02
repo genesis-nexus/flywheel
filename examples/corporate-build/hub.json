@@ -1,0 +1,7 @@
+{
+  "users": [
+    {"id": "pilot-owner", "role": "editor", "budget_cents": 0, "max_active_steps": 1, "token": "", "central_token": ""},
+    {"id": "pilot-reviewer", "role": "reviewer", "budget_cents": 0, "token": ""}
+  ],
+  "adapters": {}
+}

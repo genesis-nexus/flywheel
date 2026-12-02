@@ -1,5 +1,6 @@
 """FW06 publisher crash and reconciliation acceptance against the FW03 remote."""
 from copy import deepcopy
+import base64
 import json
 from pathlib import Path
 import sys
@@ -11,6 +12,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"tests/fixtures/repository-builds"),str(ROOT/"crates/adapters/src/build_delivery")]
 from fixture import HostedGit
 from delivery import Publisher, delegated_receipt
+from github import GitHub
 
 
 class Delivery(unittest.TestCase):
@@ -27,6 +29,38 @@ class Delivery(unittest.TestCase):
         self.addCleanup(p.db.close)
         p.record(self.intent)
         return p
+
+    def test_enterprise_publication_uses_verified_clone_and_rotating_token(self):
+        cfg = dict(repository="corp/project", repository_id=23, bot_login="app[bot]",
+                   github_api_url="https://git.example/api/v3", github_git_url="https://git.example",
+                   publication_audience="private_repository")
+        clone = "https://git.example/corp/project.git"
+        metadata = dict(id=23, clone_url=clone, visibility="private")
+        token = Path(self.tmp.name) / "installation"
+        token.write_text("first")
+        with patch("github.build_opener") as opener:
+            http = opener.return_value.open
+            http.return_value.__enter__.return_value.read.return_value = json.dumps(metadata).encode()
+            gh = GitHub.from_profile(cfg, None, object_store="/objects", token_file=token)
+            first = http.call_args.args[0]
+            self.assertEqual(first.full_url, "https://git.example/api/v3/repos/corp/project")
+            self.assertEqual(first.get_header("Authorization"), "Bearer first")
+            token.write_text("second")
+            gh.api("/pulls")
+            self.assertEqual(http.call_args.args[0].get_header("Authorization"), "Bearer second")
+            with patch("github.subprocess.run") as git:
+                git.return_value.returncode = 0
+                gh.push("corp/project", "refs/heads/flywheel/test", None, "a"*40)
+                args = git.call_args.args[0]
+                self.assertEqual(args[-2], clone)
+                self.assertIn("--config-env=http." + clone + ".extraHeader=FLYWHEEL_GIT_AUTH_HEADER", args)
+                header = git.call_args.kwargs["env"]["FLYWHEEL_GIT_AUTH_HEADER"]
+                self.assertEqual(base64.b64decode(header.split()[-1]), b"x-access-token:second")
+                self.assertNotIn(header.split()[-1], " ".join(args))
+            for override in (dict(repository_id=42), dict(github_git_url="https://wrong.example"),
+                             dict(publication_audience="public_repository"), dict(github_api_url="http://git.example")):
+                with self.subTest(override=override), self.assertRaises(ValueError):
+                    GitHub.from_profile(dict(cfg, **override), "unused")
 
     def test_stop_and_reconnect_at_each_effect(self):
         self.open()
