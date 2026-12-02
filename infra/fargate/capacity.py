@@ -58,7 +58,7 @@ class Capacity:
                          VALUES(?,?,?,?,?,?,?,?,'starting',?)""",(token,*key,generation,job.get("created_at",now),now,json.dumps(request)))
             return token
 
-    def reconcile(self,ecs,now):
+    def reconcile(self,ecs,now, *, allow_launch=True):
         with db(self.path,write=False) as c:
             tokens=[r[0] for r in c.execute("SELECT token FROM ecs_capacity WHERE cluster=? AND owner=? AND state!='stopped'",
                                             (self.cluster,self.owner))]
@@ -76,6 +76,9 @@ class Capacity:
                 if matches:
                     arn=matches[0]
                 elif now-row["created"]<600:
+                    if not allow_launch:
+                        self.record(token, now, row["state"], None)
+                        continue
                     # Identical request, including clientToken, after a lost reply.
                     result=ecs.run_task(**json.loads(row["request"]))
                     if not result.get("tasks"):

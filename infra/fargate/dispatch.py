@@ -70,12 +70,22 @@ def main():
         print(json.dumps(ledger.metrics(int(time.time())),indent=2))
     if (args.metrics or args.usage_file or args.recover_task) and not args.apply:
         return
+    if args.apply:
+        import boto3
+
+        dispatch(config, ledger, boto3.client("ecs"))
+    else:
+        requests = list(plan(demand(config), config, int(time.time())))
+        print(json.dumps(requests, indent=2))
+
+
+def demand(config):
     base = os.environ["FLYWHEEL_CENTRAL_URL"].rstrip("/")
     url = urlsplit(base)
     if url.scheme != "https" and not (
         url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
     ):
-        p.error("Use HTTPS or loopback HTTP for the central origin")
+        raise ValueError("Use HTTPS or loopback HTTP for the central origin")
     grant_file=os.environ.get("FLYWHEEL_WORKER_GRANT_FILE")
     if grant_file:
         with open(grant_file) as secret:
@@ -91,19 +101,17 @@ def main():
     if config.get("job_kind")=="repository-build":
         jobs = [dict(id=j["submit"]["inputs"]["run_id"],owner=j["submit"]["inputs"]["principal"],
                      attempt=j["state"]["attempt"],cursor=0) for j in jobs if not j["state"]["outcome"] and not j["state"]["cancellation"]]
-    requests = list(plan(jobs, config, int(time.time())))
-    if not args.apply:
-        print(json.dumps(requests, indent=2))
-        return
-    import boto3
+    return jobs
 
-    ecs = boto3.client("ecs")
-    now=int(time.time())
-    ledger.reconcile(ecs,now)
-    for job,request in zip(jobs,requests):
-        ledger.reserve(job,request,now)
-    ledger.reconcile(ecs,now)
 
+def dispatch(config, ledger, ecs):
+    # An expired grant or unavailable hub must not suspend task deadlines.
+    ledger.reconcile(ecs, int(time.time()), allow_launch=False)
+    jobs = demand(config)
+    now = int(time.time())
+    for job, request in zip(jobs, plan(jobs, config, now)):
+        ledger.reserve(job, request, now)
+    ledger.reconcile(ecs, now)
 
 
 if __name__ == "__main__":

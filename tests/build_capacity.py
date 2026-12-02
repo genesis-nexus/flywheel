@@ -13,7 +13,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"infra/fargate"))
 from capacity import Capacity
-from dispatch import plan
+from dispatch import dispatch, plan
 from intake.store import db as authority
 
 
@@ -44,7 +44,7 @@ class ECS:
 
 
 class PhysicalCapacity(unittest.TestCase):
-    def test_race_and_delayed_settlement(self):
+    def setUp(self):
         dsn=os.environ.get("FLYWHEEL_TEST_PG_DSN")
         if dsn:
             from db import shared
@@ -57,6 +57,37 @@ class PhysicalCapacity(unittest.TestCase):
                 with shared.connection() as pg:
                     pg.execute(f"DELETE FROM {shared.TABLE} WHERE space=%s",(scope,))
             self.addCleanup(release)
+
+    def test_hub_outage_still_enforces_task_deadline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = dict(cluster="fixture", task_definition="pinned:1", owner="ada", physical_slots=2,
+                          max_task_seconds=60, subnets=["private"], security_groups=["worker"])
+            ledger = Capacity(Path(tmp)/"hub.sqlite", config)
+            job = dict(id="running", cursor=0, attempt=1, owner="ada")
+            token = ledger.reserve(job, next(plan([job], config, 100)), 100)
+            ecs = ECS()
+            ecs.drop = False
+            ledger.reconcile(ecs, 100)
+            ecs.tasks[token]["lastStatus"] = "RUNNING"
+            waiting = dict(job, id="waiting")
+            pending = ledger.reserve(waiting, next(plan([waiting], config, 150)), 150)
+
+            with patch("dispatch.time.time", return_value=200), patch("dispatch.demand", side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    dispatch(config, ledger, ecs)
+                self.assertEqual(ecs.tasks[token]["lastStatus"], "STOPPED")
+                with self.assertRaises(TimeoutError):
+                    dispatch(config, ledger, ecs)
+            self.assertEqual(set(ecs.tasks), {token})
+            with authority(ledger.path, write=False) as conn:
+                states = dict(conn.execute("SELECT token,state FROM ecs_capacity"))
+            self.assertEqual(states, {token:"stopped", pending:"starting"})
+
+            with patch("dispatch.time.time", return_value=201), patch("dispatch.demand", return_value=[waiting]):
+                dispatch(config, ledger, ecs)
+            self.assertEqual(set(ecs.tasks), {token, pending})
+
+    def test_race_and_delayed_settlement(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"hub.sqlite"
             config=dict(cluster="fixture",task_definition="pinned:1",physical_slots=1,owner="ada",
