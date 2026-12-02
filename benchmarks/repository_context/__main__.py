@@ -11,6 +11,8 @@ import time
 import uuid
 
 from .meter import append_event, metered_send, read_events, score
+from .retrieval import build_index, retrieve
+from .snapshot import Grant, Snapshot
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = ROOT / "tests" / "fixtures" / "repository-builds"
@@ -54,7 +56,7 @@ def regression(repo, sha, directory, patch=""):
                           cwd=directory, capture_output=True, text=True, timeout=10)
 
 
-def run_fixture(output):
+def run_fixture(output, mode="A-reference"):
     output.mkdir(parents=True, exist_ok=False)
     usage_path = output / "usage.jsonl"
     outcomes_path = output / "outcomes.jsonl"
@@ -65,8 +67,14 @@ def run_fixture(output):
         work = Path(tmp)
         repo = work / "mirror"
         sha = create_repository(repo)["base_sha"]
+        if mode in ("B", "C"):
+            grant = Grant("offline-fixture", "fixture/calendar", sha, ("business_days.py",))
+            snapshot = Snapshot(repo, grant, owner=grant.owner, repository=grant.repository, sha=sha)
+            index = work / (snapshot.key + ".sqlite")
+            if mode == "C":
+                build_index(snapshot, index)
         manifest = {"schema_version": 1, "task": "CAL-7", "base_sha": sha,
-                    "mode": "A-reference", "usage_source": "synthetic-recording-provider",
+                    "mode": mode, "usage_source": "synthetic-recording-provider",
                     "trial_ids": list(scenarios)}
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         base = regression(repo, sha, work / "base")
@@ -77,7 +85,19 @@ def run_fixture(output):
             start = time.monotonic()
             first_verified = False
             for attempt, supply_fix in enumerate(attempts, 1):
-                body = reference_body(repo, sha, retry=attempt > 1)
+                if mode == "A-reference":
+                    body = reference_body(repo, sha, retry=attempt > 1)
+                else:
+                    packet = retrieve(snapshot, mode, "weekday", index=index)
+                    content = packet.pop("content")
+                    append_event(output / "retrieval.jsonl", dict(packet, trial_id=trial_id, attempt=attempt))
+                    task = "Exclude weekend days from the business-day count."
+                    if attempt > 1:
+                        task += " The previous candidate failed the weekend regression."
+                    body = json.dumps({"model": "recording-fixture", "messages": [
+                        {"role": "system", "content": "Return a unified patch."},
+                        {"role": "user", "content": task + "\n" + content}
+                    ]}, separators=(",", ":"), sort_keys=True).encode()
                 response = metered_send(
                     body, lambda raw: recording_provider(raw, fix if supply_fix else ""),
                     lambda event: append_event(usage_path, event), trial_id=trial_id, attempt=attempt)
@@ -104,11 +124,14 @@ def report(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("fixture", "score"))
-    parser.add_argument("directory", type=Path)
+    commands = parser.add_subparsers(dest="command", required=True)
+    fixture = commands.add_parser("fixture")
+    fixture.add_argument("directory", type=Path)
+    fixture.add_argument("--mode", choices=("A-reference", "B", "C"), default="A-reference")
+    commands.add_parser("score").add_argument("directory", type=Path)
     args = parser.parse_args()
     if args.command == "fixture":
-        run_fixture(args.directory)
+        run_fixture(args.directory, args.mode)
     print(json.dumps(report(args.directory), indent=2, sort_keys=True))
 
 
