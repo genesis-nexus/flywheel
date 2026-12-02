@@ -16,7 +16,9 @@ pub struct Review {
     pub note: String,
 }
 
-pub struct Store(Mutex<Connection>);
+#[path = "central_store/mod.rs"]
+mod central_store;
+pub struct Store(Option<Mutex<Connection>>);
 #[derive(Serialize)]
 pub struct Template {
     pub id: String,
@@ -51,10 +53,19 @@ fn available_slots(tx: &Transaction<'_>, user: &User) -> Result<u32> {
 }
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        let shared = std::env::var_os("FLYWHEEL_ORCHESTRATION_DSN").is_some();
+        if shared {
+            central_store::transaction(Self::initialize)?;
+            return Ok(Self(None));
+        }
         let mut db = Connection::open(path)?;
+        Self::initialize(&mut db)?;
+        Ok(Self(Some(Mutex::new(db))))
+    }
+    fn initialize(db: &mut Connection) -> Result<()> {
         db.execute_batch(include_str!("../../../db/schema.sql"))?;
-        crate::outcomes::migrate(&mut db)?;
-        builds::migrate(&mut db)?;
+        crate::outcomes::migrate(db)?;
+        builds::migrate(db)?;
         for (id, src) in [
             ("delivery", include_str!("../../../templates/delivery.json")),
             ("research", include_str!("../../../templates/research.json")),
@@ -78,17 +89,22 @@ impl Store {
                 [include_str!("../../../templates/repository-build.json")],
             )?;
         }
-        Ok(Self(Mutex::new(db)))
+        Ok(())
     }
     pub(crate) fn tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        let mut db = self
-            .0
+        let run = |db: &mut Connection| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        };
+        let Some(local) = &self.0 else {
+            return central_store::transaction(run);
+        };
+        let mut db = local
             .lock()
             .map_err(|_| anyhow!("Database lock unavailable"))?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let value = f(&tx)?;
-        tx.commit()?;
-        Ok(value)
+        run(&mut db)
     }
     pub fn templates(&self) -> Result<Vec<Template>> {
         self.tx(|tx| {

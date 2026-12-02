@@ -1,9 +1,10 @@
 """Durable observations and an atomic receipt in the hub's existing run transaction."""
+import os
 import json
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from .providers import digest
@@ -42,14 +43,20 @@ END;
 
 @contextmanager
 def db(path, *, write=True):
-    conn = sqlite3.connect(path,timeout=10)
-    conn.row_factory = sqlite3.Row
-    try:
-        conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+    if "FLYWHEEL_ORCHESTRATION_DSN" in os.environ:
+        from db.shared import transaction
+        authority = transaction()
+    else:
+        authority = nullcontext(path)
+    with authority as current:
+        conn = sqlite3.connect(current,timeout=10)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield conn
+            conn.commit()
+        finally:
+            conn.close()
 
 
 def next_due(spec, now):

@@ -75,3 +75,11 @@ jobs:
         run: |
           docker build -f infra/fargate/Dockerfile -t flywheel-runtime:check .
           python tests/container_runtime.py
+      - name: Exercise shared PostgreSQL failover
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install 'psycopg[binary]>=3.2,<4'
+          docker run -d --name failover-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55432:5432 postgres:17
+          for i in {1..30}; do docker exec failover-pg pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          docker exec failover-pg pg_isready -h 127.0.0.1 -U postgres
+          FLYWHEEL_TEST_PG_DSN=postgresql://postgres@127.0.0.1:55432/postgres python tests/central_failover.py

@@ -189,6 +189,8 @@ def main():
     common = {k: os.environ[k] for k in
               ("PATH", "SystemRoot", "WINDIR", "LANG", "TMPDIR", "TEMP", "TMP", "SSL_CERT_FILE", "SSL_CERT_DIR")
               if k in os.environ}
+    control_env = {k: v for k, v in os.environ.items()
+                   if k.startswith("FLYWHEEL_ORCHESTRATION_") or k == "FLYWHEEL_BUILD_PROFILE"}
     runtime_env = {key: os.environ[key] for adapter in host_adapters.values()
                    if (key := adapter.get("key_env")) and key in os.environ}
     runtime_env.setdefault("FLYWHEEL_SHIM_TOKEN", creds["shim"])
@@ -208,13 +210,15 @@ def main():
                 command.extend(["--enable", route])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
-            fixture_env = dict(os.environ)
+            fixture_env = {k: v for k, v in os.environ.items() if k not in control_env
+                           and not k.startswith(("FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
             fixture_env["FLYWHEEL_SHIM_TOKEN"] = runtime_env["FLYWHEEL_SHIM_TOKEN"]
             start(command, **fixture_env)
         start(
             [str(binary), "hub"],
+            **control_env,
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),
             FLYWHEEL_DB=str(STATE / "hub.sqlite"),
             FLYWHEEL_BIND=f"127.0.0.1:{hub_backend}",
