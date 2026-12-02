@@ -20,12 +20,13 @@ from validator import Validator
 
 
 class Hub:
-    def __init__(self,url,token):
-        self.url,self.token=url.rstrip("/"),token
+    def __init__(self,url,token,grant_file=None):
+        self.url,self.token,self.grant_file=url.rstrip("/"),token,grant_file
 
     def call(self,path,body=None):
+        token=Path(self.grant_file).read_text().strip() if self.grant_file else self.token
         req=Request(self.url+path,None if body is None else canonical(body).encode(),
-                    headers={"Authorization":"Bearer "+self.token,"Content-Type":"application/json"})
+                    headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
         with urlopen(req,timeout=30) as r:
             return json.load(r)
 
@@ -84,6 +85,8 @@ class Worker:
             self.hub.update(op,"event",event=frame)
         if state["outcome"]=="verified_draft_pr":
             observed=self.publish(op,"observe")
+            if observed.get("recorded"):
+                return
             self.hub.update(op,"observed",head_sha=observed["head_sha"],matches=not observed.get("conflict",False))
             return
         if state["outcome"] in ("cancelled","no_change","failed"):
@@ -99,6 +102,8 @@ class Worker:
                 commit(event("outcome",status="awaiting_reconciliation",head_sha=state["head_sha"],reason="Publisher observation pending"))
                 return
             receipt=self.publish(op,effect)
+            if receipt.get("recorded"):
+                return
             old=receipts.get(effect)
             if old and all(old[k]==receipt[k] for k in ("status","operator_action","draft_pr_number")):
                 if state["outcome"]!="awaiting_reconciliation":
@@ -183,7 +188,7 @@ def main():
     parser.add_argument("--once",action="store_true")
     args=parser.parse_args()
     cfg=json.loads(args.profile.read_text())
-    hub=Hub(os.environ["FLYWHEEL_CENTRAL_URL"],os.environ["FLYWHEEL_WORKER_TOKEN"])
+    hub=Hub(os.environ["FLYWHEEL_CENTRAL_URL"],os.environ.get("FLYWHEEL_WORKER_TOKEN",""),os.environ.get("FLYWHEEL_WORKER_GRANT_FILE"))
     worker=Worker(cfg,hub,PublisherClient(cfg["publisher_socket"]))
     while True:
         for job in hub.jobs():

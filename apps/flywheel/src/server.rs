@@ -1,3 +1,5 @@
+#[path = "identity/mod.rs"]
+mod identity;
 #[path = "pilot.rs"]
 pub(crate) mod pilot;
 use crate::{
@@ -352,10 +354,7 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
 }
 async fn detail(State(h): State<Hub>, headers: HeaderMap, Path(id): Path<String>) -> Api<Run> {
     let u = principal(&h, &headers, false)?;
-    let r = h.store.get(&id).map_err(|_| unavailable())?;
-    if u.id != r.owner {
-        return Err(unavailable());
-    }
+    let r = identity::scoped_run(&h, &id, &u.id, false, None).map_err(|_| unavailable())?;
     Ok(Json(r))
 }
 async fn decide(
@@ -365,10 +364,7 @@ async fn decide(
     Json(d): Json<Review>,
 ) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
-    let r = h.store.get(&id).map_err(|_| unavailable())?;
-    if r.owner != u.id && r.reviewer != u.id {
-        return Err(unavailable());
-    }
+    let r = identity::scoped_run(&h, &id, &u.id, true, None).map_err(|_| unavailable())?;
     if r.reviewer != u.id || !u.role.review() {
         return Err(denied());
     }
@@ -414,10 +410,8 @@ async fn finish(
 ) -> Api<Value> {
     let u = principal(&h, &headers, true)?;
     let target = worker_target(u, &headers);
-    let run = h.store.get(&id).map_err(|_| unavailable())?;
-    if run.target != target || run.owner != u.id {
-        return Err(unavailable());
-    }
+    let run =
+        identity::scoped_run(&h, &id, &u.id, false, Some(&target)).map_err(|_| unavailable())?;
     let out = match f.result {
         Ok(mut r) => {
             validate_artifact(&r.artifact).map_err(bad)?;
@@ -484,8 +478,8 @@ pub async fn start() -> Result<()> {
                 .merge(pilot::routes())
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))
-                .route("/api/worker/{id}/finish", post(finish))
-                .with_state(h);
+                .route("/api/worker/{id}/finish", post(finish));
+            let api=identity::configure(api,&h)?.with_state(h);
             (ui("Central").merge(api), "127.0.0.1:7400")
         }
         "local" => (ui("Local").merge(local::routes()?), "127.0.0.1:7401"),

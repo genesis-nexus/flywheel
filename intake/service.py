@@ -3,6 +3,7 @@ import base64
 import hmac
 import json
 import re
+import os
 import threading
 import time
 import uuid
@@ -23,6 +24,16 @@ class Intake:
             c.executescript(SCHEMA)
 
     def user(self, token, read_board=False):
+        if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:
+            request = Request(self.hub + "/api/state", headers={"Authorization":"Bearer " + token})
+            try:
+                with urlopen(request, timeout=10) as response:
+                    user = json.load(response)["user"]
+            except OSError:
+                raise PermissionError("Sign in with a valid credential") from None
+            if read_board or user["role"] in ("admin","editor"):
+                return user
+            raise PermissionError("Sign in as an editor or administrator")
         for u in self.users:
             if hmac.compare_digest(u["token"].encode(),token.encode()) and (read_board or u["role"] in ("admin","editor")):
                 return u
@@ -142,8 +153,15 @@ class Intake:
                         continue
                     body = {k:d[k] for k in ("reviewer","brief")}
                     body.update(template_id=d["template"],target=s["target"])
+                    token = u["token"]
+                    if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:
+                        # Operator-provisioned, rotating issuer token for this service subject.
+                        token = (Path(os.environ["FLYWHEEL_INTAKE_TOKENS"]) / u["id"]).read_text().strip()
+                        with urlopen(Request(self.hub+"/api/state",headers={"Authorization":"Bearer "+token}), timeout=10) as identity:
+                            if json.load(identity)["user"]["id"] != d["owner"]:
+                                raise PermissionError("Source identity unavailable")
                     req = Request(self.hub+"/api/runs",json.dumps(body).encode(),headers={
-                        "Content-Type":"application/json","Authorization":"Bearer "+u["token"]})
+                        "Content-Type":"application/json","Authorization":"Bearer "+token})
                     with urlopen(req,timeout=10) as r:
                         r.read()
                 except (HTTPError,PermissionError,StopIteration) as e:

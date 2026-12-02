@@ -1,0 +1,7 @@
+# Hosted identity
+
+Set FLYWHEEL_IDENTITY_PROFILE on every hub and intake process. The JSON file contains the trusted issuer, audience, keys (key ID to base64url-encoded raw Ed25519 public key) and subjects (immutable issuer subject to configured owner ID). The hub reloads it on every human authentication. Overlap public keys during rotation, then remove the retired key. Use the identity provider's token acquisition flow. Live federation requires a separately authorized rollout.
+
+Existing user configuration provides roles, budgets and enabled runner targets. Hosted API requests require the verified identity or a scoped grant. The intake scheduler reads a rotating issuer token for each owner from FLYWHEEL_INTAKE_TOKENS/OWNER and checks its mapped identity before dispatch. Protect that directory as a trusted service credential store. Both consoles forward the bearer via the Authorization header.
+
+A signed-in editor can POST /api/identity/grants with audience (worker or publisher), target (central, local or fargate) and ttl_seconds (1–3600). The response returns the bearer once. Supply replace with the prior grant ID for atomic rotation, or POST /api/identity/grants/ID/revoke. Worker and publisher processes can read rotating credentials from FLYWHEEL_WORKER_GRANT_FILE and FLYWHEEL_PUBLICATION_GRANT_FILE respectively. Grant hashes, scope, owner, issuance, expiry, use count, last use and revocation are recorded in the orchestration database. Protect this audit data. Use TLS for hosted transport.

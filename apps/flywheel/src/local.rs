@@ -140,6 +140,8 @@ pub fn routes() -> Result<Router> {
     let link = connection()?;
     Ok(Router::new()
         .route("/api/state", get(forward))
+        .route("/api/identity/grants", post(forward))
+        .route("/api/identity/grants/{id}/revoke", post(forward))
         .route("/api/resources", get(forward).post(forward))
         .route("/api/outcomes", get(forward))
         .route("/api/builds", get(forward))
