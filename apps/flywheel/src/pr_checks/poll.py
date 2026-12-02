@@ -136,7 +136,13 @@ def main():
         candidate=dict(head_sha=head,pack=base64.b64encode(pack).decode())
         return [e["proof"] for e in Validator(cfg).validate(job["submit"],candidate,head,1,1)]
     for job in begin(database,cfg["principal"],cfg["repository"]):
-        head,checks=observe(provider,job)
+        try:
+            head,checks=observe(provider,job)
+        except (OSError,KeyError,ValueError,RuntimeError):
+            with db(database) as c:
+                c.execute("""UPDATE pr_tracking SET applied=?,action=? WHERE operation=? AND applied<?""",
+                          (job["seq"],"Reconnect the checks observer and verify the current draft.",job["op"],job["seq"]))
+            continue
         apply(database,job,head,checks,policy)
         execute(database,job,head,validate)
 
