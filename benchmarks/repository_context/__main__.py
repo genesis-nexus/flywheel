@@ -1,0 +1,116 @@
+"""Run or rescore the offline CAL-7 reference benchmark with the Python standard library."""
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+from .meter import append_event, metered_send, read_events, score
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURE = ROOT / "tests" / "fixtures" / "repository-builds"
+sys.path.insert(0, str(FIXTURE))
+from fixture import create_repository, git
+
+
+def reference_body(repo, sha, retry):
+    # The only readable source is the base tree of the known offline fixture.
+    matches = git(repo, "grep", "-l", "-F", "-e", "weekday", sha, "--", "*.py")
+    snippets = []
+    for match in matches.splitlines():
+        path = match.split(":", 1)[1]
+        snippets.append({"path": path, "text": git(repo, "show", f"{sha}:{path}")})
+    context = {"task": "Exclude weekend days from the business-day count.",
+               "base_sha": sha, "source": snippets}
+    if retry:
+        context["feedback"] = "The previous candidate failed the weekend regression."
+    payload = {"model": "recording-fixture", "messages": [
+        {"role": "system", "content": "Return a unified patch."},
+        {"role": "user", "content": json.dumps(context, sort_keys=True)}]}
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()
+
+
+def recording_provider(body, patch):
+    """Synthetic counts exercise accounting. They are independent of prompt size."""
+    if json.loads(body)["model"] != "recording-fixture":
+        raise ValueError("Unexpected fixture model")
+    return {"id": uuid.uuid4().hex, "choices": [{"message": {"content": patch}}],
+            "usage": {"prompt_tokens": 120, "completion_tokens": 24,
+                      "prompt_tokens_details": {"cached_tokens": 12}}}
+
+
+def regression(repo, sha, directory, patch=""):
+    git(repo, "worktree", "add", "--detach", str(directory), sha)
+    if patch:
+        subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=directory,
+                       input=patch.encode(), check=True, capture_output=True)
+    git(directory, "apply", str(FIXTURE / "regression.patch"))
+    return subprocess.run([sys.executable, "-E", "-s", "-B", "test_weekend.py"],
+                          cwd=directory, capture_output=True, text=True, timeout=10)
+
+
+def run_fixture(output):
+    output.mkdir(parents=True, exist_ok=False)
+    usage_path = output / "usage.jsonl"
+    outcomes_path = output / "outcomes.jsonl"
+    usage_path.touch()
+    outcomes_path.touch()
+    scenarios = {"first-pass": (True,), "retry": (False, True), "unsolved": (False,)}
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        repo = work / "mirror"
+        sha = create_repository(repo)["base_sha"]
+        manifest = {"schema_version": 1, "task": "CAL-7", "base_sha": sha,
+                    "mode": "A-reference", "usage_source": "synthetic-recording-provider",
+                    "trial_ids": list(scenarios)}
+        (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        base = regression(repo, sha, work / "base")
+        if base.returncode != 1 or "AssertionError: 2 != 1 : Weekend days are excluded" not in base.stderr:
+            raise RuntimeError("Base did not reproduce the expected CAL-7 failure")
+        fix = (FIXTURE / "known-fix.patch").read_text(encoding="utf-8")
+        for trial_id, attempts in scenarios.items():
+            start = time.monotonic()
+            first_verified = False
+            for attempt, supply_fix in enumerate(attempts, 1):
+                body = reference_body(repo, sha, retry=attempt > 1)
+                response = metered_send(
+                    body, lambda raw: recording_provider(raw, fix if supply_fix else ""),
+                    lambda event: append_event(usage_path, event), trial_id=trial_id, attempt=attempt)
+                patch = response["choices"][0]["message"]["content"]
+                candidate = regression(repo, sha, work / f"{trial_id}-{attempt}", patch)
+                verified = candidate.returncode == 0 and "Ran 1 test" in candidate.stderr
+                if attempt == 1:
+                    first_verified = verified
+                if verified:
+                    break
+            append_event(outcomes_path, {"trial_id": trial_id, "attempts": attempt,
+                         "first_attempt_verified": first_verified, "verified": verified,
+                         "base_exit": base.returncode, "candidate_exit": candidate.returncode,
+                         "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
+                         "wall_seconds": time.monotonic() - start,
+                         "failure_reason": None if verified else "weekend regression failed"})
+
+
+def report(directory):
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    return score(manifest, read_events(directory / "usage.jsonl"),
+                 read_events(directory / "outcomes.jsonl"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("fixture", "score"))
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    if args.command == "fixture":
+        run_fixture(args.directory)
+    print(json.dumps(report(args.directory), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
