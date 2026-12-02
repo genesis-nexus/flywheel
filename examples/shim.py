@@ -88,9 +88,13 @@ class Handler(BaseHTTPRequestHandler):
             if route == "hermes-coding":
                 from runner.hermes_coding import CodingError, coding_artifact
                 try:
+                    def work():
+                        from runner.sessions import WorkerSession
+                        session = WorkerSession.for_job(self.server.session_db, job, self.server.publication_base) if self.server.session_db else None
+                        return coding_artifact(self.server.coding_profile, job, session)
                     artifact = self.server.coding_jobs.execute(
                         self.headers.get("Idempotency-Key"), job,
-                        lambda: coding_artifact(self.server.coding_profile, job),
+                        work,
                     )
                 except CodingError as error:
                     return self.reply(422, {"error": str(error)})
@@ -107,6 +111,8 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-model", help="Model override for the Hermes CLI route")
+    parser.add_argument("--publication-base", help="Configured GitHub App target branch")
+    parser.add_argument("--session-db", type=Path, help="Launcher hub database for live controls")
     parser.add_argument("--coding-profile", type=Path, help="Operator-owned Hermes coding configuration")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
@@ -126,6 +132,8 @@ if __name__ == "__main__":
         from runner.hermes_coding import CodingJobs, load_profile
         state = Path(__file__).resolve().parents[1] / ".flywheel"
         state.mkdir(mode=0o700, exist_ok=True)
+        server.publication_base = args.publication_base
+        server.session_db = args.session_db
         server.coding_jobs = CodingJobs(state / "hermes-coding.sqlite")
         server.coding_profile = load_profile(args.coding_profile)
     server.hermes_model = args.hermes_model

@@ -10,6 +10,7 @@ RUN_STAGE = {
     "review": ("review", "Awaiting approval"),
     "completed": ("done", "Completed"),
     "failed": ("blocked", "Build failed"),
+    "cancelled": ("blocked", "Cancelled"),
     "rejected": ("blocked", "Rejected"),
     "budget_blocked": ("blocked", "Budget limit"),
 }

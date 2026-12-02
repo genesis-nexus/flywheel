@@ -179,6 +179,7 @@ mod tests {
             step: 0,
             attempt: 1,
             artifact: Artifact {
+                verification_id: None,
                 tests_passed: None,
                 repository: None,
                 label: "PR".into(),

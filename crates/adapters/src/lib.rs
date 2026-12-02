@@ -78,6 +78,7 @@ fn demo(j: &Job) -> Artifact {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));
     }
     Artifact {
+        verification_id: None,
         tests_passed: None,
         repository: None,
         label: format!("Review brief · attempt {}", j.attempt),
@@ -157,6 +158,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 serde_json::from_slice(&bytes).context("Adapter returned invalid JSON")?;
             match adapter {
                 Adapter::Openai { .. } => Artifact {
+                    verification_id: None,
                     tests_passed: None,
                     repository: None,
                     label: format!("Agent output · attempt {}", j.attempt),
@@ -280,6 +282,7 @@ mod repository_tests {
     #[test]
     fn normalizes_links_and_checks_explicit_repository() {
         let mut a = Artifact {
+            verification_id: None,
             tests_passed: None,
             repository: Some("Acme/Widgets".into()),
             url: Some("https://github.com/acme/widgets/pull/7/files?diff=split".into()),

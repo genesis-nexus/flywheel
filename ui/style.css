@@ -1743,3 +1743,8 @@ dialog[data-kind="designer"] { width: min(1040px, calc(100% - 28px)); }
 
 .run-runtimes {border:1px solid var(--border);border-radius:6px;padding:12px;margin:12px 0;}
 .run-runtimes legend {color:var(--muted);font-size:12px;}
+
+#coding-session pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 23rem; overflow: auto; }
+#coding-session p { overflow-wrap: anywhere; }
+.coding-activity { padding-left: 1.5rem; color: var(--muted); }
+#coding-session [hidden] { display: none; }

@@ -115,7 +115,7 @@ exec "$2" 2>&1
 """
 
 
-def coding_artifact(profile, job):
+def coding_artifact(profile, job, session=None):
     # Each request gets separate storage, even for overlapping attempts on one run.
     name = "flywheel-code-" + uuid.uuid4().hex
     repo = ["git", "-C", profile["checkout"]]
@@ -153,6 +153,8 @@ def coding_artifact(profile, job):
             def container(stage, image, entry, args, *, inputs_mount=False, work=False,
                           root=False, network="none", extra=(), prompt=None, limit=60,
                           output_limit=None):
+                if session:
+                    session.check()
                 cname = name + "-" + stage
                 cmd = ["docker", "run", "--rm", "--pull=never", "--name", cname,
                        "--network", network, "--read-only", "--cap-drop=ALL",
@@ -185,10 +187,22 @@ def coding_artifact(profile, job):
                         if reader:
                             reader.start()
                         try:
-                            rc = proc.wait(timeout=max(1, min(limit, deadline - time.monotonic())))
-                        except subprocess.TimeoutExpired as exc:
+                            end = min(deadline, time.monotonic() + limit)
+                            while True:
+                                remaining = end - time.monotonic()
+                                if remaining <= 0:
+                                    raise subprocess.TimeoutExpired(cmd, limit)
+                                try:
+                                    rc = proc.wait(timeout=min(1, remaining) if session else remaining)
+                                    break
+                                except subprocess.TimeoutExpired:
+                                    if session:
+                                        session.check()
+                        except (subprocess.TimeoutExpired, ValueError) as exc:
                             proc.kill()
                             subprocess.run(["docker", "rm", "-f", cname], capture_output=True, timeout=20)
+                            if isinstance(exc, ValueError):
+                                raise CodingError(str(exc)) from exc
                             raise CodingError(f"{stage} timed out") from exc
                         finally:
                             if reader:
@@ -203,18 +217,23 @@ def coding_artifact(profile, job):
                               inputs_mount=True, work=True)
             if rc:
                 raise CodingError("Could not check out the pinned revision")
-            prompt = json.dumps({k: job[k] for k in ("instruction", "brief", "feedback", "previous")},
-                                ensure_ascii=False).encode()
             extra = ["--env", "HERMES_HOME=/tmp/hermes"]
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
-            rc, _ = container("agent", profile["hermes_image"], "hermes",
-                              ["chat", "--quiet", "--query-file", "-", "--toolsets", "file",
-                               "--provider", "custom", "--model", profile["model"],
-                               "--base-url", profile["base_url"]],
-                              work=True, network=profile["network"], extra=extra, prompt=prompt, limit=600)
-            if rc:
-                raise CodingError("Hermes did not complete the coding step")
+            while True:
+                notes, through = session.turn() if session else ([], 0)
+                context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
+                context["followups"] = notes
+                rc, _ = container("agent", profile["hermes_image"], "hermes",
+                                  ["chat", "--quiet", "--query-file", "-", "--toolsets", "file",
+                                   "--provider", "custom", "--model", profile["model"],
+                                   "--base-url", profile["base_url"]],
+                                  work=True, network=profile["network"], extra=extra,
+                                  prompt=json.dumps(context,ensure_ascii=False).encode(), limit=600)
+                if rc:
+                    raise CodingError("Hermes did not complete the coding step")
+                if not session or session.freeze(through):
+                    break
             rc, patch = container("diff", verifier, "sh", ["-c", DIFF, "diff", tree],
                                   work=True, inputs_mount=True, output_limit=24000)
             if rc or not patch or len(patch) > 24000:
@@ -230,7 +249,11 @@ def coding_artifact(profile, job):
             digest = hashlib.sha256(patch).hexdigest()
             body = (f"Repository: {profile['repository']}\nBase commit: {base}\nPatch SHA-256: {digest}\n"
                     f"Independent check: {result}\n{output[:2000].decode('utf-8', 'replace')}\n\nPatch:\n{patch_text}")
+            proof = None
+            if session:
+                proof = session.save(dict(repository=profile["repository"], base=base, digest=digest, patch=patch_text,
+                                  passed=rc == 0, exit_code=rc, output=output[:2000].decode("utf-8", "replace")), body)
             return {"label": f"Hermes patch · tests {result}", "body": body, "url": None,
-                    "repository": profile["repository"], "tests_passed": rc == 0}
+                    "repository": profile["repository"], "tests_passed": rc == 0, "verification_id": proof}
         finally:
             subprocess.run(["docker", "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)

@@ -133,9 +133,12 @@ pub enum Status {
     Failed,
     BudgetBlocked,
     Rejected,
+    Cancelled,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_passed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -437,6 +440,30 @@ impl Run {
             }
             Err(reason) => self.fail_lease(now, &reason),
         }
+        Ok(())
+    }
+    pub fn stop_coding(&mut self, now: u64, actor: &str, attempt: u8) -> Result<()> {
+        ensure!(
+            self.template_id.as_deref() == Some("hermes-coding") && self.owner == actor,
+            "Only the owner can stop this coding run"
+        );
+        ensure!(self.attempt == attempt, "Run attempt changed");
+        if self.status == Status::Cancelled {
+            return Ok(());
+        }
+        ensure!(
+            matches!(
+                self.status,
+                Status::Queued | Status::Running | Status::Review
+            ),
+            "Run already ended"
+        );
+        if let Some(lease) = self.lease.take() {
+            self.spent_cents += lease.reserved_cents;
+        }
+        self.status = Status::Cancelled;
+        self.review_due = None;
+        self.event(now, actor, "Stopped coding run");
         Ok(())
     }
     pub fn decide(

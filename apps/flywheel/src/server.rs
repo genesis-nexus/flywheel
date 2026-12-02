@@ -118,6 +118,10 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/designer.js"),
         ),
+        "coding.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/coding.js"),
+        ),
         "outcomes.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/outcomes.js"),
@@ -322,6 +326,27 @@ async fn detail(State(h): State<Hub>, headers: HeaderMap, Path(id): Path<String>
     }
     Ok(Json(r))
 }
+#[derive(Deserialize)]
+struct StopCoding {
+    attempt: u8,
+}
+async fn stop_coding(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(command): Json<StopCoding>,
+) -> Api<Run> {
+    let u = principal(&h, &headers, false)?;
+    let run = h.store.get(&id).map_err(|_| unavailable())?;
+    if run.owner != u.id {
+        return Err(unavailable());
+    }
+    Ok(Json(
+        h.store
+            .stop_coding(&id, now(), &u.id, command.attempt)
+            .map_err(conflict)?,
+    ))
+}
 async fn decide(
     State(h): State<Hub>,
     headers: HeaderMap,
@@ -497,6 +522,7 @@ pub async fn start() -> Result<()> {
                 .route("/api/templates", post(import))
                 .route("/api/runs", post(launch))
                 .route("/api/runs/{id}", get(detail))
+                .route("/api/runs/{id}/stop", post(stop_coding))
                 .route("/api/runs/{id}/decision", post(decide))
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))

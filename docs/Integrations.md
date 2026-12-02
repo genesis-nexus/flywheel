@@ -185,3 +185,51 @@ For the Git and profile regression tests run `python3 tests/hermes_coding.py -v`
 On a Linux Docker host, `FLYWHEEL_TEST_CODING_DOCKER=1 python3 tests/hermes_coding.py -v`
 also exercises the whole container pipeline using a deterministic stand-in for
 the model-driven edit. A live Hermes run requires a configured inference endpoint.
+
+### Steer a run and publish a reviewed draft
+
+Use the development launcher for the local and central consoles. In **Hermes
+coding → Configure run → Check coding setup**, inspect the pinned commit, local
+images, model network, model configuration and optional publisher. Launch the
+workflow, then open its run. The owner can queue up to three follow-ups per
+attempt. Hermes receives them on its next turn in the same disposable checkout,
+before the verifier freezes the patch. Each extra turn can consume additional
+model usage. The activity view survives reconnects and shows when Hermes picks
+up a follow-up. **Stop run** is available while queued, executing or awaiting
+review. It invalidates the lease, retains any already reserved charge, and the
+launcher-managed worker terminates its active container. Approval and stop are
+serialized by the hub. A completed approval closes the stop window.
+
+Both consoles show the raw patch, independent check output, base, target and
+SHA-256 digest. The named reviewer may publish after approving the final
+candidate. The hub binds approval to the evidence recorded for that attempt.
+The publisher recomputes the candidate tree and refuses a changed base, patch
+or existing branch. Publishing opens a **draft** PR. It has no merge action.
+A later change to the PR or base branch remains subject to GitHub's review and
+branch protections.
+
+1. Install a GitHub App on the intended GitHub.com repository with repository
+   Contents and Pull requests read/write permissions. Subscribe to pull request
+   events. Store its private key on the launcher host outside the repository
+   and the worker images. Install OpenSSL on that host.
+2. Copy `examples/github-publisher.json`. Enter the App ID, installation ID,
+   private key path and base branch. Set the named signing-secret variable to
+   the same random secret (at least 24 characters) as the App webhook. Route
+   HTTPS POST requests for `/webhooks/github` through your reverse proxy to
+   the launcher. The receiver checks the webhook HMAC and delivery ID.
+3. Start `python3 scripts/dev.py --hermes-coding /path/to/coding.json --github-publisher /path/to/publisher.json`.
+   The publisher gets repository-scoped installation credentials only when
+   the reviewer requests publication. Run a new coding task with this target
+   configured. Earlier evidence without a bound publication target is ineligible.
+4. Approve a passing candidate, then select **Open draft PR**. Both consoles
+   and **Outcomes** link to the PR. If the response is interrupted, retry the
+   same action. Its durable publication intent, deterministic branch and
+   GitHub PR lookup reconcile the original write. A changed target branch
+   requires a fresh pinned run and a new decision.
+
+The launcher coordinates workers using its hub database. Live controls and
+publication evidence are supported for the built-in Hermes coding template
+on the launcher-managed local and central runners. The external Fargate
+entry point and standalone shim do not provide this shared session channel.
+Checks in the setup view validate local prerequisites; the model connection
+and GitHub App permissions are exercised by their respective live operations.

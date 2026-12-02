@@ -295,6 +295,12 @@ def main():
                     assert not state["artifacts"]
                 else:
                     assert state["artifacts"][0]["artifact"]["tests_passed"] == (brief == "good patch")
+                if brief == "good patch":
+                    api(local, "/api/runs/"+run["id"]+"/stop", tokens["stranger"], {"attempt":1}, 404)
+                    assert review(state, "approve", base=local)["status"] == "completed"
+                    api(hub, "/api/runs/"+run["id"]+"/stop", tokens["admin"], {"attempt":1}, 409)
+            stopped = api(local, "/api/runs", tokens["admin"], dict(coding,brief="good patch"))
+            assert api(local, "/api/runs/"+stopped["id"]+"/stop", tokens["admin"], {"attempt":1})["status"] == "cancelled"
             r = at(launch("delivery", "local"), "review")
             api(hub, "/api/runs/" + r["id"], tokens["stranger"], status=404)
             assert (

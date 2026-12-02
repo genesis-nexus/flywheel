@@ -157,6 +157,7 @@ pub fn routes() -> Result<Router> {
         .route("/api/templates", post(forward))
         .route("/api/runs", post(forward))
         .route("/api/runs/{id}", get(forward))
+        .route("/api/runs/{id}/stop", post(forward))
         .route("/api/runs/{id}/decision", post(forward))
         .with_state(link))
 }

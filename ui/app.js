@@ -1,3 +1,4 @@
+import { codingAvailable, mountCoding, mountSetup } from "./assets/coding.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute } from "./assets/outcomes.js";
@@ -68,6 +69,7 @@ const states = {
   completed: "Completed",
   failed: "Failed",
   rejected: "Rejected",
+  cancelled: "Cancelled",
   budget_blocked: "Budget blocked",
 };
 const catalog = {
@@ -537,6 +539,11 @@ function launch(id) {
     <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
     <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
   );
+  if (id === "hermes-coding" && codingAvailable()) {
+    const setup = document.createElement("div");
+    $("#launch").prepend(setup);
+    mountSetup(setup,api);
+  }
   $("#launch").onchange = () => {
     $("#launch .primary").disabled = [...$("#launch").querySelectorAll("[data-step-runtime]")].some(el=>el.selectedOptions[0]?.disabled);
   };
@@ -579,11 +586,14 @@ function evidence(r) {
     )
     .join("");
 }
+let disposeCoding;
 function detail(id, force = false, supplied = null) {
   const r = supplied || state.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
   if (!r) return;
   const identity = JSON.stringify(r);
   if (!force && runId === id && lastRun === identity) return;
+  const pendingNote = runId === id ? document.querySelector("[data-coding-note]")?.value || "" : "";
+  disposeCoding?.();
   const saved = runId === id ? $("#decision textarea")?.value || "" : "";
   runId = id;
   lastRun = identity;
@@ -611,11 +621,14 @@ function detail(id, force = false, supplied = null) {
     ]
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
+    ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     <section><h3>Outcome evidence</h3>${evidence(r)}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span>Attempt ${g.attempt} · ${g.passed} / ${g.total} checks met${g.misses.length ? " · " + esc(g.misses.join(" · ")) : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small>${esc(stamp(e.at))} · ${esc(e.actor)}</small></li>`).join("")}</ol></details></div>`,
     "run",
   );
+  const coding = $("#coding-session");
+  if (coding) disposeCoding = mountCoding(coding,r,api,refresh,pendingNote);
 }
 async function refresh() {
   if (!token()) {

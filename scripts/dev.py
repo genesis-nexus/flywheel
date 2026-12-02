@@ -68,6 +68,8 @@ def main():
     )
     parser.add_argument("--hermes-coding", type=Path, metavar="PROFILE",
                         help="Enable the sandboxed Hermes coding workflow for one pinned repository")
+    parser.add_argument("--github-publisher", type=Path, metavar="PROFILE",
+                        help="Enable draft publication using a scoped GitHub App")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
@@ -75,6 +77,9 @@ def main():
     parser.add_argument("--intake-connections", type=Path,
                         help="Operator-owned JSON profiles for Jira, QMetry and GitHub")
     args = parser.parse_args()
+    if args.github_publisher and not args.hermes_coding:
+        parser.error("--github-publisher requires --hermes-coding")
+    coding_profile = None
     runtimes = list(dict.fromkeys(args.runtime))
     overrides = json.loads(args.adapters.read_text()) if args.adapters else {}
     try:
@@ -149,7 +154,7 @@ def main():
         if not shutil.which("docker"):
             parser.error("--hermes-coding requires Docker with Linux containers")
         from runner.hermes_coding import load_profile
-        load_profile(args.hermes_coding)
+        coding_profile = load_profile(args.hermes_coding)
         registry["hermes-coding"] = {
             "type": "hermes_coding", "charge_cents": 10,
             "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes-coding",
@@ -190,6 +195,10 @@ def main():
         os.environ,
         FLYWHEEL_SHIM_TOKEN=os.environ.get("FLYWHEEL_SHIM_TOKEN", creds["shim"]),
     )
+    from runner.console_service import CodingConsole
+    coding = CodingConsole(STATE/"hub.sqlite", coding_profile, args.github_publisher)
+    if coding.publisher:
+        common.pop(coding.publisher.cfg["webhook_secret_env"], None)
     for profile in profiles.values():
         common.pop(profile["token_env"],None)
     procs = []
@@ -207,7 +216,10 @@ def main():
             for route in shim_routes:
                 command.extend(["--enable", route])
             if args.hermes_coding:
-                command.extend(["--coding-profile", str(args.hermes_coding.resolve())])
+                command.extend(["--coding-profile", str(args.hermes_coding.resolve()),
+                                "--session-db", str(STATE/"hub.sqlite")])
+                if coding.publisher:
+                    command.extend(["--publication-base", coding.publisher.cfg["base_branch"]])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
             start(command)
@@ -240,7 +252,7 @@ def main():
                 raise SystemExit("Service readiness timed out.")
         intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal)
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
-            servers.append(gateway(port,backend,intake))
+            servers.append(gateway(port,backend,intake,coding))
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         print(
             "Local developer     " + local + "/#token=" + creds["developer"], flush=True

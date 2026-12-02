@@ -49,3 +49,12 @@ CREATE TABLE IF NOT EXISTS resources (
 INSERT OR IGNORE INTO resources VALUES
  ('prompt-evidence-v1','prompt-evidence',1,'prompt','Evidence brief','Explain the objective, deliverable, and evidence. Identify anything that still needs verification.',0,'Flywheel'),
  ('skill-review-v1','skill-review',1,'skill','Review checklist','Check the proposed change against its acceptance criteria. Cite the supporting evidence and call out gaps.',0,'Flywheel');
+
+-- Committed in the same transaction as the named reviewer's final approval.
+CREATE TABLE IF NOT EXISTS coding_signoffs (
+    run TEXT PRIMARY KEY REFERENCES runs(id),
+    attempt INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    evidence_id TEXT,
+    reviewer TEXT NOT NULL
+);
