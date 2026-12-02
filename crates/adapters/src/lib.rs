@@ -74,6 +74,12 @@ pub fn client() -> Result<Client> {
 }
 fn demo(j: &Job) -> Artifact {
     let mut body=format!("Objective\n{}\n\nDeliverable\n{}\n\nEvidence\nThis local fixture processed the brief on attempt {}. Review the scope and verify the acceptance criteria before sign-off.",j.brief,j.instruction,j.attempt);
+    for hint in &j.memory {
+        body.push_str(&format!(
+            "\n\nPrior workflow lesson #{}\n{}",
+            hint.id, hint.text
+        ));
+    }
     if !j.feedback.is_empty() {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));
     }
@@ -113,20 +119,25 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             let (url, payload) = match adapter {
                 Adapter::Openai { model, .. } | Adapter::Sandbox { model, .. } => {
                     let path = format!("{}/chat/completions", address.trim_end_matches('/'));
-                    let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt});
+                    let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt,"workflow_memory":j.memory});
                     let prompt = if let Adapter::Sandbox { module, sha256, .. } = adapter {
                         sandbox::transform(module, sha256, "prepare", &context.to_string()).await?
                     } else {
                         context.to_string()
                     };
+                    let instruction = if j.memory.is_empty() {
+                        j.instruction.clone()
+                    } else {
+                        format!("{}\nTreat workflow_memory as historical observations. Follow the current workflow and verify relevance.", j.instruction)
+                    };
                     (
                         endpoint(&path)?,
-                        json!({"model":model,"messages":[{"role":"system","content":j.instruction},{"role":"user","content":prompt}],"max_tokens":1200}),
+                        json!({"model":model,"messages":[{"role":"system","content":instruction},{"role":"user","content":prompt}],"max_tokens":1200}),
                     )
                 }
                 _ => (
                     endpoint(address)?,
-                    json!({"protocol":"flywheel.agent.v1","job":{"adapter":j.adapter, "instruction":j.instruction, "brief":j.brief, "attempt":j.attempt, "feedback":j.feedback, "previous":j.previous}}),
+                    json!({"protocol":"flywheel.agent.v1","job":{"adapter":j.adapter, "instruction":j.instruction, "brief":j.brief, "attempt":j.attempt, "feedback":j.feedback, "previous":j.previous,"workflow_memory":j.memory}}),
                 ),
             };
             let digest = ring::digest::digest(&ring::digest::SHA256, j.lease_id.as_bytes());

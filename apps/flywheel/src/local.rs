@@ -143,6 +143,8 @@ pub fn routes() -> Result<Router> {
         .route("/api/identity/grants", post(forward))
         .route("/api/identity/grants/{id}/revoke", post(forward))
         .route("/api/resources", get(forward).post(forward))
+        .route("/api/memory/{template}", get(forward))
+        .route("/api/memory/{template}/{id}/retire", post(forward))
         .route("/api/outcomes", get(forward))
         .route("/api/builds", get(forward))
         .route("/api/builds/{id}", get(forward))

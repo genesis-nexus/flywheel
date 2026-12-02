@@ -6,6 +6,8 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
+    #[serde(default)]
+    pub memory: bool,
     pub name: String,
     pub description: String,
     pub steps: Vec<Step>,
@@ -191,7 +193,16 @@ pub struct Run {
     pub events: Vec<Event>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryHint {
+    pub id: i64,
+    pub text: String,
+    pub source_run: String,
+    pub observations: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<MemoryHint>,
     pub run_id: String,
     pub lease_id: String,
     pub adapter: String,
@@ -350,6 +361,7 @@ impl Run {
         }
         let lease_id = Uuid::new_v4().to_string();
         let job = Job {
+            memory: Vec::new(),
             run_id: self.id.clone(),
             lease_id: lease_id.clone(),
             adapter: adapter.clone(),
