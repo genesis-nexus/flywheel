@@ -50,3 +50,9 @@ Cosine search uses exact comparisons within the indexed scope and embedding gene
 ## Verification
 
 The `workflow-memory` CI job starts a real PostgreSQL/pgvector service and uses a deterministic embedding endpoint. It drives the hub and local relay through correction, approval, recall, isolation, degraded service and retirement. To run the same check, build the Flywheel binary, install the memory requirements and set `FLYWHEEL_MEMORY_DSN` to a test database before running `python tests/workflow_memory.py`.
+
+## Repository build feedback
+
+Enable workflow memory on a repository-build template and use that saved template in Jira intake. The assigned reviewer can enter a note for future builds when approving the validated draft revision. The hub stages the note with the reviewed head, base, draft identity, contract digest and regression proofs. The outbox checks the completed run, current head, approved decision, confirmed delivery and matching proofs again before publication. An unresolved draft, failed validation, rejection or superseded head cannot supply a new lesson. The lesson source records the original revision even if the draft changes later.
+
+An active, owner- and target-authorized build worker can request up to five hints (2,400 bytes of text total) for its saved template and producing step. The native supervisor makes them available to the configured build command in `/work/reviewer-notes.json`, outside the checkout. This file contains lesson IDs and plain text. An unavailable memory service yields an empty context. Retirement uses the existing lesson controls in either console. Hosted memory and hub services must point to the same orchestration database and space. Vector retrieval continues to use its own database configuration.

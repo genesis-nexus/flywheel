@@ -16,6 +16,7 @@ from intake.store import db
 from memory.service import listener
 from memory.store import Memory
 from smoke import api
+from build_backend import FakeDocker
 
 ROOT=build_pilot.ROOT
 TRACE=json.loads((ROOT/"contracts/build-v1/examples/retry-exchange.json").read_text())
@@ -39,7 +40,7 @@ class BuildMemory(unittest.TestCase):
         path=pilot.profile.parent/"hub.sqlite"
         memory=Memory(path,dsn,"build-"+secrets.token_hex(8),SimpleNamespace(space="fixture",vector=lambda _: "[1,0,0]"))
         memory.migrate()
-        service.build_recall,service.page=memory.build_recall,memory.page
+        service.build_recall,service.page,service.retire=memory.build_recall,memory.page,memory.retire
         workflow=json.loads((ROOT/"templates/repository-build.json").read_text())
         workflow["memory"]=True
         template=api(pilot.hub,"/api/templates",pilot.owner,workflow)["id"]
@@ -52,7 +53,9 @@ class BuildMemory(unittest.TestCase):
             def read(cfg,spec):
                 return list(build_pilot.jira(cfg,spec,"fixture",lambda *args:page))
             with patch("intake.service.collect",read):
+                issue["fields"]["status"]["name"]="In progress"
                 src=pilot.intake.create(actor,dict(pilot.spec,template=tid),False)["id"]
+                issue["fields"]["status"]["name"]="Ready"
                 pilot.intake.pull(actor,src)
             item=next(i for i in pilot.intake.state(actor)["items"] if i["source"]==src and i["state"]=="review")
             pilot.intake.action(actor,"accept",dict(source=src,id=item["id"],brief=item["brief"],revision=item["revision"]))
@@ -124,15 +127,33 @@ class BuildMemory(unittest.TestCase):
         other=admit(12,tid=twin)["identity"]["operation_id"]
         self.assertEqual(pilot.link.call("/api/worker/builds/"+other+"/memory"),[])
         api(pilot.hub,route,pilot.member,status=401)
+        payloads=[]
+        class Recorder(FakeDocker):
+            def execute(self,name,config,payload):
+                payloads.append(payload)
+                return super().execute(name,config,payload)
+        sandbox=Recorder()
+        class Backend(build_pilot.Supervisor):
+            def __init__(self,config,grant):
+                super().__init__(config,grant,docker=sandbox)
+        worker=build_pilot.Worker(pilot.cfg,pilot.link,None,Backend)
+        def run_native(op):
+            for _ in range(12):
+                job=next(j for j in pilot.link.jobs() if j["submit"]["identity"]["operation_id"]==op)
+                worker.tick(job)
+                if api(pilot.hub,"/api/builds/"+op,pilot.owner)["lane"]=="Done":
+                    return
+            self.fail("Native worker failed to finish")
+        run_native(fresh)
+        self.assertEqual(payloads[-1]["memory"],[{"id":rows[0]["id"],"text":note}])
         api(pilot.hub,"/api/memory/"+template+"/"+str(rows[0]["id"])+"/retire",pilot.owner,{})
-        self.assertEqual(pilot.link.call(route),[])
+        last=admit(13)["identity"]["operation_id"]
+        self.assertEqual(pilot.link.call("/api/worker/builds/"+last+"/memory"),[])
         http.shutdown()
         http.server_close()
-        self.assertEqual(pilot.link.call(route),[])
-        # Exercise actual build progress and completion on the same offline memory service.
-        last=admit(13)
-        prepare(last,"approved","Retain the original acceptance criterion.")
-        self.assertEqual(api(pilot.hub,"/api/builds/"+last["identity"]["operation_id"],pilot.owner)["lane"],"Done")
+        run_native(last)
+        self.assertNotIn("memory",payloads[-1])
+
 
     def test_sqlite(self):
         self.exercise()

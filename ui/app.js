@@ -542,7 +542,7 @@ async function showMemory(template, lesson = null, before = null) {
     if (token() !== current) return;
     const workflow = state.templates.find(t => t.id === template)?.workflow;
     const rows = data.items.map(item => lesson
-      ? `<article><p>${esc(item.text)}</p><small>Run ${esc(item.run_id)} · Attempt ${item.attempt} · ${esc(item.kind.replaceAll("_"," "))}</small></article>`
+      ? `<article><p>${esc(item.text)}</p><small>Run ${esc(item.run_id)} · Attempt ${item.attempt} · ${esc(item.kind.replaceAll("_"," "))}</small>${item.build ? `<p>Draft ${esc(item.build.repository)}#${esc(item.build.draft_pr)} · <code>${esc(item.build.head_sha)}</code></p>` : ""}</article>`
       : `<article><h3>${esc(workflow?.steps[item.step]?.name ?? "Agent step")}</h3><p>${esc(item.text)}</p>
          <div class="actions">${btn("memory-sources",item.observations+" source"+(item.observations===1?"":"s"),item.id)}${btn("memory-retire","Retire lesson",item.id)}</div></article>`);
     modal(lesson ? "Lesson sources" : "Workflow memory", `<div data-memory-template="${esc(template)}" data-lesson="${lesson ?? ""}">

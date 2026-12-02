@@ -354,6 +354,11 @@ async fn build_recall(
     if s.last_seq != 0 || s.cancellation.is_some() || s.deadline <= now() || s.outcome.is_some() {
         return Ok(Json(json!([])));
     }
+    let run = super::identity::scoped_run(&h, &id, &u.id, false, Some(&target))
+        .map_err(|_| unavailable())?;
+    if !run.workflow.memory || run.template_id.is_none() {
+        return Ok(Json(json!([])));
+    }
     let request = json!({"run":id,"owner":u.id,"target":target,"attempt":s.attempt});
     let value = broker
         .call("build-recall", request)

@@ -103,6 +103,8 @@ jobs:
       - run: rustup toolchain install 1.90.0 --profile minimal
       - run: cargo +1.90.0 build --locked
       - run: python -m pip install -r memory/requirements.txt
-      - run: python tests/workflow_memory.py
+      - run: |
+          python tests/workflow_memory.py
+          python tests/build_memory.py
         env:
           FLYWHEEL_MEMORY_DSN: postgresql://postgres:fixture@127.0.0.1:5432/memory_test

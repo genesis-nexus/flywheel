@@ -87,8 +87,7 @@ class Memory:
                 with self.pg() as db:
                     for row in rows:
                         self.observe(db, row)
-                with hub:
-                    hub.executemany("DELETE FROM workflow_memory_outbox WHERE id=?", [(r["id"],) for r in rows])
+                hub.executemany("DELETE FROM workflow_memory_outbox WHERE id=?", [(r["id"],) for r in rows])
             return len(rows)
 
     def index_one(self):
