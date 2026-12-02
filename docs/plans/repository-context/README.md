@@ -2,7 +2,7 @@
 
 Feature branch `feature/repository-context-benchmark` starts at `92e8bb4188d06b38240f397b3fdd32bdd7fbb8ed` on `integration/repository-builds`. [GitHub task tracker](https://github.com/genesis-nexus/flywheel/issues/19) · [Benchmark design and acceptance criteria](benchmark.md)
 
-**RC02 implementation.** The map and SQLite modes run through the same CAL-7 harness. The [export and query contract](export-v1.md) defines the input for the HelixDB adapter. The [RC01 handoff](handoffs/RC01.md) records the original control.
+**Latest checkpoint.** [RC02 verification and RC03 pickup](handoffs/RC02.md). The map and SQLite modes run through the same CAL-7 harness. The [export and query contract](export-v1.md) defines the input for the HelixDB adapter. The [RC01 handoff](handoffs/RC01.md) records the original control.
 
 | Task | Scope | Dependency |
 | --- | --- | --- |
