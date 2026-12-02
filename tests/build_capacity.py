@@ -2,7 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
-import sqlite3
+import os
+import uuid
+from unittest.mock import patch
 import sys
 import tempfile
 import threading
@@ -12,6 +14,7 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"infra/fargate"))
 from capacity import Capacity
 from dispatch import plan
+from intake.store import db as authority
 
 
 class ECS:
@@ -42,11 +45,23 @@ class ECS:
 
 class PhysicalCapacity(unittest.TestCase):
     def test_race_and_delayed_settlement(self):
+        dsn=os.environ.get("FLYWHEEL_TEST_PG_DSN")
+        if dsn:
+            from db import shared
+            scope="capacity-"+str(uuid.uuid4())
+            env=patch.dict(os.environ,FLYWHEEL_ORCHESTRATION_DSN=dsn,FLYWHEEL_ORCHESTRATION_SPACE=scope)
+            env.start()
+            self.addCleanup(env.stop)
+            shared.initialize(None)
+            def release():
+                with shared.connection() as pg:
+                    pg.execute(f"DELETE FROM {shared.TABLE} WHERE space=%s",(scope,))
+            self.addCleanup(release)
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"hub.sqlite"
             config=dict(cluster="fixture",task_definition="pinned:1",physical_slots=1,owner="ada",
                         max_starts=2,max_task_seconds=180,subnets=["private"],security_groups=["worker"])
-            with sqlite3.connect(path) as db:
+            with authority(path) as db:
                 db.execute("CREATE TABLE build_assignments(operation,owner,run_id,state)")
                 db.execute("INSERT INTO build_assignments VALUES(?,?,?,?)",("op","ada","job",json.dumps({"outcome":"verified_draft_pr"})))
             job=dict(id="job",cursor=0,attempt=1,owner="ada",created_at=90)
