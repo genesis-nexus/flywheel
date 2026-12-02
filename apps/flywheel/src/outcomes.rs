@@ -74,6 +74,7 @@ pub fn index(tx: &Transaction<'_>, run: &Run, from: usize) -> Result<()> {
 
 pub fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("pr_checks/schema.sql"))?;
     let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == 0 {
         {

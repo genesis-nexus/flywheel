@@ -38,6 +38,7 @@ jobs:
           python tests/build_fixture.py
           python tests/build_delivery.py
           python tests/build_pilot.py
+          python tests/build_followups.py
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Linux'
         with:
