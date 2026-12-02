@@ -77,3 +77,7 @@ This is a single-workspace, single-hub development scaffold. The hub has config-
 Start the two consoles with `python3 scripts/dev.py`. Open **Work intake** in the top bar for the live task board. Status columns show build progress, with swimlanes by workflow or repository. Open a card to manage a hold, review a brief or decide an approval. Choose **Sources** to connect a feed, or use **Configure intake** on a workflow. Direct uploads work without provider credentials. Install the optional file readers with `python3 -m pip install -r intake/requirements.txt` for Office, PDF and image support. For token-backed feeds, pass `--intake-connections path/to/connections.json`. The launcher owns the scheduler and both console gateways. Use the launcher to enable intake.
 
 See [Work intake setup](docs/Work-Intake-Setup.md) for provider profiles, scheduling, build routing and recovery.
+
+## Workflow memory
+
+Opt a saved template into memory under **Customize → Workflow settings**. Successful corrections and reviewer notes can then help the same owner's agent step on a later run. The control plane combines a bounded set of reinforced lessons with lexical and semantic search in PostgreSQL/pgvector. [Set up workflow memory and an embedding endpoint](docs/Workflow-Memory.md).
