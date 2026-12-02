@@ -63,14 +63,12 @@ pub(super) fn launch_build(
         let mut run=Run::new(workflow,u.id.clone(),reviewer.into(),target,brief.into(),now())?;
         run.id=id.clone();run.template_id=Some(template);
         write(tx,&run)?;
-        let inputs=json!({"principal":u.id,"reviewer":reviewer,"run_id":id,"step_id":"fix","repository":profile["repository"],
+        let inputs=json!({"principal":u.id,"run_id":id,"step_id":"fix","repository":profile["repository"],
             "source_id":format!("jira/{}",source["evidence"]["issue"].as_str().context("Missing Jira issue")?),
             "source_revision":source["revision"],"base_ref":profile["base_ref"],"base_sha":profile["base_sha"],
             "runtime_digest":profile["image"],"backend_id":"pilot-native","criteria":criteria,
             "contract_digest":canonical_digest(&json!(criteria))?,"budget_cents":cap,
             "evidence_audience":{"owner":u.id,"reviewer":reviewer},"publication_audience":profile["publication_audience"]});
-        let mut inputs=inputs;
-        inputs.as_object_mut().unwrap().remove("reviewer");
         let identity=json!({"operation_id":id,"input_digest":canonical_digest(&inputs)?,"principal":u.id,"repository":inputs["repository"],"backend_id":"pilot-native"});
         let submit=json!({"protocol":"flywheel.build.v1","kind":"submit","identity":identity,"inputs":inputs});
         Store::admit_build_tx(tx,u,Authority::Native,&submit,now()+1800)?;
@@ -127,7 +125,7 @@ pub(crate) fn projection(tx: &Transaction<'_>, actor: &str, id: &str) -> Result<
         "publication_audience":i["publication_audience"],"base_sha":i["base_sha"],"head_sha":if stale{json!(observed)}else{s["head_sha"].clone()},
         "validation":if stale{None}else{s["proofs"].as_object().and_then(|p|p.values().next())},
         "decision":{"reviewer":i["evidence_audience"]["reviewer"],"state":decision,"head_sha":if head.is_empty(){Value::Null}else{json!(head)}},
-        "lane":lane,"status":if stale{"validation_required"}else{status},"draft_pr_number":s["receipts"]["draft_pr"]["draft_pr_number"],
+        "lane":lane,"status":if stale{"validation_required"}else{status},"draft_pr_number":if stale {Value::Null} else {s["receipts"]["draft_pr"]["draft_pr_number"].clone()},
         "operator_action":action});
     if owner {
         for k in ["source_id", "source_revision"] {
@@ -255,7 +253,7 @@ async fn update(
                 let head=state["head_sha"].as_str().context("No head")?;
                 let observed=msg["head_sha"].as_str().context("Missing observed head")?;
                 let old:String=tx.query_row("SELECT decision FROM build_decisions WHERE operation=?",[&id],|r|r.get(0))?;
-                let decision=if head!=observed || old=="stale" {"stale"} else {match old.as_str(){"unavailable"=>"pending","requested_approved"=>"approved","requested_rejected"=>"rejected",s=>s}};
+                let decision=if msg["matches"]==false || head!=observed || old=="stale" {"stale"} else {match old.as_str(){"unavailable"=>"pending","requested_approved"=>"approved","requested_rejected"=>"rejected",s=>s}};
                 tx.execute("UPDATE build_decisions SET head=?,decision=?,observed=? WHERE operation=?",params![head,decision,observed,id])?;
                 run.status=match decision{"approved"=>Status::Completed,"rejected"|"stale"=>Status::Rejected,_=>Status::Review};
                 run.cursor=if decision=="approved"{run.workflow.steps.len()}else{2};

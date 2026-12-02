@@ -536,6 +536,11 @@ function launch(id) {
   const t = state.templates.find((x) => x.id === id);
   if (!t || !canStart()) return;
   const w = t.workflow;
+  if (w.steps.some(s => s.adapter === "pilot-native")) {
+    modal("Configure repository build",`<p>Choose a Jira defect and confirm its criteria and destination in work intake.</p>
+      <a class="primary" href="/intake?workflow=${encodeURIComponent(id)}">Open work intake</a>`,"launch");
+    return;
+  }
   const reviewers = [...state.reviewers].sort(
     (a, b) => Number(b === state.user.id) - Number(a === state.user.id),
   );

@@ -192,15 +192,32 @@ async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
         .filter(|v| v.role.review())
         .map(|v| v.id.as_str())
         .collect::<Vec<_>>();
-    let adapters = h
+    let mut adapters = h
         .config
         .adapters
         .iter()
-        .map(|(id, a)| (id, a.charge()))
+        .map(|(id, a)| (id.clone(), a.charge()))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let profile: Option<Value> = env::var_os("FLYWHEEL_BUILD_PROFILE")
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let mut templates = h.store.templates().map_err(db_error)?;
+    if let Some(p) = profile.filter(|p| p["enabled"] == true && p["principal"] == u.id) {
+        adapters.insert(
+            "pilot-native".into(),
+            serde_json::from_value(p["budget_cents"].clone()).map_err(bad)?,
+        );
+    } else {
+        templates.retain(|t| {
+            !t.workflow
+                .steps
+                .iter()
+                .any(|s| matches!(s,Step::Agent{adapter,..} if adapter=="pilot-native"))
+        });
+    }
     Ok(Json(
         json!({"user":{"id":u.id,"role":u.role,"has_central":u.central_token.is_some(),"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
-        "templates":h.store.templates().map_err(db_error)?,"runs":history["runs"],"before":history["before"],"approvals":approvals,"reviewers":users,"adapters":adapters}),
+        "templates":templates,"runs":history["runs"],"before":history["before"],"approvals":approvals,"reviewers":users,"adapters":adapters}),
     ))
 }
 #[derive(Deserialize)]

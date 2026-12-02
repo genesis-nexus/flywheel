@@ -84,7 +84,7 @@ class Worker:
             self.hub.update(op,"event",event=frame)
         if state["outcome"]=="verified_draft_pr":
             observed=self.publish(op,"observe")
-            self.hub.update(op,"observed",head_sha="unavailable" if observed.get("conflict") else observed["head_sha"])
+            self.hub.update(op,"observed",head_sha=observed["head_sha"],matches=not observed.get("conflict",False))
             return
         if state["outcome"] in ("cancelled","no_change","failed"):
             self.hub.update(op,"observed",head_sha="")
@@ -94,6 +94,9 @@ class Worker:
             effect=next((k for k in ("branch_push","draft_pr") if receipts.get(k,{}).get("status")!="confirmed"),None)
             if effect is None:
                 commit(event("outcome",status="verified_draft_pr",head_sha=state["head_sha"],reason="Draft and branch verified"))
+                return
+            if receipts.get(effect,{}).get("status") in ("unresolved","conflict") and state["outcome"]!="awaiting_reconciliation":
+                commit(event("outcome",status="awaiting_reconciliation",head_sha=state["head_sha"],reason="Publisher observation pending"))
                 return
             receipt=self.publish(op,effect)
             old=receipts.get(effect)
@@ -112,8 +115,11 @@ class Worker:
                 backend.exchange(submit)
                 journal=backend.exchange(lookup)
             if state["cancellation"] and not state["cancel_ack"]:
-                backend.exchange(dict(protocol="flywheel.build.v1",kind="cancel",identity=identity,reason=state["cancellation"]))
+                ack=backend.exchange(dict(protocol="flywheel.build.v1",kind="cancel",identity=identity,reason=state["cancellation"]))[0]
                 journal=backend.exchange(lookup)
+                if ack["kind"]=="cancel_ack" and ack["seq"] < seq:
+                    commit(event("cancel_ack",disposition=ack["disposition"]))
+                    return
             for frame in journal[1:]:
                 if frame["seq"]==seq:
                     commit(frame)
