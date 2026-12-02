@@ -87,7 +87,7 @@ class Identity(unittest.TestCase):
                     api(base,"/api/builds/"+op+suffix,pilot.member,status=404)
                 api(base,"/api/builds/"+op+"/events",pilot.reviewer,status=404)
                 api(pilot.hub,"/api/worker/builds/"+op,second["token"],{"action":"observed","head_sha":"1"*40},403)
-                api(pilot.hub,"/api/publisher/builds/"+op,publisher["token"],{"action":"renew"},403)
+                api(pilot.hub,"/api/publisher/builds/"+op,publisher["token"],{"action":"renew","event":{"kind":"effect_receipt"}},403)
                 state=api(base,"/api/intake/board",pilot.owner)
                 self.assertEqual(state[0]["run"],op)
                 self.assertEqual(api(base,"/api/intake/board",pilot.member),[])

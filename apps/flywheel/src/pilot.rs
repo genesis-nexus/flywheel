@@ -235,8 +235,11 @@ async fn update(
 ) -> Api<Value> {
     let u = principal(&h, &headers, true)?;
     if env::var_os("FLYWHEEL_IDENTITY_PROFILE").is_some() {
-        let publishes = msg["event"]["kind"] == "effect_receipt"
-            || (msg["action"] == "observed" && msg["head_sha"] != "");
+        let publishes = match msg["action"].as_str() {
+            Some("event") => msg["event"]["kind"] == "effect_receipt",
+            Some("observed") => msg["head_sha"].as_str().is_some_and(|v| !v.is_empty()),
+            _ => false,
+        };
         let publisher = headers
             .get("x-flywheel-internal-scope")
             .is_some_and(|s| s == "publisher");
