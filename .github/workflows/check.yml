@@ -32,6 +32,8 @@ jobs:
         env:
           FLYWHEEL_TEST_TRACE: repository-build-trace.json
         run: |
+          python -m pip install cryptography
+          python tests/build_identity.py
           python tests/build_contract.py
           python tests/build_fixture.py
           python tests/build_delivery.py

@@ -12,6 +12,11 @@ from delivery import Publisher
 from github import GitHub
 
 
+class PublisherHub(Hub):
+    def call(self,path,body=None):
+        return super().call(path.replace("/api/worker/", "/api/publisher/", 1),body)
+
+
 class Service:
     def __init__(self,hub,cfg,provider):
         self.hub,self.cfg,self.provider=hub,cfg,provider
@@ -27,7 +32,10 @@ class Service:
             raise ValueError("Authorized intent required")
         if action=="observe":
             fresh=self.provider.lookup_pr(intent["repository"],op,intent["base_ref"],intent["base_sha"],intent["head_ref"],intent["head_sha"])
-            if fresh and fresh.get("status")=="confirmed" and fresh.get("number")==state["receipts"]["draft_pr"]["draft_pr_number"]:
+            if (fresh and fresh.get("status")=="confirmed" and fresh.get("draft") is True
+                and fresh.get("operation")==op and fresh.get("number")==state["receipts"]["draft_pr"]["draft_pr_number"]
+                and all(fresh.get(k)==intent[k] for k in ("repository","base_ref","base_sha","head_ref","head_sha"))
+                and self.provider.observe_branch(intent["repository"],intent["head_ref"])==intent["head_sha"]):
                 return {"head_sha":intent["head_sha"]}
             return {"head_sha":self.provider.observe_branch(intent["repository"],intent["head_ref"]) or "unavailable",
                     "conflict":True}
@@ -63,7 +71,8 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("profile",type=Path)
     cfg=json.loads(parser.parse_args().profile.read_text())
-    hub=Hub(os.environ["FLYWHEEL_CENTRAL_URL"],os.environ["FLYWHEEL_WORKER_TOKEN"])
+    hub=PublisherHub(os.environ["FLYWHEEL_CENTRAL_URL"],os.environ.get("FLYWHEEL_PUBLICATION_GRANT") or os.environ.get("FLYWHEEL_WORKER_TOKEN",""),
+                     os.environ.get("FLYWHEEL_PUBLICATION_GRANT_FILE"))
     provider=GitHub(cfg["repository"],cfg["repository_id"],cfg["bot_login"],os.environ["FLYWHEEL_PUBLISHER_TOKEN"],cfg["object_store"])
     service=Service(hub,cfg,provider)
     class Handler(socketserver.StreamRequestHandler):
@@ -71,6 +80,14 @@ def main():
             try:
                 req=json.loads(self.rfile.readline(2048))
                 reply=service.dispatch(req["operation"],req["action"])
+                if req["action"]=="observe":
+                    hub.update(req["operation"],"observed",head_sha=reply["head_sha"],matches=not reply.get("conflict",False))
+                else:
+                    job=next(j for j in hub.jobs() if j["submit"]["identity"]["operation_id"]==req["operation"])
+                    prior=job["state"]["receipts"].get(req["action"])
+                    if not prior or any(prior[k]!=reply[k] for k in ("status","operator_action","draft_pr_number")):
+                        hub.update(req["operation"],"event",event=reply)
+                reply={"recorded":True}
             except Exception:
                 reply={"error":"Reconcile publication"}
             self.wfile.write(canonical(reply).encode()+b"\n")

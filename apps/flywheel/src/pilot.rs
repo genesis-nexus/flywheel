@@ -16,6 +16,9 @@ pub fn routes() -> Router<Hub> {
         .route("/api/builds/{id}/artifact", get(artifact))
         .route("/api/builds/{id}/cancel", post(cancel))
         .route("/api/builds/{id}/decision", post(decision))
+        .route("/api/publisher/builds", get(queue))
+        .route("/api/publisher/builds/{id}/journal", get(worker_journal))
+        .route("/api/publisher/builds/{id}", post(update))
         .route("/api/worker/builds", get(queue))
         .route("/api/worker/builds/{id}/journal", get(worker_journal))
         .route("/api/worker/builds/{id}", post(update))
@@ -211,6 +214,15 @@ async fn queue(State(h): State<Hub>, headers: HeaderMap) -> Api<Vec<Value>> {
         let mut jobs=vec![];
         for row in stmt.query_map(params![u.id,target],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?{
             let (sub,state,decision)=row?;
+            if headers.get("x-flywheel-internal-scope").is_some_and(|v|v=="publisher"){
+                let s:Value=serde_json::from_str(&state)?;
+                if s["intent"].is_null(){continue;}
+                let submit:Value=serde_json::from_str(&sub)?;
+                jobs.push(json!({"submit":{"identity":submit["identity"],"inputs":{"principal":u.id,"base_ref":submit["inputs"]["base_ref"]}},
+                    "state":{"intent":s["intent"],"head_sha":s["head_sha"],"proofs":!s["proofs"].as_object().is_none_or(|v|v.is_empty()),
+                    "receipts":s["receipts"],"last_seq":s["last_seq"],"cancellation":s["cancellation"]}}));
+                continue;
+            }
             jobs.push(json!({"submit":serde_json::from_str::<Value>(&sub)?,"state":serde_json::from_str::<Value>(&state)?,"decision":decision}));
         } Ok(jobs)
     }).map(Json).map_err(db_error)
@@ -222,6 +234,19 @@ async fn update(
     Json(msg): Json<Value>,
 ) -> Api<Value> {
     let u = principal(&h, &headers, true)?;
+    if env::var_os("FLYWHEEL_IDENTITY_PROFILE").is_some() {
+        let publishes = match msg["action"].as_str() {
+            Some("event") => msg["event"]["kind"] == "effect_receipt",
+            Some("observed") => msg["head_sha"].as_str().is_some_and(|v| !v.is_empty()),
+            _ => false,
+        };
+        let publisher = headers
+            .get("x-flywheel-internal-scope")
+            .is_some_and(|s| s == "publisher");
+        if publishes != publisher {
+            return Err(denied());
+        }
+    }
     let target = worker_target(u, &headers);
     let key = identity(&h, &u.id, &id, Some(&target)).map_err(|_| unavailable())?;
     match msg["action"].as_str() {
@@ -250,6 +275,7 @@ async fn update(
             let status=state["outcome"].as_str().context("No backend outcome")?;
             if status=="awaiting_reconciliation"{return Ok(());}
             if status=="verified_draft_pr" {
+                ensure!(env::var_os("FLYWHEEL_IDENTITY_PROFILE").is_none() || headers.get("x-flywheel-internal-scope").is_some_and(|v|v=="publisher"),"Publisher observation required");
                 let head=state["head_sha"].as_str().context("No head")?;
                 let observed=msg["head_sha"].as_str().context("Missing observed head")?;
                 let old:String=tx.query_row("SELECT decision FROM build_decisions WHERE operation=?",[&id],|r|r.get(0))?;
@@ -280,6 +306,14 @@ async fn worker_journal(
         identity(&h, &u.id, &id, Some(&worker_target(u, &headers))).map_err(|_| unavailable())?;
     h.store
         .build_events(&key, 0, 10000)
-        .map(Json)
+        .map(|mut rows| {
+            if headers
+                .get("x-flywheel-internal-scope")
+                .is_some_and(|v| v == "publisher")
+            {
+                rows.retain(|e| e["kind"] == "publish_intent");
+            }
+            Json(rows)
+        })
         .map_err(db_error)
 }

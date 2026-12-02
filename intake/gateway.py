@@ -43,8 +43,9 @@ def gateway(port, backend, intake):
                     auth = self.headers.get("Authorization","")
                     if path.startswith("/api/intake/origin/") and self.command == "GET":
                         receipt = path.rsplit("/",1)[1]
+                        user = intake.user(auth[7:] if auth.startswith("Bearer ") else "",read_board=True)
                         with db(intake.path) as c:
-                            row = c.execute("SELECT run,snapshot,actor,template,brief FROM intake_dispatch WHERE id=? AND run IS NOT NULL",(receipt,)).fetchone()
+                            row = c.execute("SELECT run,snapshot,actor,template,brief FROM intake_dispatch WHERE id=? AND owner=? AND run IS NOT NULL",(receipt,user["id"])).fetchone()
                         if not row:
                             raise PermissionError("Run unavailable")
                         # Delegate the evidence read to the same ACL as its run.
