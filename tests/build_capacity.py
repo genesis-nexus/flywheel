@@ -96,7 +96,20 @@ class PhysicalCapacity(unittest.TestCase):
             first.reconcile(ecs,401)
             self.assertEqual(len(ecs.tasks),2)
             self.assertIsNone(peer.reserve(job,args,402))
-            self.assertTrue(foreign.reserve(other,args,403))
+            foreign_token=foreign.reserve(other,args,403)
+            self.assertTrue(foreign_token)
+            ecs.drop=True
+            with self.assertRaises(TimeoutError):
+                foreign.reconcile(ecs,403)
+            foreign.reconcile(ecs,1104)
+            self.assertEqual(foreign.metrics(1104)["unresolved_age_seconds"],[701])
+            self.assertEqual(len(ecs.tasks),3)
+            with self.assertRaises(ValueError):
+                foreign.recover_arn(ecs,foreign_token,ecs.tasks[token]["taskArn"])
+            ecs.tasks[foreign_token]["lastStatus"]="STOPPED"
+            foreign.recover_arn(ecs,foreign_token,ecs.tasks[foreign_token]["taskArn"])
+            foreign.reconcile(ecs,1105)
+            self.assertEqual(foreign.metrics(1105)["active"],0)
             entries=[dict(kind="provider",record="usage-1",token=token,cents=8),
                      dict(kind="infrastructure",record="aws-1",token=second,cents=3)]
             first.settle(entries)
