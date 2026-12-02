@@ -129,7 +129,7 @@ fn field<'a>(value: &'a Value, name: &str) -> Result<&'a str> {
         .with_context(|| format!("Missing {name}"))
 }
 
-fn canonical_digest(value: &Value) -> Result<String> {
+pub(crate) fn canonical_digest(value: &Value) -> Result<String> {
     // FW01 inputs use ASCII object keys, strings and unsigned integers.
     let mut canonical = value.clone();
     canonical.sort_all_objects();
@@ -180,6 +180,16 @@ impl Store {
         submission: &Value,
         deadline: u64,
     ) -> Result<Admission> {
+        self.tx(|tx| Self::admit_build_tx(tx, user, authority, submission, deadline))
+    }
+
+    pub(crate) fn admit_build_tx(
+        tx: &Transaction<'_>,
+        user: &User,
+        authority: Authority,
+        submission: &Value,
+        deadline: u64,
+    ) -> Result<Admission> {
         ensure!(
             submission["protocol"] == "flywheel.build.v1" && submission["kind"] == "submit",
             "Unsupported build submit"
@@ -200,86 +210,84 @@ impl Store {
             "Build digest mismatch"
         );
         let budget: u32 = serde_json::from_value(inputs["budget_cents"].clone())?;
-        self.tx(|tx| {
-            let existing: Option<String> = tx
-                .query_row(
-                    "SELECT submission FROM build_assignments WHERE operation=? AND owner=?",
-                    params![id.operation_id, user.id],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(raw) = existing {
-                ensure!(
-                    serde_json::from_str::<Value>(&raw)? == *submission,
-                    "Conflicting build submit"
-                );
-                let state = read_state(tx, &id)?;
-                ensure!(state.authority == authority, "Execution authority conflict");
-                return Ok(Admission {
-                    created: false,
-                    state,
-                });
-            }
-            ensure!(available_slots(tx, user)? > 0, "No available worker slot");
-            let run = load(tx, field(inputs, "run_id")?)?;
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT submission FROM build_assignments WHERE operation=? AND owner=?",
+                params![id.operation_id, user.id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = existing {
             ensure!(
-                run.owner == user.id
-                    && inputs["evidence_audience"]["reviewer"] == run.reviewer
-                    && run.status == Status::Queued
-                    && run.lease.is_none(),
-                "Build run unavailable"
+                serde_json::from_str::<Value>(&raw)? == *submission,
+                "Conflicting build submit"
             );
-            let Some(Step::Agent { ceiling_cents, .. }) = run.workflow.steps.get(run.cursor) else {
-                bail!("Expected executable step")
-            };
-            ensure!(
-                budget <= *ceiling_cents && u64::from(budget) <= available_budget(tx, user, &run)?,
-                "Insufficient build allowance"
-            );
-            let state = BuildState {
-                identity: id,
-                authority,
-                attempt: if authority == Authority::Native { 1 } else { 0 },
-                last_seq: 0,
-                deadline,
-                cancellation: None,
-                cancel_ack: None,
-                intent: None,
-                receipts: BTreeMap::new(),
-                outcome: None,
-                budget_cents: budget,
-                reported_cents: 0,
-                final_usage: false,
-                head_sha: None,
-                inputs: inputs.clone(),
-                reports: BTreeMap::new(),
-                proofs: BTreeMap::new(),
-                non_replayable: false,
-                observed_attempt: 0,
-                observed_seq: 0,
-            };
-            tx.execute(
-                "INSERT INTO build_assignments(
+            let state = read_state(tx, &id)?;
+            ensure!(state.authority == authority, "Execution authority conflict");
+            return Ok(Admission {
+                created: false,
+                state,
+            });
+        }
+        ensure!(available_slots(tx, user)? > 0, "No available worker slot");
+        let run = load(tx, field(inputs, "run_id")?)?;
+        ensure!(
+            run.owner == user.id
+                && inputs["evidence_audience"]["reviewer"] == run.reviewer
+                && run.status == Status::Queued
+                && run.lease.is_none(),
+            "Build run unavailable"
+        );
+        let Some(Step::Agent { ceiling_cents, .. }) = run.workflow.steps.get(run.cursor) else {
+            bail!("Expected executable step")
+        };
+        ensure!(
+            budget <= *ceiling_cents && u64::from(budget) <= available_budget(tx, user, &run)?,
+            "Insufficient build allowance"
+        );
+        let state = BuildState {
+            identity: id,
+            authority,
+            attempt: if authority == Authority::Native { 1 } else { 0 },
+            last_seq: 0,
+            deadline,
+            cancellation: None,
+            cancel_ack: None,
+            intent: None,
+            receipts: BTreeMap::new(),
+            outcome: None,
+            budget_cents: budget,
+            reported_cents: 0,
+            final_usage: false,
+            head_sha: None,
+            inputs: inputs.clone(),
+            reports: BTreeMap::new(),
+            proofs: BTreeMap::new(),
+            non_replayable: false,
+            observed_attempt: 0,
+            observed_seq: 0,
+        };
+        tx.execute(
+            "INSERT INTO build_assignments(
                     operation,owner,run_id,cursor,run_attempt,source_id,source_revision,
                     step_id,submission,committed,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                params![
-                    state.identity.operation_id,
-                    user.id,
-                    run.id,
-                    run.cursor,
-                    run.attempt,
-                    field(inputs, "source_id")?,
-                    field(inputs, "source_revision")?,
-                    field(inputs, "step_id")?,
-                    serde_json::to_string(submission)?,
-                    budget,
-                    serde_json::to_string(&state)?
-                ],
-            )?;
-            Ok(Admission {
-                created: true,
-                state,
-            })
+            params![
+                state.identity.operation_id,
+                user.id,
+                run.id,
+                run.cursor,
+                run.attempt,
+                field(inputs, "source_id")?,
+                field(inputs, "source_revision")?,
+                field(inputs, "step_id")?,
+                serde_json::to_string(submission)?,
+                budget,
+                serde_json::to_string(&state)?
+            ],
+        )?;
+        Ok(Admission {
+            created: true,
+            state,
         })
     }
 

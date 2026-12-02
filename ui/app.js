@@ -1,6 +1,6 @@
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
-import { mountOutcomes, readOutcomeRoute } from "./assets/outcomes.js";
+import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
 import {
   branches,
   stack,
@@ -536,6 +536,11 @@ function launch(id) {
   const t = state.templates.find((x) => x.id === id);
   if (!t || !canStart()) return;
   const w = t.workflow;
+  if (w.steps.some(s => s.adapter === "pilot-native")) {
+    modal("Configure repository build",`<p>Choose a Jira defect and confirm its criteria and destination in work intake.</p>
+      <a class="primary" href="/intake?workflow=${encodeURIComponent(id)}">Open work intake</a>`,"launch");
+    return;
+  }
   const reviewers = [...state.reviewers].sort(
     (a, b) => Number(b === state.user.id) - Number(a === state.user.id),
   );
@@ -607,6 +612,11 @@ function approval(id) {
   const a = inbox().find(entry => entry.id === id);
   if (!a) return;
   if (!state.approvals) return detail(id, true);
+  if(a.build) {
+    modal(a.workflow.name,buildEvidence(a.build,esc)+`<form id="decision" data-id="${esc(id)}" data-head="${esc(a.build.head_sha)}">
+      <button value="reject">Reject revision</button><button class="primary" value="approve">Approve revision</button></form>`,"approval");
+    return;
+  }
   const grade = a.grade;
   modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
     <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
@@ -777,7 +787,8 @@ document.addEventListener("submit", async (e) => {
       created = (await api("templates", designer())).id;
     if (form.id === "decision") {
       next = form.dataset.id;
-      changedRun = await api(`runs/${next}/decision`, {
+      if(form.dataset.head) await api(`builds/${next}/decision`,{head_sha:form.dataset.head,decision:action==="approve"?"approved":"rejected"});
+      else changedRun = await api(`runs/${next}/decision`, {
         attempt: Number(form.dataset.attempt),
         cursor: Number(form.dataset.cursor),
         decision: action,

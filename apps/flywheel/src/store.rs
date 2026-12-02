@@ -25,14 +25,14 @@ pub struct Template {
 fn decode(raw: String) -> Result<Run> {
     Ok(serde_json::from_str(&raw)?)
 }
-fn write(tx: &Transaction<'_>, run: &Run) -> Result<()> {
+pub(crate) fn write(tx: &Transaction<'_>, run: &Run) -> Result<()> {
     let reserved = run.lease.as_ref().map(|l| l.reserved_cents).unwrap_or(0);
     tx.execute("INSERT INTO runs(id,owner,reviewer,target,status,created,committed,snapshot) VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET status=excluded.status,committed=excluded.committed,snapshot=excluded.snapshot",
         params![run.id,run.owner,run.reviewer,run.target,serde_json::to_value(run.status)?.as_str(),run.created_at,run.spent_cents+reserved,serde_json::to_string(run)?])?;
     Ok(())
 }
-fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
+pub(crate) fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
     let s = tx
         .query_row("SELECT snapshot FROM runs WHERE id=?", [id], |r| r.get(0))
         .optional()?
@@ -69,6 +69,13 @@ impl Store {
             db.execute(
                 "INSERT OR IGNORE INTO templates(id,definition) VALUES(?,?)",
                 params![id, src],
+            )?;
+        }
+        db.execute_batch("CREATE TABLE IF NOT EXISTS build_decisions(operation TEXT PRIMARY KEY,head TEXT NOT NULL,decision TEXT NOT NULL,observed TEXT NOT NULL)")?;
+        if std::env::var_os("FLYWHEEL_BUILD_PROFILE").is_some() {
+            db.execute(
+                "INSERT OR IGNORE INTO templates(id,definition) VALUES('repository-build',?)",
+                [include_str!("../../../templates/repository-build.json")],
             )?;
         }
         Ok(Self(Mutex::new(db)))
@@ -145,15 +152,26 @@ impl Store {
                 "SELECT snapshot FROM runs WHERE reviewer=? AND status='review' ORDER BY rowid",
             )?;
             let rows = stmt.query_map([reviewer], |row| row.get(0))?;
-            rows.map(|row| {
-                let r = decode(row?)?;
-                Ok(serde_json::json!({
+            let mut result=Vec::new();
+            for row in rows {
+                let r=decode(row?)?;
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM build_assignments WHERE run_id=?)",[&r.id],|row|row.get::<_,bool>(0))? {
+                    if let Some(build)=crate::server::pilot::projection(tx,reviewer,&r.id)? {
+                        if build["decision"]["state"]=="pending" {
+                            result.push(serde_json::json!({"id":r.id,"workflow":{"name":r.workflow.name},
+                                "brief":"Review verified draft","attempt":r.attempt,"cursor":r.cursor,"review_due":r.review_due,"build":build}));
+                        }
+                    }
+                    continue;
+                }
+                result.push(serde_json::json!({
                     "id":r.id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
                     "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
                     "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),
                     "grade":r.grades.last().filter(|g| g.attempt == r.attempt)
-                }))
-            }).collect()
+                }));
+            }
+            Ok(result)
         })
     }
     pub fn outcomes(
@@ -161,7 +179,19 @@ impl Store {
         user: &str,
         filter: &crate::outcomes::Filter,
     ) -> Result<serde_json::Value> {
-        self.tx(|tx| crate::outcomes::query(tx, user, filter))
+        self.tx(|tx| {
+            let mut result = crate::outcomes::query(tx, user, filter)?;
+            for item in result["items"].as_array_mut().into_iter().flatten() {
+                if let Some(view) = crate::server::pilot::projection(
+                    tx,
+                    user,
+                    item["run_id"].as_str().unwrap_or(""),
+                )? {
+                    item["build"] = view;
+                }
+            }
+            Ok(result)
+        })
     }
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {

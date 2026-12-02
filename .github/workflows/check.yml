@@ -27,11 +27,26 @@ jobs:
       - run: cargo +1.90.0 clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +1.90.0 test --locked --workspace
       - run: cargo +1.90.0 build --locked
+      - name: Exercise repository build contracts, fixtures and the offline pilot
+        if: runner.os == 'Linux'
+        env:
+          FLYWHEEL_TEST_TRACE: repository-build-trace.json
+        run: |
+          python tests/build_contract.py
+          python tests/build_fixture.py
+          python tests/build_delivery.py
+          python tests/build_pilot.py
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: repository-build-trace
+          path: repository-build-trace.json
       - name: Install Chromium for browser checks
         if: runner.os == 'Linux'
         run: |
           python -m pip install playwright==1.56.0
           python -m playwright install --with-deps chromium
+          python tests/build_cards.py
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
