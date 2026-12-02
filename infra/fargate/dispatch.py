@@ -16,8 +16,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 def plan(jobs, config, now):
     for j in jobs[: int(config.get("max_dispatch_per_pass", 4))]:
-        # A cold-start failure can be retried in the next ten-minute window.
-        key = f"{j['id']}/{j['attempt']}/{j['cursor']}/{now//600}"
+        # Preview the logical step. Apply binds a physical generation under the fleet lock.
+        key = f"{j['id']}/{j['attempt']}/{j['cursor']}"
         yield {
             "cluster": config["cluster"],
             "taskDefinition": config["task_definition"],
@@ -48,21 +48,45 @@ def main():
     p.add_argument(
         "--apply", action="store_true", help="Submit the planned tasks to ECS"
     )
+    p.add_argument("--usage-file", help="Import trusted, immutable billing lines")
+    p.add_argument("--metrics", action="store_true")
     args = p.parse_args()
     with open(args.config) as f:
         config = json.load(f)
+    ledger = None
+    if args.apply or args.metrics or args.usage_file:
+        if not os.environ.get("FLYWHEEL_ORCHESTRATION_DSN"):
+            p.error("Applying capacity or accounting requires the shared orchestration authority")
+        from capacity import Capacity
+        ledger = Capacity(None,config)
+    if args.usage_file:
+        with open(args.usage_file) as source:
+            ledger.settle(json.load(source))
+    if args.metrics:
+        print(json.dumps(ledger.metrics(int(time.time())),indent=2))
+    if (args.metrics or args.usage_file) and not args.apply:
+        return
     base = os.environ["FLYWHEEL_CENTRAL_URL"].rstrip("/")
     url = urlsplit(base)
     if url.scheme != "https" and not (
         url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
     ):
         p.error("Use HTTPS or loopback HTTP for the central origin")
+    grant_file=os.environ.get("FLYWHEEL_WORKER_GRANT_FILE")
+    if grant_file:
+        with open(grant_file) as secret:
+            bearer=secret.read().strip()
+    else:
+        bearer=os.environ["FLYWHEEL_WORKER_TOKEN"]
     req = Request(
-        base + "/api/worker/demand",
-        headers={"Authorization": "Bearer " + os.environ["FLYWHEEL_WORKER_TOKEN"]},
+        base + ("/api/worker/builds" if config.get("job_kind")=="repository-build" else "/api/worker/demand"),
+        headers={"Authorization": "Bearer " + bearer},
     )
     with build_opener(NoRedirect).open(req, timeout=15) as resp:
         jobs = json.load(resp)
+    if config.get("job_kind")=="repository-build":
+        jobs = [dict(id=j["submit"]["inputs"]["run_id"],owner=j["submit"]["inputs"]["principal"],
+                     attempt=j["state"]["attempt"],cursor=0) for j in jobs if not j["state"]["outcome"] and not j["state"]["cancellation"]]
     requests = list(plan(jobs, config, int(time.time())))
     if not args.apply:
         print(json.dumps(requests, indent=2))
@@ -70,13 +94,12 @@ def main():
     import boto3
 
     ecs = boto3.client("ecs")
-    for request in requests:
-        result = ecs.run_task(**request)
-        if result.get("failures") or not result.get("tasks"):
-            raise RuntimeError(
-                "ECS did not accept the task: " + str(result.get("failures"))
-            )
-        print(result["tasks"][0]["taskArn"])
+    now=int(time.time())
+    ledger.reconcile(ecs,now)
+    for job,request in zip(jobs,requests):
+        ledger.reserve(job,request,now)
+    ledger.reconcile(ecs,now)
+
 
 
 if __name__ == "__main__":

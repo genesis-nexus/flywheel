@@ -7,5 +7,9 @@
   "security_groups": [
     "REPLACE_WITH_WORKER_SECURITY_GROUP"
   ],
-  "max_dispatch_per_pass": 4
+  "max_dispatch_per_pass": 4,
+  "owner": "REPLACE_WITH_OWNER",
+  "physical_slots": 1,
+  "max_starts": 2,
+  "max_task_seconds": 1800
 }

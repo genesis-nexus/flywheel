@@ -35,6 +35,7 @@ jobs:
           python -m pip install cryptography
           python tests/build_identity.py
           python tests/build_contract.py
+          python tests/build_capacity.py
           python tests/build_fixture.py
           python tests/build_delivery.py
           python tests/build_pilot.py
