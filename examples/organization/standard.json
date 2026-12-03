@@ -1,0 +1,45 @@
+{
+  "organization": "reference-team",
+  "defaults": {
+    "models": [
+      "approved-model"
+    ],
+    "networks": [
+      "model-gateway"
+    ],
+    "checks": [
+      "/opt/checks/acceptance"
+    ],
+    "engines": [
+      "docker",
+      "podman"
+    ],
+    "targets": [
+      "central"
+    ],
+    "reviewers": [
+      "reviewer",
+      "compliance"
+    ],
+    "connections": [
+      "GitHub",
+      "Jira",
+      "manual"
+    ],
+    "approvals": 1,
+    "budget_cents": 30,
+    "retention_days": 90,
+    "model_urls": [
+      "https://model.example.invalid/v1"
+    ],
+    "hermes_images": [
+      "registry.example.invalid/hermes@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "verifier_images": [
+      "registry.example.invalid/checks@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ]
+  },
+  "repositories": {
+    "example/service": {}
+  }
+}

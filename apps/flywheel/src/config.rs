@@ -69,6 +69,12 @@ pub fn matches_token(secret: &str, token: &str) -> bool {
 pub fn registry_valid(reg: &Registry) -> Result<()> {
     for (id, a) in reg {
         ensure!(!id.trim().is_empty(), "Empty adapter name");
+        if id == "hermes-coding" {
+            ensure!(
+                matches!(a, Adapter::HermesCoding { .. }),
+                "Register the Hermes coding runtime with its verifier"
+            );
+        }
         match a {
             Adapter::Demo => {}
             Adapter::Sandbox {
@@ -84,6 +90,14 @@ pub fn registry_valid(reg: &Registry) -> Result<()> {
                         && sha256.bytes().all(|v| v.is_ascii_hexdigit()),
                     "Configure a pinned sandbox module"
                 );
+            }
+            Adapter::HermesCoding {
+                endpoint: e,
+                key_env,
+                ..
+            } => {
+                ensure!(key_env.is_some(), "Coding adapter requires a credential");
+                endpoint(e)?;
             }
             Adapter::Http { endpoint: e, .. } | Adapter::Openai { endpoint: e, .. } => {
                 endpoint(e)?;

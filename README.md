@@ -37,3 +37,29 @@ Press **Ctrl+C** to stop. Restart from the same folder to resume with your crede
 | Bring in work from Jira, GitHub, or uploaded files | [Work intake](docs/Work-Intake-Setup.md) |
 | Take a corporate Jira defect through to a reviewed draft PR | [Corporate pilot](examples/corporate-build/README.md) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
+
+## Run a coding task with Hermes
+
+Register a pinned repository, a Docker-hosted Hermes CLI and a separate verifier
+with `python3 scripts/dev.py --hermes-coding /path/to/profile.json`. Open the
+**Hermes coding** workflow to prepare a patch, inspect the independent test
+result and send a passing candidate for review.
+[Configure the coding worker](docs/Integrations.md#hermes-coding-worker).
+
+A local worker can use its owner’s eligible ChatGPT or GitHub Copilot plan for coding and PR review. Claude Code users can open a run’s review brief in their signed-in client. [Connect a personal subscription](desktop/subscriptions/README.md).
+
+For the Hermes coding workflow, the run owner can steer or stop an active
+attempt. The assigned reviewer can publish its verified patch as a draft PR
+when the GitHub App publisher is configured.
+[Set up live controls and reviewed publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft).
+
+With a GitHub intake connection, choose **Hermes coding → Connect GitHub issues**
+to turn a labeled issue into a reviewed draft PR. The task board shows the
+issue, independent test result, and published PR.
+[Set up the issue-to-PR workflow](docs/Integrations.md#start-hermes-from-a-github-issue).
+
+Use **Hermes pull request review** for line-specific functional review of
+incoming PRs. Teams can run Hermes on Docker or Podman. The corporate launcher
+supports federated sign-in, versioned repository policy, independent approval,
+audit export and evidence retention on a single-organization private host.
+[Workflow, benchmark and pilot setup](docs/Integrations.md#review-an-incoming-pull-request).

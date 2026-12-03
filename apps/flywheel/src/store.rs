@@ -71,6 +71,14 @@ impl Store {
             ("research", include_str!("../../../templates/research.json")),
             ("browser", include_str!("../../../templates/browser.json")),
             (
+                "hermes-coding",
+                include_str!("../../../templates/hermes-coding.json"),
+            ),
+            (
+                "hermes-pr-review",
+                include_str!("../../../templates/hermes-pr-review.json"),
+            ),
+            (
                 "assisted",
                 include_str!("../../../templates/assisted-review.json"),
             ),
@@ -209,6 +217,14 @@ impl Store {
             Ok(result)
         })
     }
+    pub fn stop_coding(&self, id: &str, now: u64, actor: &str, attempt: u8) -> Result<Run> {
+        self.tx(|tx| {
+            let mut run = load(tx, id)?;
+            run.stop_coding(now, actor, attempt)?;
+            write(tx, &run)?;
+            Ok(run)
+        })
+    }
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {
             let mut r = load(tx, id)?;
@@ -222,6 +238,27 @@ impl Store {
                 review.note,
             )?;
             crate::memory::transition(tx, &r, now)?;
+            if r.template_id.as_deref() == Some("hermes-coding")
+                && r.status == flywheel_engine::Status::Completed
+                && matches!(review.decision, Decision::Approve)
+            {
+                let (ordinal, evidence) = r
+                    .artifacts
+                    .iter()
+                    .enumerate()
+                    .next_back()
+                    .ok_or_else(|| anyhow!("No candidate"))?;
+                tx.execute(
+                    "INSERT INTO coding_signoffs(run,attempt,ordinal,reviewer,evidence_id) VALUES(?,?,?,?,?)",
+                    params![
+                        r.id,
+                        r.attempt,
+                        ordinal,
+                        actor,
+                        evidence.artifact.verification_id
+                    ],
+                )?;
+            }
             write(tx, &r)?;
             Ok(r)
         })
@@ -284,6 +321,14 @@ impl Store {
                 message: format!("Recalled workflow lessons {}", ids.join(", ")),
             });
             write(tx, &run)
+        })
+    }
+    pub fn renew(&self, id: &str, target: &str, now: u64, lease: &str) -> Result<()> {
+        self.tx(|tx| {
+            let mut r = load(tx, id)?;
+            anyhow::ensure!(r.target == target, "Runner target mismatch");
+            r.renew(now, lease)?;
+            write(tx, &r)
         })
     }
     pub fn finish(

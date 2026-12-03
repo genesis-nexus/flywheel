@@ -10,6 +10,7 @@ RUN_STAGE = {
     "review": ("review", "Awaiting approval"),
     "completed": ("done", "Completed"),
     "failed": ("blocked", "Build failed"),
+    "cancelled": ("blocked", "Cancelled"),
     "rejected": ("blocked", "Rejected"),
     "budget_blocked": ("blocked", "Budget limit"),
 }
@@ -53,10 +54,16 @@ def cards(c, user):
                json_extract(r.snapshot,'$.cursor') cursor,
                json_extract(r.snapshot,'$.attempt') attempt,
                json_array_length(r.snapshot,'$.workflow.steps') steps,
+               json_extract(r.snapshot,'$.spent_cents') accounted,
+               CASE WHEN json_extract(r.snapshot,'$.artifacts[#-1].attempt')=json_extract(r.snapshot,'$.attempt')
+                 THEN json_extract(r.snapshot,'$.artifacts[#-1].artifact.tests_passed') END verified,
+               o.pr_number,
                json_extract(r.snapshot,'$.workflow.steps[' || json_extract(r.snapshot,'$.cursor') || '].name') step
         FROM intake_dispatch d
         JOIN intake_items i ON i.id=d.item JOIN intake_sources s ON s.id=i.source
         LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
+        LEFT JOIN coding_signoffs a ON a.run=r.id AND json_extract(s.spec,'$.recipe')='issue-to-pr'
+        LEFT JOIN outcomes o ON o.run_id=a.run AND o.ordinal=a.ordinal
         WHERE d.owner=? AND (? OR r.id IS NOT NULL)
         ORDER BY d.rowid DESC""", (owner, user["role"] in ("editor","admin")))
     for row in launches:
@@ -74,6 +81,15 @@ def cards(c, user):
         card.update(lane=lane, label=status, run=row["run"], receipt=row["id"],
                     step=row["step"], cursor=row["cursor"], steps=row["steps"], attempt=row["attempt"],
                     item=row["item"], source=row["source_id"], error=row["error"])
+        if spec.get("recipe") == "issue-to-pr" and row["run"]:
+            card["issue_result"] = {"accounted": row["accounted"], "verified": row["verified"],
+                                    "pr": row["pr_number"]}
+            if row["pr_number"]:
+                card["label"] = "Draft PR opened"
+            elif row["status"] == "completed":
+                card["label"] = "Approved for publication"
+        if spec.get("recipe") == "pr-review" and row["run"]:
+            card["review_result"] = {"accounted": row["accounted"],"revision":record["revision"]}
         board[key] = card
 
     if user["role"] not in ("editor","admin"):

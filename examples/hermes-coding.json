@@ -1,0 +1,11 @@
+{
+  "repository": "acme/widgets",
+  "checkout": "/srv/flywheel/widgets",
+  "revision": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "hermes_image": "nousresearch/hermes-agent:latest",
+  "verifier_image": "widgets-verifier:local",
+  "network": "flywheel-model",
+  "model": "your-model-id",
+  "base_url": "http://model:8000/v1",
+  "check": "/opt/checks/acceptance"
+}

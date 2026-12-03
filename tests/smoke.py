@@ -73,6 +73,12 @@ class Model(BaseHTTPRequestHandler):
             assert payload["model"] == "hermes-agent"
             instruction = payload["messages"][0]["content"]
             body = {"choices": [{"message": {"content": "Hermes test runtime\\n" + instruction}}]}
+        elif self.path == "/coding":
+            brief = payload["job"]["brief"]
+            artifact = {"label": "Independent check", "body": brief, "url": None}
+            if brief != "omit result":
+                artifact["tests_passed"] = brief == "good patch"
+            body = {"artifact": artifact}
         elif self.path in ("/pi", "/opencode"):
             runtime = self.path[1:]
             job = payload["job"]
@@ -170,6 +176,7 @@ def main():
                 "cloud",
                 "central",
                 "other-worker",
+                "admin-worker",
                 "admin",
             )
         }
@@ -193,6 +200,8 @@ def main():
             },
         }
         adapters["hermes"] = dict(adapters["model"], endpoint=origin + "/hermes/v1", model="hermes-agent", charge_cents=0)
+        adapters["hermes-coding"] = dict(adapters["custom"], type="hermes_coding",
+                                        endpoint=origin + "/coding", charge_cents=0)
         for runtime in ("pi", "opencode"):
             adapters[runtime] = dict(adapters["custom"], endpoint=origin + "/" + runtime, charge_cents=0)
         sandbox = json.loads((ROOT / "runtime/adapters.json").read_text())["sandbox-model"]
@@ -222,6 +231,7 @@ def main():
         users[0]["max_active_steps"] = 1
         users[3]["central_token"] = tokens["other-worker"]
         users[2]["read_owners"] = ["editor"]
+        users[4].update(budget_cents=100, central_token=tokens["admin-worker"])
         (root / "config.json").write_text(
             json.dumps({"users": users, "adapters": adapters})
         )
@@ -449,6 +459,25 @@ def main():
                         return e.code
 
                 assert sorted(pool.map(race, range(2))) == [200, 409]
+            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["admin-worker"])
+            coding = dict(template_id="hermes-coding", target="central", reviewer="reviewer")
+            api(hub, "/api/runs", tokens["admin"], dict(coding,brief="override",runtimes={"0":"demo"}), 400)
+            for brief, expected in (("good patch","review"),("failed check","failed"),("omit result","failed")):
+                run = api(local, "/api/runs", tokens["admin"], dict(coding,brief=brief))
+                def final_coding_state():
+                    state = api(hub, "/api/runs/"+run["id"], tokens["admin"])
+                    return state if state["status"] == expected else None
+                state = wait(final_coding_state)
+                if brief == "omit result":
+                    assert not state["artifacts"]
+                else:
+                    assert state["artifacts"][0]["artifact"]["tests_passed"] == (brief == "good patch")
+                if brief == "good patch":
+                    api(local, "/api/runs/"+run["id"]+"/stop", tokens["stranger"], {"attempt":1}, 404)
+                    assert review(state, "approve", base=local)["status"] == "completed"
+                    api(hub, "/api/runs/"+run["id"]+"/stop", tokens["admin"], {"attempt":1}, 409)
+            stopped = api(local, "/api/runs", tokens["admin"], dict(coding,brief="good patch"))
+            assert api(local, "/api/runs/"+stopped["id"]+"/stop", tokens["admin"], {"attempt":1})["status"] == "cancelled"
             if os.environ.get("FLYWHEEL_BROWSER_TEST") == "1":
                 from browser import verify
 

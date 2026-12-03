@@ -3,7 +3,7 @@ const lanes = [
   ["backlog", "Backlog"], ["ready", "Ready"], ["active", "In progress"],
   ["review", "In review"], ["blocked", "Blocked"], ["done", "Done"]
 ];
-const providers = {jira:"Jira",qmetry:"QMetry",issues:"GitHub issue",projects:"GitHub Project",
+const providers = {jira:"Jira",qmetry:"QMetry",pulls:"GitHub PR",issues:"GitHub issue",projects:"GitHub Project",
   dependabot:"Dependabot",scanning:"Code scanning",upload:"File"};
 const $ = selector => document.querySelector(selector);
 const clean = v => String(v ?? "").replace(/[&<>"']/g, ch =>
@@ -12,7 +12,7 @@ const clean = v => String(v ?? "").replace(/[&<>"']/g, ch =>
 export function createBoard({api, intake, user, editor, refreshLegacy}) {
   const grid = $("#task-grid"), dialog = $("#task-detail");
   const closed = new Set();
-  let tasks = [], activeTask = null, pinnedRun = null, candidate = null;
+  let tasks = [], activeTask = null, pinnedRun = null, candidate = null, codingDigest = null;
   let serial = 0, signature = "", lastRead = 0, busy = false;
   const button = (act,label,primary=false) => `<button type="button" data-task-action="${act}" class="${primary?"primary-action":""}">${label}</button>`;
   const getUser = () => user()?.id;
@@ -52,7 +52,16 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     const empty = tasks.length ? "No tasks match these filters." : editor()
       ? "No intake tasks yet. Add a source to start tracking work."
       : "No intake runs are visible to your account yet.";
-    grid.innerHTML = `<div class="board-scroll"><div class="board-table"><div class="board-cols">${heads}</div>${rows}</div></div>`
+    const updates = tasks.filter(t => (t.issue_result || t.review_result) && (t.owner===getUser() || t.reviewer===getUser()) &&
+      ["review","blocked","done"].includes(t.lane)).slice(0,5);
+    const notices = updates.length ? '<section aria-label="Your issue updates"><h2>Your issue updates</h2>' +
+      updates.map(t => {
+        const checked = t.issue_result?.verified;
+        const result = checked == null ? "" : checked ? " · Tests passed" : " · Tests failed";
+        const pr = t.issue_result?.pr ? " #" + t.issue_result.pr : "";
+        return `<button type="button" data-task="${clean(t.id)}">${clean(t.reference)} · ${clean(t.label + pr + result)}</button>`;
+      }).join("") + '</section>' : "";
+    grid.innerHTML = notices + `<div class="board-scroll"><div class="board-table"><div class="board-cols">${heads}</div>${rows}</div></div>`
       + (rows ? "" : `<p class="empty-board">${empty}</p>`);
     if(activeId) grid.querySelector(`[data-task="${CSS.escape(activeId)}"]`)?.focus({preventScroll:true});
   }
@@ -88,7 +97,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
   async function openTask(id) {
     const t=tasks.find(x=>x.id===id);
     if(!t) return;
-    activeTask=t; pinnedRun=null; candidate=null;
+    activeTask=t; pinnedRun=null; candidate=null; codingDigest=null;
     $("#task-label").textContent=t.label;
     $("#task-title").textContent=t.title;
     $("#task-body").innerHTML=t.build ? buildEvidence(t.build,clean) : metadata(t);
@@ -106,10 +115,25 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
         if(activeTask!==t) return;
         pinnedRun=r;
         const artifact=r.artifacts[r.artifacts.length-1]?.artifact;
-        if(artifact) content+=`<h3>${clean(artifact.label)}</h3><pre>${clean(artifact.body)}</pre>`;
+        if(t.issue_result) {
+          const session = await api("/api/coding/"+encodeURIComponent(t.run));
+          if(activeTask!==t) return;
+          const result = session.candidate;
+          if(result) {
+            content+=`<h3>Independent tests · ${result.passed?"passed":"failed"}</h3><pre>${clean(result.output)}</pre>
+              <h3>Candidate diff</h3><pre>${clean(result.patch)}</pre>`;
+            if(session.can_publish) {
+              codingDigest=result.digest;
+              content+=button("publish","Open draft PR",true);
+            }
+          }
+          content+=`<p>Accounted cost · ${clean(t.issue_result.accounted ?? 0)} cents</p>`;
+          if(session.receipt) content+=`<p><a href="${clean(session.receipt.url)}" target="_blank" rel="noopener noreferrer">Open draft PR #${clean(session.receipt.number)}</a></p>`;
+        } else if(artifact) content+=`<h3>${clean(artifact.label)}</h3><pre>${clean(artifact.body)}</pre>`;
         content+=`<details><summary>Run brief</summary><pre>${clean(r.brief)}</pre></details>
           <details><summary>Run history</summary><ol>${r.events.map(e=>`<li>${clean(e.message)}</li>`).join("")}</ol></details>
           <p><a href="/intake?receipt=${encodeURIComponent(t.receipt)}">View captured source</a></p>`;
+        if(t.review_result) content+=`<p>Reviewed revision · ${clean(t.revision)} · Accounted cost · ${clean(t.review_result.accounted ?? 0)} cents</p>`;
         if(r.status==="review" && r.reviewer===getUser()) content+=`<h3>Review decision</h3><label>Reviewer note<textarea id="board-note" maxlength="2000"></textarea></label>${button("approve","Approve",true)}${button("revise","Request changes")}${button("reject","Reject")}`;
       } else if(t.receipt) {
         content+=`<p>${clean(t.error||t.label)}</p>`;
@@ -141,6 +165,8 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
       if(action==="approve-build" || action==="reject-build"){
         await api("/api/builds/"+encodeURIComponent(t.build.operation_id)+"/decision",{
           head_sha:t.build.head_sha,note:$("#board-note")?.value || "",decision:action==="approve-build"?"approved":"rejected"});
+      } else if(action==="publish" && codingDigest){
+        await api("/api/coding/"+encodeURIComponent(t.run)+"/publish",{attempt:pinnedRun.attempt,digest:codingDigest});
       } else if(["approve","revise","reject"].includes(action)){
         await api("/api/runs/"+encodeURIComponent(t.run)+"/decision",{attempt:pinnedRun.attempt,cursor:pinnedRun.cursor,
           decision:action,note:$("#board-note").value});

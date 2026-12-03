@@ -1,0 +1,44 @@
+{
+  "name": "flywheel-subscriptions",
+  "displayName": "Flywheel model subscriptions",
+  "publisher": "genesis-nexus",
+  "description": "Connect a personal Flywheel worker to an eligible ChatGPT or GitHub Copilot plan.",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "flywheel.connect",
+        "title": "Flywheel: Connect a model subscription"
+      },
+      {
+        "command": "flywheel.stop",
+        "title": "Flywheel: Disconnect model subscription"
+      },
+      {
+        "command": "flywheel.forget",
+        "title": "Flywheel: Forget ChatGPT sign-in"
+      },
+      {
+        "command": "flywheel.claude",
+        "title": "Flywheel: Open review brief in Claude Code"
+      }
+    ]
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/genesis-nexus/flywheel.git",
+    "directory": "desktop/subscriptions"
+  }
+}

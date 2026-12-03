@@ -1,0 +1,336 @@
+"""Session and publication regressions. A stateful GitHub double never contacts a repository."""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import shutil
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from concurrent.futures import ThreadPoolExecutor
+from threading import Thread
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from unittest.mock import patch
+
+ROOT=Path(__file__).resolve().parents[1]
+sys.path.insert(0,str(ROOT))
+from intake.store import db
+from runner import sessions
+from runner.publisher import GitHub, Publisher, RemoteError
+from runner.console_service import CodingConsole
+
+
+class GitHubFixture:
+    def __init__(self,owner,base,tree,target):
+        self.repo,self.base,self.tree,self.target=owner,base,tree,target
+        self.branch=self.pr=None
+        self.head="b"*40
+        self.branch_writes=self.pr_writes=0
+        self.lose_response=self.move_base=False
+
+    def authenticate(self):
+        pass
+
+    def request(self,method,path,body=None):
+        path=path.removeprefix("/repos/"+self.repo)
+        if method=="GET":
+            if path=="/git/commits/"+self.base:
+                return {"tree":{"sha":self.tree}}
+            if path=="/git/commits/"+self.head:
+                return {"parents":[{"sha":self.base}],"tree":{"sha":self.target}}
+            if path=="/git/ref/heads/main":
+                return {"object":{"sha":"f"*40 if self.move_base else self.base}}
+            if path.startswith("/git/ref/heads/flywheel/"):
+                if not self.branch:
+                    raise RemoteError(404)
+                return {"object":{"sha":self.head}}
+            if path.startswith("/pulls?"):
+                return [self.pr] if self.pr else []
+        if path=="/git/blobs":
+            payload=base64.b64decode(body["content"])
+            return {"sha":hashlib.sha1(b"blob "+str(len(payload)).encode()+b"\0"+payload).hexdigest()}
+        if path=="/git/trees":
+            assert body["base_tree"]==self.tree
+            assert body["tree"][0]["path"]=="value"
+            return {"sha":self.target}
+        if path=="/git/commits":
+            assert body["tree"]==self.target and body["parents"]==[self.base]
+            return {"sha":self.head}
+        if path=="/git/refs":
+            self.branch=body["ref"].removeprefix("refs/heads/")
+            self.branch_writes+=1
+            return {"object":{"sha":self.head}}
+        if path=="/pulls":
+            assert body["draft"] is True and body["head"]==self.branch
+            self.pr_writes+=1
+            self.pr=dict(number=5,head=dict(ref=self.branch,sha=self.head,repo={"full_name":self.repo}),
+                         base={"ref":"main"})
+            if self.lose_response:
+                self.lose_response=False
+                raise TimeoutError("Lost response after GitHub accepted the request")
+            return self.pr
+        raise AssertionError((method,path))
+
+
+class PhaseTwo(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        self.dir=Path(tmp.name)
+        self.path=self.dir/"hub.sqlite"
+        with db(self.path) as c:
+            c.executescript((ROOT/"db/schema.sql").read_text())
+        sessions.initialize(self.path)
+        self.rid=str(uuid.uuid4()); self.lease=str(uuid.uuid4())
+        self.owner={"id":"developer","role":"editor"}; self.reviewer={"id":"reviewer","role":"reviewer"}
+        self.repo="acme/example"
+        self.run=dict(id=self.rid,owner="developer",reviewer="reviewer",attempt=1,status="running",artifacts=[],
+                      template_id="hermes-coding",lease={"id":self.lease,"expires_at":int(time.time())+120})
+        self.write()
+        self.worker=sessions.WorkerSession(self.path,{"run_id":self.rid,"attempt":1,"lease_id":self.lease},"main")
+
+    def write(self):
+        with db(self.path) as c:
+            c.execute("""INSERT INTO runs VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+                         snapshot=excluded.snapshot,status=excluded.status""",
+                      (self.rid,"developer","reviewer","central",self.run["status"],1,0,json.dumps(self.run)))
+
+    def prepare(self):
+        gitdir=self.dir/"repo";gitdir.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(gitdir),*args]).decode().strip()
+        git("init","-q");(gitdir/"value").write_bytes(b"old\n");git("add","value")
+        git("-c","user.name=QA","-c","user.email=q@example.invalid","commit","-qm","base")
+        base=git("rev-parse","HEAD");tree=git("rev-parse","HEAD^{tree}")
+        (gitdir/"value").write_bytes(b"new\n");git("add","value")
+        patch=subprocess.check_output(["git","-C",str(gitdir),"diff","--cached","--binary","--full-index"]).decode()
+        self.remote=GitHubFixture(self.repo,base,tree,git("write-tree"))
+        self.digest=hashlib.sha256(patch.encode()).hexdigest()
+        candidate=dict(repository=self.repo,base=base,digest=self.digest,patch=patch,passed=True,output="ok",exit_code=0)
+        proof=self.worker.save(candidate,"reviewed body")
+        self.run["artifacts"]=[dict(attempt=1,artifact=dict(body="reviewed body",repository=self.repo,tests_passed=True,verification_id=proof))]
+        self.run.update(status="completed",lease=None);self.write()
+        with db(self.path) as c:
+            c.execute("INSERT INTO coding_signoffs VALUES(?,?,?,?,?)",(self.rid,1,0,proof,"reviewer"))
+            c.execute("INSERT INTO outcomes(run_id,ordinal,repository,label,workflow,step,attempt,produced_at) VALUES(?,?,?,?,?,?,?,?)",
+                      (self.rid,0,self.repo,"patch","coding","check",1,1))
+        self.publisher=Publisher(self.path,{"checkout":str(gitdir)},{"repository":self.repo,"base_branch":"main"},lambda _:self.remote)
+
+    def publish(self):
+        return self.publisher.publish(self.rid,self.reviewer,1,self.digest)
+
+    def test_followup_delivery_and_freeze(self):
+        self.assertEqual(self.worker.turn(),([],0))
+        sessions.followup(self.path,self.rid,self.owner,1,"Please update the tests")
+        self.assertFalse(self.worker.freeze(0))
+        notes,through=self.worker.turn()
+        self.assertEqual(notes,["Please update the tests"])
+        self.assertTrue(self.worker.freeze(through))
+        with self.assertRaises(sessions.Conflict):
+            sessions.followup(self.path,self.rid,self.owner,1,"late")
+        with self.assertRaises(PermissionError):
+            sessions.view(self.path,self.rid,{"role":"viewer","id":"outsider"},True)
+
+    def test_worker_stops_and_cancelled_run_cannot_publish(self):
+        self.prepare()
+        self.run.update(status="cancelled",lease=None);self.write()
+        with self.assertRaises(sessions.Conflict):
+            self.worker.check()
+        with self.assertRaises(sessions.Conflict):
+            self.publish()
+        self.assertEqual(self.remote.branch_writes,0)
+
+    def test_unauthorized_stale_or_changed_evidence_is_refused(self):
+        self.prepare()
+        with self.assertRaises(PermissionError):
+            self.publisher.publish(self.rid,self.owner,1,self.digest)
+        with self.assertRaises(sessions.Conflict):
+            self.publisher.publish(self.rid,self.reviewer,1,"0"*64)
+        with db(self.path) as c:
+            c.execute("UPDATE coding_attempts SET candidate=json_set(candidate,'$.output','different')")
+        with self.assertRaises(sessions.Conflict):
+            self.publish()
+        self.assertEqual(self.remote.branch_writes,0)
+
+    def test_remote_base_move_blocks_first_write(self):
+        self.prepare();self.remote.move_base=True
+        with self.assertRaises(sessions.Conflict):
+            self.publish()
+        self.assertEqual(self.remote.branch_writes,0)
+
+    def test_lost_response_recovers_same_pr_after_restart(self):
+        self.prepare();self.remote.lose_response=True
+        with self.assertRaises(TimeoutError):
+            self.publish()
+        self.publisher=Publisher(self.path,self.publisher.coding,self.publisher.cfg,lambda _:self.remote)
+        self.assertEqual(self.publish()["number"],5)
+        self.assertEqual(self.publish()["number"],5)
+        self.assertEqual((self.remote.branch_writes,self.remote.pr_writes),(1,1))
+        with db(self.path) as c:
+            self.assertEqual(c.execute("SELECT pr_number FROM outcomes").fetchone()[0],5)
+
+    def test_webhook_authentication_and_replay(self):
+        self.prepare();self.publish()
+        body=json.dumps({"repository":{"full_name":self.repo},"action":"closed","pull_request":self.remote.pr}).encode()
+        secret=b"fixture signing secret"
+        headers={"X-GitHub-Event":"pull_request","X-GitHub-Delivery":str(uuid.uuid4()),
+                 "X-Hub-Signature-256":"sha256="+hmac.new(secret,body,hashlib.sha256).hexdigest()}
+        with self.assertRaises(PermissionError):
+            self.publisher.webhook(headers,body+b" ",secret)
+        for _ in range(2): self.publisher.webhook(headers,body,secret)
+        with db(self.path) as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM coding_deliveries").fetchone()[0],1)
+
+    def test_deleted_branch_after_ambiguous_write_keeps_original_pr(self):
+        self.prepare()
+        self.remote.lose_response=True
+        with self.assertRaises(TimeoutError):
+            self.publish()
+        self.remote.branch=None
+        self.assertEqual(self.publish()["number"],5)
+        self.assertEqual((self.remote.branch_writes,self.remote.pr_writes),(1,1))
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL")
+    def test_scoped_installation_authentication(self):
+        key=self.dir/"key.pem"; pub=self.dir/"public.pem"
+        subprocess.run(["openssl","genrsa","-out",str(key),"2048"],capture_output=True,check=True)
+        subprocess.run(["openssl","pkey","-in",str(key),"-pubout","-out",str(pub)],capture_output=True,check=True)
+        client=GitHub(dict(private_key=str(key),app_id=10,installation_id=20,repository=self.repo))
+        with patch.object(client,"request",return_value={"token":"fixture"}) as request:
+            client.authenticate()
+        method,path,body=request.call_args.args
+        self.assertEqual((method,path),("POST","/app/installations/20/access_tokens"))
+        self.assertEqual(body,{"repositories":["example"],"permissions":{"contents":"write","pull_requests":"write"}})
+        header,claims,sig=request.call_args.kwargs["token"].split(".")
+        decode=lambda part:base64.urlsafe_b64decode(part+"="*(-len(part)%4))
+        self.assertEqual(json.loads(decode(claims))["iss"],"10")
+        signature=self.dir/"signature";signature.write_bytes(decode(sig))
+        subprocess.run(["openssl","dgst","-sha256","-verify",str(pub),"-signature",str(signature)],
+                       input=(header+"."+claims).encode(),check=True,capture_output=True)
+        self.assertEqual(client.token,"fixture")
+
+    @unittest.skipIf(os.name=="nt","POSIX executable fixture")
+    def test_stop_terminates_the_active_container_command(self):
+        from runner.hermes_coding import CodingError,coding_artifact
+        self.prepare()
+        self.run.update(status="running",lease={"id":self.lease,"expires_at":int(time.time())+120})
+        self.write()
+        tools=self.dir/"bin";tools.mkdir()
+        marker=self.dir/"agent-started";removed=self.dir/"removed"
+        docker=tools/"docker"
+        docker.write_text("#!"+sys.executable+"\n"+(
+            "import sys,time\nfrom pathlib import Path\n"
+            "if sys.argv[1]=='rm':Path(%r).write_text(sys.argv[-1])\n"
+            "if '--name' in sys.argv and sys.argv[sys.argv.index('--name')+1].endswith('-agent'):\n"
+            " Path(%r).touch()\n time.sleep(30)\n" % (str(removed),str(marker))))
+        docker.chmod(0o755)
+        profile=dict(self.publisher.coding,repository=self.repo,revision=self.remote.base,
+                     verifier_image="verifier",hermes_image="hermes",model="fixture",network="none",
+                     base_url="http://model/v1",check="/opt/check")
+        job=dict(instruction="edit",brief="edit",feedback="",previous=None)
+        with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"]), ThreadPoolExecutor(1) as pool:
+            future=pool.submit(coding_artifact,profile,job,self.worker)
+            limit=time.monotonic()+6
+            while not marker.exists() and time.monotonic()<limit:
+                time.sleep(.05)
+            self.assertTrue(marker.exists())
+            self.run.update(status="cancelled",lease=None);self.write()
+            with self.assertRaises(CodingError):
+                future.result(timeout=5)
+        self.assertTrue(removed.read_text().endswith("-agent"))
+
+    def test_gateway_uses_real_run_permissions(self):
+        from intake.gateway import gateway
+        from intake.service import Intake
+        coding=CodingConsole(self.path)
+        users=[dict(self.owner,token="owner"),dict(self.reviewer,token="reviewer"),
+               dict(id="other",role="viewer",token="other")]
+        intake=Intake(self.path,{"users":users},{},"")
+        server=gateway(0,1,intake,coding)
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        origin=f"http://127.0.0.1:{server.server_port}/api/coding/{self.rid}"
+        def call(token,suffix="",body=None):
+            request=Request(origin+suffix,headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},
+                            data=json.dumps(body).encode() if body is not None else None)
+            with urlopen(request,timeout=5) as res:
+                return json.load(res)
+        self.assertTrue(call("owner")["can_steer"])
+        self.assertFalse(call("reviewer")["can_steer"])
+        for token in ("other","unknown"):
+            with self.assertRaises(HTTPError) as denied:
+                call(token)
+            self.assertEqual(denied.exception.code,403)
+        self.assertTrue(call("owner","/followup",dict(attempt=1,text="Keep the API"))["queued"])
+        self.assertEqual(call("reviewer")["events"][-1]["message"],"Keep the API")
+        with self.assertRaises(HTTPError) as stale:
+            call("owner","/followup",dict(attempt=2,text="stale"))
+        self.assertEqual(stale.exception.code,409)
+
+    @unittest.skipUnless(os.environ.get("FLYWHEEL_TEST_CODING_UI"),"requires Chromium and Playwright")
+    def test_browser_guidance_steering_and_publication(self):
+        from playwright.sync_api import sync_playwright, expect
+        from intake.gateway import gateway
+        from intake.service import Intake
+        coding=CodingConsole(self.path)
+        tokens=dict(developer="editor-test-token",reviewer="review-test-token")
+        users=[dict(user,token=tokens[user["id"]]) for user in [self.owner,self.reviewer]]
+        intake=Intake(self.path,{"users":users},{},"")
+        run_id=self.rid
+        class Assets(BaseHTTPRequestHandler):
+            def log_message(self,*args): pass
+            def do_GET(self):
+                if self.path=="/coding.js":
+                    body=(ROOT/"ui/assets/coding.js").read_bytes();mime="text/javascript"
+                else:
+                    body=("""<html><head></head><body><div id="setup"></div><dialog open><section id="run"></section></dialog>
+                      <script type="module">
+                      import {mountCoding,mountSetup} from '/coding.js';
+                      const api=async(path,data)=>{
+                        const res=await fetch('/api/'+path,{method:data?'POST':'GET',headers:{
+                          Authorization:'Bearer '+location.hash.slice(1),'Content-Type':'application/json'},
+                          body:data?JSON.stringify(data):undefined});
+                        const result=await res.json();if(!res.ok)throw Error(result.error);return result;
+                      };
+                      mountSetup(document.querySelector('#setup'),api);
+                      mountCoding(document.querySelector('#run'),{id:'RUN_ID',attempt:1},api,async()=>{});
+                      </script></body></html>""").replace('RUN_ID',run_id).encode();mime="text/html"
+                self.send_response(200);self.send_header("Content-Type",mime);self.end_headers();self.wfile.write(body)
+        backend=ThreadingHTTPServer(("127.0.0.1",0),Assets)
+        Thread(target=backend.serve_forever,daemon=True).start()
+        server=gateway(0,backend.server_port,intake,coding)
+        for srv in (backend,server):
+            self.addCleanup(srv.server_close);self.addCleanup(srv.shutdown)
+        with sync_playwright() as pw:
+            browser=pw.chromium.launch(executable_path=os.environ.get("FLYWHEEL_CHROMIUM"))
+            page=browser.new_page()
+            addr=f"http://127.0.0.1:{server.server_port}/fixture"
+            page.goto(addr+"#"+tokens["developer"])
+            page.get_by_text("Check coding setup").click()
+            expect(page.get_by_text("Hermes coding profile",exact=False)).to_be_visible()
+            box=page.get_by_label("Follow-up for the next Hermes turn")
+            box.fill("Keep the existing API")
+            page.get_by_role("button",name="Send follow-up").click()
+            expect(page.get_by_text("Follow-up received · Keep the existing API",exact=False)).to_be_visible()
+            self.prepare();coding.publisher=self.publisher
+            page.goto(addr+"#"+tokens["reviewer"]);page.reload()
+            expect(page.get_by_role("heading",name="Changes")).to_be_visible()
+            page.get_by_role("button",name="Open draft PR").click()
+            expect(page.get_by_role("link",name="Open pull request #5")).to_have_attribute("href","https://github.com/acme/example/pull/5")
+            self.assertEqual(self.remote.pr_writes,1)
+            browser.close()
+
+    def test_setup_with_no_publisher(self):
+        service=CodingConsole(self.path)
+        self.assertFalse(service.route("GET","/api/coding/setup",{},self.owner)["checks"][0]["ready"])
+        with self.assertRaises(PermissionError):
+            service.route("GET","/api/coding/setup",{},self.reviewer)
+
+
+if __name__=="__main__":
+    unittest.main()

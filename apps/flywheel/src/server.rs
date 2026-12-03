@@ -130,6 +130,10 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/designer.js"),
         ),
+        "coding.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/coding.js"),
+        ),
         "outcomes.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/outcomes.js"),
@@ -363,6 +367,10 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
             return Err(bad("Runtime overrides require an agent step"));
         };
+        let protected = matches!(adapter.as_str(), "hermes-coding" | "hermes-pr-review");
+        if protected && runtime != *adapter {
+            return Err(bad("The Hermes workflow requires its configured runtime"));
+        }
         *adapter = runtime;
     }
     if w.steps
@@ -400,6 +408,27 @@ async fn detail(State(h): State<Hub>, headers: HeaderMap, Path(id): Path<String>
     let u = principal(&h, &headers, false)?;
     let r = identity::scoped_run(&h, &id, &u.id, false, None).map_err(|_| unavailable())?;
     Ok(Json(r))
+}
+#[derive(Deserialize)]
+struct StopCoding {
+    attempt: u8,
+}
+async fn stop_coding(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(command): Json<StopCoding>,
+) -> Api<Run> {
+    let u = principal(&h, &headers, false)?;
+    let run = h.store.get(&id).map_err(|_| unavailable())?;
+    if run.owner != u.id {
+        return Err(unavailable());
+    }
+    Ok(Json(
+        h.store
+            .stop_coding(&id, now(), &u.id, command.attempt)
+            .map_err(conflict)?,
+    ))
 }
 async fn decide(
     State(h): State<Hub>,
@@ -463,16 +492,19 @@ async fn finish(
         identity::scoped_run(&h, &id, &u.id, false, Some(&target)).map_err(|_| unavailable())?;
     let out = match f.result {
         Ok(mut r) => {
-            validate_artifact(&r.artifact).map_err(bad)?;
             let Some(Step::Agent { adapter, .. }) = run.workflow.steps.get(run.cursor) else {
                 return Err(conflict("Inactive step"));
             };
-            r.cost_cents = h
+            if adapter == "hermes-coding" && r.artifact.tests_passed.is_none() {
+                return Err(bad("Missing verifier result"));
+            }
+            let adapter = h
                 .config
                 .adapters
                 .get(adapter)
-                .ok_or_else(|| bad("Unknown adapter"))?
-                .charge();
+                .ok_or_else(|| bad("Unknown adapter"))?;
+            validate_artifact(&r.artifact).map_err(bad)?;
+            r.cost_cents = adapter.charge();
             Ok(r)
         }
         Err(s) => Err(s.chars().take(300).collect()),
@@ -481,6 +513,24 @@ async fn finish(
         .finish(&id, &target, now(), &f.lease_id, out)
         .map_err(conflict)?;
     Ok(Json(json!({"accepted":true})))
+}
+#[derive(Deserialize)]
+struct Heartbeat {
+    lease_id: String,
+}
+async fn renew(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(beat): Json<Heartbeat>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, true)?;
+    let target = worker_target(u, &headers);
+    identity::scoped_run(&h, &id, &u.id, false, Some(&target)).map_err(|_| unavailable())?;
+    h.store
+        .renew(&id, &target, now(), &beat.lease_id)
+        .map_err(conflict)?;
+    Ok(Json(json!({"renewed":true})))
 }
 async fn demand(State(h): State<Hub>, headers: HeaderMap) -> Api<Vec<Value>> {
     let u = principal(&h, &headers, true)?;
@@ -526,10 +576,12 @@ pub async fn start() -> Result<()> {
                 .route("/api/templates", post(import))
                 .route("/api/runs", get(history).post(launch))
                 .route("/api/runs/{id}", get(detail))
+                .route("/api/runs/{id}/stop", post(stop_coding))
                 .route("/api/runs/{id}/decision", post(decide))
                 .merge(pilot::routes())
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))
+                .route("/api/worker/{id}/renew", post(renew))
                 .route("/api/worker/{id}/finish", post(finish));
             let api=identity::configure(api,&h)?.with_state(h);
             (ui("Central").merge(api), "127.0.0.1:7400")

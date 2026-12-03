@@ -1,0 +1,7 @@
+{
+  "app_id": "REPLACE_WITH_APP_ID",
+  "installation_id": "REPLACE_WITH_INSTALLATION_ID",
+  "private_key": "/srv/flywheel/credentials/github-app.pem",
+  "base_branch": "main",
+  "webhook_secret_env": "FLYWHEEL_GITHUB_WEBHOOK_SECRET"
+}

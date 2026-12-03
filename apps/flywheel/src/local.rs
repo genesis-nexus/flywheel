@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use flywheel_adapters::{client, endpoint, execute, Adapter, Registry};
+use flywheel_adapters::{client, endpoint, Adapter, Registry};
 use flywheel_engine::Job;
 use serde_json::json;
 use std::{env, fs, time::Duration};
@@ -65,9 +65,20 @@ async fn work_once(link: &Link, token: &str, registry: &Registry, id: Option<&st
         .json::<Option<Job>>()
         .await?;
     let Some(job) = job else { return Ok(()) };
-    let result = execute(&link.client, registry, &job)
-        .await
-        .map_err(|e| e.to_string());
+    let renew_url = format!("{}/api/worker/{}/renew", link.base, job.run_id);
+    let result = crate::worker::execute(&link.client, registry, &job, || async {
+        link.client
+            .post(&renew_url)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({"lease_id":job.lease_id}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string());
     let payload = Finish {
         lease_id: job.lease_id,
         result,
@@ -155,6 +166,7 @@ pub fn routes() -> Result<Router> {
         .route("/api/templates", post(forward))
         .route("/api/runs", get(forward).post(forward))
         .route("/api/runs/{id}", get(forward))
+        .route("/api/runs/{id}/stop", post(forward))
         .route("/api/runs/{id}/decision", post(forward))
         .with_state(link))
 }

@@ -1,3 +1,4 @@
+import { codingAvailable, mountCoding, mountSetup } from "./assets/coding.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
@@ -68,6 +69,7 @@ const states = {
   completed: "Completed",
   failed: "Failed",
   rejected: "Rejected",
+  cancelled: "Cancelled",
   budget_blocked: "Budget blocked",
 };
 const catalog = {
@@ -292,7 +294,7 @@ function inspector(t) {
     [, fig] = styleFor(t.id),
     needs = missing(w);
   const note = needs.length
-    ? `Register ${needs.join(", ")} or choose an available runtime in Configure run.`
+    ? `Register ${needs.join(", ")}${needs.includes("hermes-coding") ? " with the coding profile" : " or choose an available runtime in Configure run"}.`
     : !canFund(w)
       ? "A runtime exceeds its step ceiling. Select an eligible runtime or customize the ceiling."
       : "";
@@ -551,6 +553,7 @@ async function showMemory(template, lesson = null, before = null) {
   } catch (error) { notice(error.message); }
 }
 function launch(id) {
+  if (id==="hermes-pr-review" && codingAvailable() && canStart()) { location.assign("/intake?workflow=hermes-pr-review&source=pr_review"); return; }
   const t = state.templates.find((x) => x.id === id);
   if (!t || !canStart()) return;
   const w = t.workflow;
@@ -570,7 +573,10 @@ function launch(id) {
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
     <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
-      const options=[...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])].map(key=>{
+      const runtimes = ["hermes-coding","hermes-pr-review"].includes(s.adapter)
+        ? [s.adapter]
+        : [...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])];
+      const options=runtimes.map(key=>{
         const registered=Object.hasOwn(state.adapters,key);
         const fits=registered && state.adapters[key]<=s.ceiling_cents;
         const names={hermes:"Hermes",pi:"Pi",opencode:"OpenCode",demo:"Demo"};
@@ -582,6 +588,11 @@ function launch(id) {
     <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
     <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
   );
+  if (id === "hermes-coding" && codingAvailable()) {
+    const setup = document.createElement("div");
+    $("#launch").prepend(setup);
+    mountSetup(setup,api);
+  }
   $("#launch").onchange = () => {
     $("#launch .primary").disabled = [...$("#launch").querySelectorAll("[data-step-runtime]")].some(el=>el.selectedOptions[0]?.disabled);
   };
@@ -642,11 +653,14 @@ function approval(id) {
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
     ${reviewForm(a, "")}</div>`, "approval");
 }
+let disposeCoding;
 function detail(id, force = false, supplied = null) {
   const r = supplied || state.runs.find((v) => v.id === id) || olderPage?.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
   if (!r) return;
   const identity = JSON.stringify(r);
   if (!force && runId === id && lastRun === identity) return;
+  const pendingNote = runId === id ? document.querySelector("[data-coding-note]")?.value || "" : "";
+  disposeCoding?.();
   const saved = runId === id ? $("#decision textarea")?.value || "" : "";
   runId = id;
   lastRun = identity;
@@ -672,11 +686,26 @@ function detail(id, force = false, supplied = null) {
     ]
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
-    <section><h3>Outcome evidence</h3>${evidence(r)}</section>
+    ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
+    <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span>Attempt ${g.attempt} · ${g.passed} / ${g.total} checks met${g.misses.length ? " · " + esc(g.misses.join(" · ")) : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small>${esc(stamp(e.at))} · ${esc(e.actor)}</small></li>`).join("")}</ol></details></div>`,
     "run",
   );
+  const exportBrief = $("#export-claude-brief");
+  if (exportBrief) exportBrief.onclick = () => {
+    const last = r.artifacts.at(-1);
+    const brief = [r.workflow.name, "Run " + r.id, "Request", r.brief,
+      ...(last ? ["Evidence from attempt " + last.attempt, last.artifact.body] : [])].join("\n\n");
+    const url = URL.createObjectURL(new Blob([brief], {type:"text/markdown;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "flywheel-review-" + r.id + ".md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const coding = $("#coding-session");
+  if (coding) disposeCoding = mountCoding(coding,r,api,refresh,pendingNote);
 }
 async function refresh() {
   if (!token()) {

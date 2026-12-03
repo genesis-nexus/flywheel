@@ -132,6 +132,10 @@ def github(c, s, token, get):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or ".." in repo.split("/"):
         raise ValueError("Use owner/repository")
     base = "https://api.github.com/repos/" + repo
+    if s["kind"]=="pulls":
+        from .pull_requests import pull_requests
+        yield from pull_requests(base,repo,s,headers,get)
+        return
     repo_id = get(base,headers)["id"]
     kind = s["kind"]
     segment = {"issues":"issues","dependabot":"dependabot/alerts","scanning":"code-scanning/alerts"}[kind]
@@ -145,9 +149,12 @@ def github(c, s, token, get):
                 if "pull_request" in a:
                     continue
                 labels = [v["name"] for v in a["labels"]]
+                evidence = {"labels":labels}
+                if s.get("recipe") == "issue-to-pr":
+                    evidence["issue_number"] = a["number"]
                 yield item("github:"+a["node_id"],a["title"],a["body"],
                            a["state"]=="open" and (not s["ready"] or s["ready"] in labels),
-                           a["html_url"],a["updated_at"],{"labels":labels},bool(a["body"]))
+                           a["html_url"],a["updated_at"],evidence,bool(a["body"]))
                 continue
             if kind == "dependabot":
                 vuln = a["security_vulnerability"]

@@ -88,11 +88,49 @@ jobs:
         with:
           name: Flywheel-Preview
           path: Flywheel-Preview.html
+      - run: python -m pip install -r enterprise/requirements.txt
+      - run: node --test tests/subscriptions.js
+      - run: python tests/subscriptions.py -v
+      - run: python tests/roadmap_workflows.py -v
+      - run: python tests/organization.py -v
       - run: python tests/intake_smoke.py
+      - run: python tests/issue_to_pr.py -v
+        env:
+          FLYWHEEL_TEST_ISSUE_UI: ${{ runner.os == 'Linux' && '1' || '' }}
+      - run: python tests/coding_phase2.py -v
+        env:
+          FLYWHEEL_TEST_CODING_UI: ${{ runner.os == 'Linux' && '1' || '' }}
       - if: runner.os == 'Linux'
         run: python -m pip install -r intake/requirements.txt
       - if: runner.os == 'Linux'
         run: python tests/intake_sources.py
+      - if: runner.os == 'Linux'
+        run: python tests/hermes_coding.py -v
+        env:
+          FLYWHEEL_TEST_CODING_DOCKER: "1"
+      - name: Issue to reviewed draft on Docker
+        if: runner.os == 'Linux'
+        run: python tests/issue_to_pr.py IssueWorkflow.test_scheduler_dispatches_to_real_hub_and_reviewer_publishes -v
+        env:
+          FLYWHEEL_TEST_ISSUE_ENGINE: docker
+      - name: Exercise Hermes checkout and verifier on Podman
+        if: runner.os == 'Linux'
+        run: python tests/hermes_coding.py -v
+        env:
+          FLYWHEEL_TEST_CODING_DOCKER: "1"
+          FLYWHEEL_TEST_ENGINE: podman
+      - name: Issue to reviewed draft on Podman
+        if: runner.os == 'Linux'
+        run: python tests/issue_to_pr.py IssueWorkflow.test_scheduler_dispatches_to_real_hub_and_reviewer_publishes -v
+        env:
+          FLYWHEEL_TEST_ISSUE_ENGINE: podman
+      - name: Personal model connection through offline Docker and Podman containers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for engine in docker podman; do
+            FLYWHEEL_SUBSCRIPTION_ENGINE="$engine" python tests/subscriptions.py SubscriptionTests.test_real_host_guest_model_roundtrip_and_missing_connection -v
+          done
       - name: Exercise the restricted runtime image with a fixture provider
         if: runner.os == 'Linux'
         run: |

@@ -1,0 +1,97 @@
+"""Forward only model completions from one Docker/Podman process to the desktop."""
+import base64
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+
+
+def connection(provider):
+    if provider not in ("chatgpt", "copilot"):
+        raise ValueError("Unknown desktop provider")
+    path = Path.home() / ".flywheel-subscriptions" / (provider + ".json")
+    for entry, kind in [(path.parent, stat.S_ISDIR), (path, stat.S_ISREG)]:
+        st = entry.lstat()
+        if not kind(st.st_mode) or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
+            raise ValueError("The model connection must be private to the worker's OS account")
+    if path.stat().st_size > 1024:
+        raise ValueError("Invalid local connection")
+    record = json.loads(path.read_bytes())
+    if not (type(record.get("port")) is int and 0 < record["port"] < 65536
+            and re.fullmatch(r"[a-f0-9]{64}", record.get("token", ""))):
+        raise ValueError("Invalid local connection")
+    return record
+
+
+def desktop(record, method, path, data=None):
+    # Never follow redirects, proxy settings, or worker-supplied addresses.
+    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else 155)
+    try:
+        conn.request(method, path, data, {"Content-Type": "application/json", "Authorization": "Bearer " + record["token"]})
+        response = conn.getresponse()
+        payload = response.read(2 * 1024 * 1024 + 1)
+        if len(payload) > 2 * 1024 * 1024:
+            raise ValueError("Model response exceeded limit")
+        mime = "text/event-stream" if response.getheader("Content-Type") == "text/event-stream" else "application/json"
+        return response.status, mime, payload
+    finally:
+        conn.close()
+
+
+def selected_model(provider):
+    status, _, payload = desktop(connection(provider), "GET", "/" + provider + "/status")
+    model = json.loads(payload).get("model") if status == 200 else None
+    if not isinstance(model, str) or not model.strip() or len(model) > 256:
+        raise ValueError("Connect a subscription model in the desktop extension")
+    return model
+
+
+def check_connection(provider, model):
+    if selected_model(provider) != model:
+        raise ValueError("Connect the model selected in the coding profile")
+
+
+def run(provider, model, command):
+    record = connection(provider)
+    prompt = sys.stdin.buffer.read(512 * 1024 + 1)
+    if len(prompt) > 512 * 1024:
+        raise ValueError("Run prompt exceeded limit")
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+        try:
+            child.stdin.write(base64.b64encode(prompt) + b"\n")
+            child.stdin.flush()
+            while True:
+                line = child.stdout.readline(3 * 1024 * 1024)
+                if not line.endswith(b"\n"):
+                    raise ValueError("Incomplete model transport frame")
+                frame = json.loads(line)
+                data = base64.b64decode(frame["data"], validate=True)
+                if frame["kind"] == "result":
+                    if len(data) > 24001:
+                        raise ValueError("Result exceeded limit")
+                    sys.stdout.buffer.write(data)
+                    return 0 if frame["status"] == 0 else 1
+                if frame["kind"] != "completion" or len(data) > 2 * 1024 * 1024 or json.loads(data).get("model") != model:
+                    raise ValueError("Unexpected subscription request or model")
+                status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data)
+                answer = {"status":status, "mime":mime, "data":base64.b64encode(payload).decode("ascii")}
+                child.stdin.write(json.dumps(answer).encode() + b"\n")
+                child.stdin.flush()
+        finally:
+            child.stdin.close()
+            if child.poll() is None:
+                try:
+                    child.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run(sys.argv[1], sys.argv[2], sys.argv[3:]))
+    except (OSError, ValueError, KeyError, http.client.HTTPException):
+        sys.exit("Subscription unavailable. Check the desktop connection, model and plan allowance.")

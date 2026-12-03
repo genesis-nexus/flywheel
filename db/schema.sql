@@ -72,4 +72,12 @@ CREATE TABLE IF NOT EXISTS build_memory_evidence (
     operation TEXT PRIMARY KEY,
     head TEXT NOT NULL,
     evidence TEXT NOT NULL
+
+-- Committed in the same transaction as the named reviewer's final approval.
+CREATE TABLE IF NOT EXISTS coding_signoffs (
+    run TEXT PRIMARY KEY REFERENCES runs(id),
+    attempt INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    evidence_id TEXT,
+    reviewer TEXT NOT NULL
 );

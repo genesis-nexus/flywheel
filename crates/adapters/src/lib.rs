@@ -27,6 +27,11 @@ pub enum Adapter {
         key_env: Option<String>,
         charge_cents: u32,
     },
+    HermesCoding {
+        endpoint: String,
+        key_env: Option<String>,
+        charge_cents: u32,
+    },
     Http {
         endpoint: String,
         key_env: Option<String>,
@@ -34,11 +39,18 @@ pub enum Adapter {
     },
 }
 impl Adapter {
+    pub fn validate_result(&self, artifact: &Artifact) -> Result<()> {
+        if matches!(self, Self::HermesCoding { .. }) {
+            ensure!(artifact.tests_passed.is_some(), "Missing verifier result");
+        }
+        validate_artifact(artifact)
+    }
     pub fn charge(&self) -> u32 {
         match self {
             Self::Demo => 0,
             Self::Openai { charge_cents, .. }
             | Self::Sandbox { charge_cents, .. }
+            | Self::HermesCoding { charge_cents, .. }
             | Self::Http { charge_cents, .. } => *charge_cents,
         }
     }
@@ -84,6 +96,8 @@ fn demo(j: &Job) -> Artifact {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));
     }
     Artifact {
+        verification_id: None,
+        tests_passed: None,
         repository: None,
         label: format!("Review brief · attempt {}", j.attempt),
         body,
@@ -107,6 +121,11 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             ..
         }
         | Adapter::Sandbox {
+            endpoint: address,
+            key_env,
+            ..
+        }
+        | Adapter::HermesCoding {
             endpoint: address,
             key_env,
             ..
@@ -146,6 +165,9 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 .post(url)
                 .header("Idempotency-Key", request_id)
                 .json(&payload);
+            if matches!(adapter, Adapter::HermesCoding { .. }) {
+                request = request.timeout(Duration::from_secs(1080));
+            }
             if let Some(name) = key_env {
                 request = request
                     .bearer_auth(std::env::var(name).context("Adapter credential is missing")?);
@@ -181,6 +203,8 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                         content.to_owned()
                     };
                     Artifact {
+                        verification_id: None,
+                        tests_passed: None,
                         repository: None,
                         label: format!("Agent output · attempt {}", j.attempt),
                         body,
@@ -193,7 +217,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             }
         }
     };
-    validate_artifact(&artifact)?;
+    adapter.validate_result(&artifact)?;
     Ok(Receipt {
         artifact,
         cost_cents: charge,
@@ -300,6 +324,8 @@ mod repository_tests {
     #[test]
     fn normalizes_links_and_checks_explicit_repository() {
         let mut a = Artifact {
+            verification_id: None,
+            tests_passed: None,
             repository: Some("Acme/Widgets".into()),
             url: Some("https://github.com/acme/widgets/pull/7/files?diff=split".into()),
             label: "PR".into(),

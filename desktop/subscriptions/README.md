@@ -1,0 +1,30 @@
+# Flywheel model subscriptions
+
+Connect the local Hermes coding and pull-request review workflows to an eligible ChatGPT plan or to a GitHub Copilot model available in VS Code. Hermes runs the coding tools. Flywheel still verifies the patch and records reviewer decisions.
+
+## Connect a plan
+
+1. On the machine that runs the Flywheel launcher, open a local VS Code window (1.105 or later). From the repository root, launch the included extension with `code --new-window --extensionDevelopmentPath="$PWD/desktop/subscriptions" .`. For internal distribution, package this directory with `vsce package` and install the resulting VSIX in desktop VS Code.
+2. Run **Flywheel: Connect a model subscription** in the Command Palette. For ChatGPT, sign in through OpenAI and grant plan usage. For Copilot, sign in to GitHub Copilot in VS Code and allow the extension to use its Language Model API. Select a model from the account's catalog and confirm that local workflows may send project text. Keep that window open.
+3. Start the launcher with the existing repository profile and the connected provider. For Copilot run `python3 scripts/dev.py --hermes-coding /path/to/profile.json --subscription copilot`. For ChatGPT use `--subscription chatgpt`. The launcher pins the selected model for that session and reads the local worker owner from the workspace.
+4. Open **Hermes coding → Check coding setup**, confirm the connection is ready, and launch on **Local** as that owner. The same connection serves the owner's local **Hermes pull request review** runs. Check the [issue and PR intake settings](../../docs/Integrations.md#review-an-incoming-pull-request) if a source should dispatch these runs.
+
+To pin this choice in a dedicated file, choose **Copy profile fields** when connecting. Keep the repository, revision, checkout, images and check from the [existing coding profile](../../examples/hermes-coding.json), remove `base_url`, `key_env` and the model network, and use the copied `model` and `subscription` fields. Start that profile without the shortcut. Restart the launcher to select another model.
+
+Choose **Flywheel: Disconnect model subscription** to stop access, including active model requests. **Flywheel: Forget ChatGPT sign-in** removes the saved local sign-in. Revoke the app in ChatGPT settings to remove the provider grant. Copilot access is managed in VS Code and by the user's GitHub organization.
+
+## Plan access and limits
+
+| Choice | How the model is accessed |
+| --- | --- |
+| ChatGPT / Codex | A separate Flywheel consent grant for the user's eligible ChatGPT plan. OpenAI currently documents Plus and Pro for participating local apps. Only models returned for the authorized account are offered. Codex CLI login files are never imported. See the [OpenAI quickstart](https://developers.openai.com/siwc/quickstart) and [plan usage scope](https://developers.openai.com/siwc/token-sharing-open-source). |
+| GitHub Copilot | The official VS Code Language Model API serves the model the user selects. Access depends on the account, organization's policies and remaining allowance. See Microsoft's [Language Model API guide](https://code.visualstudio.com/api/extension-guides/ai/language-model). |
+| Claude Code | Download a review brief from a Hermes coding or PR review run. Run **Flywheel: Open review brief in Claude Code** and choose the Markdown file. This opens the user's installed official `claude` client interactively. Sign in there and record feedback or approval in Flywheel. Anthropic restricts third-party routing of personal subscriptions and permits the end user to sign in to its unmodified client. See [Anthropic's credential-use terms](https://code.claude.com/docs/en/legal-and-compliance). |
+
+Flywheel's run ledger uses configured workflow charges and ceilings. Actual allowance, credits, rate limits and any user-enabled overage are controlled by the provider. A disconnected, denied or exhausted subscription fails the model step without switching accounts or falling back to a paid API key. Connection readiness checks do not run inference.
+
+## Corporate workers
+
+In a corporate workspace, set the profile owner to the configured `local_worker_owner`. Explicitly approve the model, the provider's `subscription://chatgpt` or `subscription://copilot` value in `model_urls`, the `none` network, and the local target in the organization policy. Apply repository restrictions as usual. A shared central runner cannot spend a personal subscription. OpenAI documents separate eligibility for paid or remotely hosted apps.
+
+The desktop connection listens on loopback and uses a random session credential in the user's private home directory. Provider credentials stay with VS Code or in its secret storage. The agent container runs with networking disabled and transports model requests over its standard streams. The worker checks the run owner, target, workflow and live lease before it starts. Each provider request is pinned to the selected model.
