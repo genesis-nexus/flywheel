@@ -108,7 +108,11 @@ class Intake:
                 raise ValueError("Workflow unavailable")
             for old, in c.execute("SELECT spec FROM intake_sources WHERE owner=?",(owner,)):
                 old = json.loads(old)
-                if old["family"]==s["family"] and any(old.get(k)!=s.get(k) for k in ("on_change","repository","target","reviewer","criteria_field")):
+                if old["family"] != s["family"]:
+                    continue
+                fields = ("on_change","repository","target","reviewer")
+                criteria_changed = (old.get("criteria_field") or "description") != (s.get("criteria_field") or "description")
+                if criteria_changed or any(old.get(k)!=s.get(k) for k in fields):
                     raise ValueError("Align build mappings for this workflow family or choose a separate family")
         id_ = str(uuid.uuid4())
         src = dict(id=id_,owner=owner,spec=json.dumps(s),initialized=0)
