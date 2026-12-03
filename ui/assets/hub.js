@@ -18,7 +18,7 @@ export function mountHub(root, {api, esc, icon, modal, editable}) {
         <h3>${esc(current.name)}</h3><small>v${current.version}</small></div>
         <p>${esc(current.body)}</p><div class="hub-card-foot"><span>Edited by ${esc(current.author)}</span>
         ${editable ? `<button class="subtle" data-edit="${esc(current.revision)}">${current.archived ? "Restore" : "Edit"}</button>` : ""}</div>
-        <details><summary>Revision history (${rows.length})</summary>${rows.map(r=>`<section><strong>v${r.version} · ${esc(r.name)}</strong><small> ${esc(r.author)}${r.archived ? " · Archived" : ""}</small><p>${esc(r.body)}</p></section>`).join("")}</details></article>`;
+        <details><summary>Revision history (${rows.length})</summary>${rows.map(r=>`<section><strong>${esc(r.name)} (v${r.version})</strong><small class="metadata"><span>${esc(r.author)}</span> ${r.archived ? "<span>Archived</span>" : ""}</small><p>${esc(r.body)}</p></section>`).join("")}</details></article>`;
     }).join("");
     root.innerHTML=`<div class="hub-toolbar"><div class="segments"><button data-kind="prompt" aria-pressed="${kind==="prompt"}">Prompts</button><button data-kind="skill" aria-pressed="${kind==="skill"}">Skills</button></div>
       <div class="hub-actions"><button class="subtle" data-archived aria-pressed="${showArchived}">${showArchived ? "Show active" : "Show archived"}</button><button class="subtle" data-refresh>Refresh</button>

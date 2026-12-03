@@ -39,7 +39,7 @@ export function mountDesigner(root, initial, adapters, {esc, icon, revisions}) {
     if (s.kind === "agent") {
 const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
       const runtimes = new Set(["hermes","pi","opencode",...Object.keys(adapters),s.adapter]);
-      const runtimeOptions = [...runtimes].map(id=>`<option value="${esc(id)}" ${id===s.adapter ? "selected" : ""}>${esc(Object.hasOwn(names,id) ? names[id] : id)}${Object.hasOwn(adapters,id) ? "" : " · setup required"}</option>`).join("");
+      const runtimeOptions = [...runtimes].map(id=>`<option value="${esc(id)}" ${id===s.adapter ? "selected" : ""}>${esc(Object.hasOwn(names,id) ? names[id] : id)}${Object.hasOwn(adapters,id) ? "" : " (setup required)"}</option>`).join("");
       const setup = !Object.hasOwn(adapters,s.adapter);
       fields += `<label for="step-runtime">Agent runtime</label><select id="step-runtime" data-runtime>${runtimeOptions}</select>
         <p class="hint">${setup ? "Configure this runtime on the hub and worker before launch." : `Registered charge: ${adapters[s.adapter]}¢ per step.`}</p>`;
@@ -49,7 +49,7 @@ const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
       }
       const selectedSkills = s.skills || [];
       const available = revisions.filter(r=>(latest.get(r.resource_id)===r && !r.archived) || s.prompt===r.revision || selectedSkills.includes(r.revision));
-      const caption = r=>`${esc(r.name)} · v${r.version}`;
+      const caption = r=>`${esc(r.name)} (v${r.version})`;
       fields += `<label for="step-prompt">Managed prompt</label><select id="step-prompt" data-prompt><option value="">None</option>${available.filter(r=>r.kind==="prompt").map(r=>`<option value="${esc(r.revision)}" ${r.revision===s.prompt ? "selected" : ""}>${caption(r)}</option>`).join("")}</select>`;
       const skills = available.filter(r=>r.kind==="skill").map(r=>`<label><input type="checkbox" data-skill="${esc(r.revision)}" ${selectedSkills.includes(r.revision) ? "checked" : ""}>${caption(r)}</label>`).join("");
       fields += `<fieldset class="skill-options"><legend>Skills</legend>${skills || '<small>Create a skill in Agent Hub.</small>'}</fieldset>`;
@@ -69,7 +69,7 @@ const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
     return `<li class="design-step" data-position="${i}" data-active="${step === selected}">
       <button type="button" class="grip" draggable="true" data-move="${i}" aria-label="Drag step ${i+1}">${icon("grip")}</button>
       <button type="button" class="step-select" data-select="${i}" aria-pressed="${step === selected}">${icon(kind.icon)}
-      <span><small>${i+1} · ${kind.label}${step === rework ? " · Rework target" : ""}</small><strong>${esc(step.name || "Untitled step")}</strong></span></button>
+      <span><small class="metadata"><span>Step ${i+1}</span> <span>${kind.label}</span> ${step === rework ? "<span>Rework target</span>" : ""}</small><strong>${esc(step.name || "Untitled step")}</strong></span></button>
       <button type="button" data-shift="-1" data-index="${i}" aria-label="Move step ${i+1} up" ${i === 0 ? "disabled" : ""}>${icon("up")}</button>
       <button type="button" data-shift="1" data-index="${i}" aria-label="Move step ${i+1} down" ${i+1 === workflow.steps.length ? "disabled" : ""}>${icon("down")}</button></li>`;
   }

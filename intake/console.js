@@ -53,18 +53,18 @@ function render() {
     const s=x.spec;
     const upload = `<label>Evidence file<input type="file" accept=".xlsx,.xls,.csv,.doc,.docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label>
       <details><summary>Workbook mapping</summary><div class="grid">${["sheet","key","title","criteria"].map((v,i)=>`<label>${v}<input name="${v}" placeholder="${["First sheet","ID","Title","Criteria"][i]}"></label>`).join("")}</div></details>${button("upload","Import for review")}`;
-    return `<article data-source="${esc(x.id)}"><strong>${esc(s.recipe==="issue-to-pr"?"GitHub issue to draft PR":s.recipe==="pr-review"?"GitHub pull request review":s.kind)} · ${esc(s.repository)}</strong>
-    <small>${esc(s.selector)} · ${esc(s.template)} · ${x.enabled?"Enabled":"Paused"} · ${esc(s.reviewer)}</small>
-    <small>Last success ${esc(date(x.last_ok))}${s.kind==="upload"?"":" · Next pull "+esc(date(x.due))}</small>
+    return `<article data-source="${esc(x.id)}"><strong class="metadata"><span>${esc(s.repository)}</span> <span>${esc(s.recipe==="issue-to-pr"?"GitHub issue to draft PR":s.recipe==="pr-review"?"GitHub pull request review":s.kind)}</span></strong>
+    <small class="metadata"><span>${esc(s.selector)}</span> <span>Workflow ${esc(s.template)}</span> <span>${x.enabled?"Enabled":"Paused"}</span> <span>Reviewer ${esc(s.reviewer)}</span></small>
+    <small class="metadata"><span>Last success ${esc(date(x.last_ok))}</span> ${s.kind==="upload"?"":`<span>Next pull ${esc(date(x.due))}</span>`}</small>
     <p>${esc(x.error)}</p>${button("toggle",x.enabled?"Pause":"Resume")}${s.kind==="upload"?upload:button("pull","Pull now")}</article>`;
   }).join("") || "<p>No configured sources.</p>";
   $("#items").innerHTML = state.items.map(r=>`<details class="panel" data-source="${esc(r.source)}" data-id="${esc(r.id)}">
-    <summary>${esc(r.title)} · ${esc(r.hold?"On hold":r.state)}</summary>${r.hold?`<p>Hold reason: ${esc(r.hold)}</p>`:""}<small>${esc(r.key)}</small>${!r.hold && r.state==="review" && state.sources.find(s=>s.id===r.source)?.spec.kind==="upload"?'<label><input type="checkbox" class="compose-pick"> Select for split or merge</label>':""}<pre>${esc(JSON.stringify(r.evidence,null,2))}</pre>
+    <summary>${esc(r.title)} <small>${esc(r.hold?"On hold":r.state)}</small></summary>${r.hold?`<p>Hold reason: ${esc(r.hold)}</p>`:""}<small>${esc(r.key)}</small>${!r.hold && r.state==="review" && state.sources.find(s=>s.id===r.source)?.spec.kind==="upload"?'<label><input type="checkbox" class="compose-pick"> Select for split or merge</label>':""}<pre>${esc(JSON.stringify(r.evidence,null,2))}</pre>
     ${r.evidence.file_id?button("file","Open original file"):""}
     ${!r.hold && ["baseline","queued","review"].includes(r.state)?`<label>Build brief<textarea>${esc(r.brief)}</textarea></label>${button("accept","Launch reviewed brief")}${button("skip","Skip")}`:`<pre>${esc(r.brief)}</pre>`}</details>`).join("") || "<p>No observations yet.</p>";
   $("#runs").innerHTML = state.runs.map(d=>{
     const src=state.items.find(i=>i.id===d.item);
-    return `<details class="panel" data-id="${esc(d.id)}" data-source="${esc(src?.source)}"><summary>${esc(d.canonical)} · ${esc(d.run||d.error||"Awaiting launch")}</summary>
+    return `<details class="panel" data-id="${esc(d.id)}" data-source="${esc(src?.source)}"><summary>${esc(d.canonical)} <small>${esc(d.run||d.error||"Awaiting launch")}</small></summary>
       <small>Admitted by ${esc(d.actor)}</small><pre>${esc(d.brief)}</pre><details><summary>Captured source revision</summary><pre>${esc(JSON.stringify(JSON.parse(d.snapshot),null,2))}</pre></details>
       ${d.error?button("retry","Retry launch"):""}${d.run?button("run","Inspect run"):""}<pre class="result"></pre></details>`;
   }).join("") || "<p>No intake launches yet.</p>";

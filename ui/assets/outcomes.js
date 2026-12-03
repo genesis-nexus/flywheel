@@ -78,7 +78,7 @@ export function mountOutcomes(root,{api,esc,icon,stamp,inspect}) {
         v.repository ? `<a class="pr-ref" href="${href({...choose(v.repository),kind:"all"})}">${esc(v.repository)}</a>` : '<small>Unassigned</small>';
       const open = v.url && /^https:\/\//i.test(v.url) ? `<a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${v.pr ? "Open PR" : "Open link"} ${icon("external")}</a>` : "";
       return `<article class="outcome-row"><span class="outcome-icon">${icon(v.pr ? "branch" : "doc")}</span>
-        <div class="outcome-description">${ref}<h3>${esc(v.label)}</h3><p>${esc(v.workflow)} · ${esc(v.step)} · Attempt ${v.attempt}</p><small>${esc(stamp(v.produced_at))}</small></div>
+        <div class="outcome-description">${ref}<h3>${esc(v.label)}</h3><p class="metadata"><span>${esc(v.workflow)}</span> <span>${esc(v.step)}</span> <span>Attempt ${v.attempt}</span></p><small>${esc(stamp(v.produced_at))}</small></div>
         <div class="outcome-actions">${open}<button type="button" class="subtle" data-origin="${esc(v.run_id)}" data-ordinal="${v.ordinal}">View evidence</button></div></article>`;
     }).join("");
     root.innerHTML = `<div class="results-workbench"><aside class="repo-rail"><h2>Repositories</h2><div class="repo-options">${rail}</div>
