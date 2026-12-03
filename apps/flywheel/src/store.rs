@@ -315,7 +315,7 @@ impl Store {
             let rows = stmt.query_map(params![target, user.id, limit], |row| row.get(0))?;
             rows.map(|row| {
                 let run = decode(row?)?;
-                Ok(serde_json::json!({"id":run.id, "attempt":run.attempt, "cursor":run.cursor}))
+                Ok(serde_json::json!({"id":run.id, "attempt":run.attempt, "cursor":run.cursor,"owner":run.owner,"created_at":run.created_at}))
             })
             .collect()
         })
