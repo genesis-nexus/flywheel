@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify adaptive agent tools and pilot accounting
+        if: runner.os == 'Linux'
+        run: python tests/repository_context_agent.py -v
       - name: Verify embedded HelixDB and SQLite parity
         if: runner.os == 'Linux'
         run: |
