@@ -9,7 +9,7 @@ import re
 import sqlite3
 import sys
 
-from broker import DEFS, decode, dependency, provider_patch, validate
+from broker import DEFS, broker_timeout, decode, dependency, provider_patch, validate
 from isolation import Docker, GUEST, canonical, checkout_pack, digest, require
 
 VERSION = "flywheel.build.v1"
@@ -123,6 +123,7 @@ class Supervisor:
         cost = provider["max_cents"] if provider else 0
         require(type(cost) is int and 0 <= cost <= inputs["budget_cents"] <= self.cap, "Insufficient reservation")
         if provider:
+            broker_timeout(provider)
             require(os.path.isabs(provider["socket"]), "Expected private broker socket")
 
     def finish(self, status, reason):
