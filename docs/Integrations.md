@@ -284,3 +284,149 @@ its original repository if the launcher is restarted with another profile.
 Run `python3 tests/issue_to_pr.py -v` for the integration checks. Building the
 Flywheel binary first also exercises signed intake through the real hub,
 its assigned-reviewer decision, and the scoped publisher with a GitHub fixture.
+
+### Review an incoming pull request
+
+With the Hermes coding, GitHub publisher and intake profiles configured, grant
+the intake connection read access to pull requests in the designated repository.
+Choose **Hermes pull request review → Connect pull requests**. Select the label
+and human reviewer. Existing matches form a baseline and can be launched from
+the inbox. A new base or head revision gets a separate admission receipt.
+Signed pull request events wake the source. Scheduled reads also detect changes.
+
+Flywheel captures the PR's base, head and changed files. It rechecks the PR
+after fetching the files. The review supports complete textual diffs of up to
+50 files and 48 KB. Binary files, incomplete patches and unsupported sizes
+are marked for human inspection. Hermes receives the captured diff in a
+disposable container with no checkout, publisher credential or host volume.
+The assigned reviewer sees functional findings in Flywheel, anchored to added or removed
+lines of the captured revision. Follow-up changes appear as separate reviews.
+Reviewers can request rework or approve the report in the usual approval inbox.
+
+Set `container_engine` in the coding profile to `docker` (default) or `podman`.
+Use Linux containers, the same locally installed Hermes and verifier images,
+an egress-controlled model network and a local engine socket. Open **Check
+coding setup** for engine, image, network and Git revision checks. The Linux
+workflow exercises issue intake through the real hub, container execution,
+review and draft publication on each engine using a deterministic edit and
+a simulated GitHub service.
+
+### Qualify a release
+
+**Fresh install.** On the staging host, provide the intended account's
+read credential as `FLYWHEEL_ACCEPTANCE_TOKEN`. Start the timer before
+installing the fresh Flywheel workspace, once external credentials are ready:
+
+```sh
+python3 benchmarks/live_acceptance.py --console https://flywheel.example.com \
+  --repository example/service --issue 42 --output fresh-install.json
+```
+
+A developer completes the setup and a named reviewer approves and publishes
+the result. The timer waits for a new matching issue run, checks the recorded
+test result and patch digest, and writes the run, PR and elapsed seconds.
+Verify the PR against the installed App on GitHub. The target is under 1,800
+seconds. The timer reads the console and performs no approvals.
+
+**Matched workflows.** Run `python3 benchmarks/workflows.py prepare /tmp/flywheel-cases`
+with a new directory. It creates a reproducible Git repository, ten
+ticket briefs, ten PR head references, verifier entry points and an empty
+observations file. Use representative design-partner tickets in the same
+manifest format for a customer qualification. Keep the manifest and oracle
+outside the candidate checkout.
+
+1. Copy `benchmarks/workflows.py` and `benchmarks/check_ticket.py` into the
+   verifier image under `/opt/flywheel-bench` and install the generated
+   `ticket-checks` directory under `/opt/checks`. Pin the image. For each
+   ticket set the worker's check to `/opt/checks/T01` through `T10`. Mirror
+   the task base to the authorized sample repository and pin its Git SHA.
+2. Give Flywheel/Hermes and a separate OpenHands benchmark installation the
+   same brief, base revision, model and budget. Start independent workspaces
+   per ticket. Record the actual model cost in one currency, elapsed seconds,
+   interventions, run receipt, reviewer and acceptance decision for each attempt.
+   A timed-out or rejected task remains in the denominator.
+3. Submit the ten known PR revisions to the review workflow. To exercise just
+   the Hermes review container against the same captured diffs, use
+   `python3 benchmarks/workflows.py review /tmp/flywheel-cases/manifest.json coding.json`.
+   Keep ground truth from the reviewer until independent adjudication. Record
+   whether a finding was raised and whether it identified the functional defect.
+4. Fill the generated observations file and run
+   `python3 benchmarks/workflows.py score /tmp/flywheel-cases/manifest.json observations.json`.
+   The gate requires eight accepted Flywheel PRs, at most one behind the
+   comparison, four correctly identified defective PRs, and at most one clean
+   PR flagged. A mismatched model, budget or revision invalidates the comparison.
+
+### Corporate pilot on a private worker
+
+Deploy one Flywheel installation per organization on a dedicated host in
+its private network. Keep the two internal Rust listeners, worker adapter,
+engine socket, SQLite databases and publisher key accessible only to the
+trusted host services. Route the public console through an HTTPS OIDC sign-in
+proxy. Configure its upstream to pass the signed access token as
+`X-Forwarded-Access-Token` and strip client-supplied identity headers. The
+issuer must mint a JWT access token for Flywheel's API audience with immutable
+subject and group claims. Supply the corporate origin for browser POSTs.
+Route only `POST /webhooks/github` directly to the HMAC receiver. Use
+provider-managed sign-in, token refresh and logout at the proxy.
+
+1. Install `enterprise/requirements.txt`. Copy `examples/organization` to
+   a protected directory. In `deployment.json` set the dedicated state
+   directory, principals and paths. Map immutable issuer subjects to these
+   principals and IdP groups to their allowed roles in `identity.json`.
+   Configure a trusted HTTPS JWKS endpoint or local public signing keys.
+2. Configure a corporate coding profile with the exact repository, private
+   model URL, model name, dedicated network, acceptance program and installed
+   image digests. Use a worker host with egress restricted to the private
+   inference endpoint. Configure separately scoped credentials for each
+   read connection, model and GitHub App. In the intake profile set owner
+   and audience IDs to the accounts in this installation. Configure a
+   read-only Jira connection for the restricted example. To enable the other
+   launcher-managed worker, add an authorized editor ID as `local_worker_owner`
+   in the deployment and allow the local target in the policy.
+3. Edit `standard.json` and `restricted.json` to match the repository and
+   approved infrastructure. The standard example allows GitHub, Jira and
+   manual starts with one reviewer. The restricted example requires Jira,
+   Podman and two distinct authorized reviewers. Configure the Jira source
+   with the built-in Hermes coding template. Each run pins its version,
+   repository and effective policy in the hub transaction. Repository
+   overrides can narrow permissions, lower maximum budget or retention, and
+   increase required approvals. Both profiles use the same application.
+4. Start the service as the dedicated account. For example:
+
+   ```sh
+   python3 scripts/dev.py --corporate /etc/flywheel/deployment.json \
+     --hermes-coding /etc/flywheel/coding.json --github-publisher /etc/flywheel/publisher.json \
+     --intake-connections /etc/flywheel/connections.json
+   ```
+
+5. An administrator opens **Organization** to activate the restricted profile
+   or restore a previous version. Existing runs keep their original rules.
+   The assigned reviewer approves the tested change. A second authorized
+   reviewer uses **Independent approvals** to inspect and endorse the exact
+   diff and test evidence. The first reviewer then publishes. A changed
+   candidate invalidates the evidence binding. Viewer accounts cannot endorse.
+6. Use **Export audit JSON** for attributable admissions, state transitions,
+   approvals, independent endorsements, publications and policy changes.
+   The org API paginates at 500 events. Use a stopped pilot workspace to
+   preview `python3 -m enterprise.retention /var/lib/flywheel`. Add
+   `--apply` to expire eligible terminal run evidence, worker receipts and
+   old audit events after the pinned maximum retention period. Run IDs,
+   version history and published PR links survive. Pending publication
+   intents are preserved for reconciliation. Live source feeds, original
+   uploaded files, Git repositories, GitHub records and backups require
+   separate retention settings in their own stores.
+
+The reference tests use ephemeral signed identity tokens and both policy
+profiles. Qualification with the customer's issuer, VPC, connectors and
+actual inference endpoint belongs to the deployment acceptance run.
+
+**Tests-only release policy.** To open a draft automatically after independent
+tests pass, an operator can explicitly enable the separate
+`examples/organization/tests-only.json` profile. Add a dedicated
+`release-bot` principal with role `reviewer` to the deployment and set
+`auto_reviewer` to its ID. Leave it out of the IdP subject map. Select that
+reviewer on the coding source. The service rechecks artifact identity, test
+result, repository and target before recording the hub decision, then uses
+the same idempotent scoped draft publisher. Admins see retry and intervention
+states in **Organization**. PR review continues to use a human reviewer.
+The standard and restricted examples keep their human approval requirements.

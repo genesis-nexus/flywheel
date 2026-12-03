@@ -89,6 +89,8 @@ def cards(c, user):
                 card["label"] = "Draft PR opened"
             elif row["status"] == "completed":
                 card["label"] = "Approved for publication"
+        if spec.get("recipe") == "pr-review" and row["run"]:
+            card["review_result"] = {"accounted": row["accounted"],"revision":record["revision"]}
         board[key] = card
 
     if user["role"] not in ("editor","admin"):

@@ -3,7 +3,7 @@ const $ = (q, root = document) => root.querySelector(q);
 const form = $("#source");
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const options = rows => rows.map(([v,label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
-const labels = {jira:["JQL","Ready status"],qmetry:["Configured collection","Ready status or ID"],issues:["Owner/repository","Ready label (optional)"],issue_to_pr:["Pinned GitHub repository","Ready label"],dependabot:["Owner/repository","Severity (optional)"],scanning:["Owner/repository","Git ref (optional)"],projects:["Project node ID","Ready option"]};
+const labels = {jira:["JQL","Ready status"],qmetry:["Configured collection","Ready status or ID"],issues:["Owner/repository","Ready label (optional)"],pr_review:["Pinned GitHub repository","Ready label"],issue_to_pr:["Pinned GitHub repository","Ready label"],dependabot:["Owner/repository","Severity (optional)"],scanning:["Owner/repository","Git ref (optional)"],projects:["Project node ID","Ready option"]};
 let state, hub;
 async function api(path, body) {
   const headers = {Authorization:"Bearer "+(sessionStorage.getItem("fw-token") || "")};
@@ -20,17 +20,17 @@ async function api(path, body) {
 const intake = (action, body) => api("/api/intake/"+action, body);
 function kindChanged() {
   const k = form.elements.kind.value;
-  const issueRecipe = k === "issue_to_pr";
+  const issueRecipe = ["issue_to_pr","pr_review"].includes(k);
   for (const name of ["repository","selector"]) form.elements[name].readOnly = issueRecipe;
   for (const name of ["template","family","on_change"]) form.elements[name].disabled = issueRecipe;
   const cloud = form.elements.target.querySelector('option[value="fargate"]');
   if (cloud) cloud.disabled = issueRecipe;
   if (issueRecipe) {
-    form.elements.template.value = "hermes-coding";
+    form.elements.template.value = k==="pr_review"?"hermes-pr-review":"hermes-coding";
     form.elements.repository.value = form.elements.selector.value = state.issue_repository || "";
     if (form.elements.target.value === "fargate") form.elements.target.value = "central";
     form.elements.on_change.value = "";
-    form.elements.family.value = "github-issue-to-pr";
+    form.elements.family.value = k==="pr_review"?"github-pr-review":"github-issue-to-pr";
   }
   $("#issue-setup").hidden = !issueRecipe || Boolean(state.issue_repository);
   $("#remote").hidden = k==="upload";
@@ -53,7 +53,7 @@ function render() {
     const s=x.spec;
     const upload = `<label>Evidence file<input type="file" accept=".xlsx,.xls,.csv,.doc,.docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label>
       <details><summary>Workbook mapping</summary><div class="grid">${["sheet","key","title","criteria"].map((v,i)=>`<label>${v}<input name="${v}" placeholder="${["First sheet","ID","Title","Criteria"][i]}"></label>`).join("")}</div></details>${button("upload","Import for review")}`;
-    return `<article data-source="${esc(x.id)}"><strong>${esc(s.recipe==="issue-to-pr"?"GitHub issue to draft PR":s.kind)} · ${esc(s.repository)}</strong>
+    return `<article data-source="${esc(x.id)}"><strong>${esc(s.recipe==="issue-to-pr"?"GitHub issue to draft PR":s.recipe==="pr-review"?"GitHub pull request review":s.kind)} · ${esc(s.repository)}</strong>
     <small>${esc(s.selector)} · ${esc(s.template)} · ${x.enabled?"Enabled":"Paused"} · ${esc(s.reviewer)}</small>
     <small>Last success ${esc(date(x.last_ok))}${s.kind==="upload"?"":" · Next pull "+esc(date(x.due))}</small>
     <p>${esc(x.error)}</p>${button("toggle",x.enabled?"Pause":"Resume")}${s.kind==="upload"?upload:button("pull","Pull now")}</article>`;
@@ -106,17 +106,17 @@ async function start() {
     const targets=["central",...(hub.user.has_runner?["local"]:[]),...(hub.user.has_cloud?["fargate"]:[])];
     form.elements.target.innerHTML=options(targets.map(v=>[v,v])); kindChanged();
     if(params.has("workflow")){form.elements.template.value=params.get("workflow");$("#editor").open=true;
-      if(params.get("source")==="issue_to_pr")selectSource("issue_to_pr");}
+      if(["issue_to_pr","pr_review"].includes(params.get("source")))selectSource(params.get("source"));}
   } catch(e) { $("#message").textContent=e.message; $("#login").hidden=false; }
 }
 $("#login").onsubmit=async e=>{e.preventDefault();sessionStorage.setItem("fw-token",e.target.elements.token.value);await start();};
 function selectSource(kind) {
   form.elements.kind.value = kind;
-  if (kind === "issue_to_pr") {
+  if (["issue_to_pr","pr_review"].includes(kind)) {
     form.elements.ready.value = "flywheel-ready";
     form.elements.cap.value = "1";
     form.elements.automatic.value = "yes";
-  } else if (form.elements.family.value === "github-issue-to-pr") {
+  } else if (["github-pr-review","github-issue-to-pr"].includes(form.elements.family.value)) {
     form.elements.family.value = form.elements.ready.value = "";
     form.elements.automatic.value = "";
     form.elements.cap.value = "10";

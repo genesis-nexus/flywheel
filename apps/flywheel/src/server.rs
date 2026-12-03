@@ -284,8 +284,9 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
             return Err(bad("Runtime overrides require an agent step"));
         };
-        if adapter == "hermes-coding" && runtime != *adapter {
-            return Err(bad("The Hermes coding step requires its verified runtime"));
+        let protected = matches!(adapter.as_str(), "hermes-coding" | "hermes-pr-review");
+        if protected && runtime != *adapter {
+            return Err(bad("The Hermes workflow requires its configured runtime"));
         }
         *adapter = runtime;
     }

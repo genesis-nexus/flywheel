@@ -49,6 +49,10 @@ impl Store {
                 include_str!("../../../templates/hermes-coding.json"),
             ),
             (
+                "hermes-pr-review",
+                include_str!("../../../templates/hermes-pr-review.json"),
+            ),
+            (
                 "assisted",
                 include_str!("../../../templates/assisted-review.json"),
             ),

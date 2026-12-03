@@ -25,11 +25,13 @@ class CodingConsole:
         checks=[dict(label="Hermes coding profile",ready=bool(p),
                      detail=p["repository"] if p else "Start the launcher with --hermes-coding PROFILE.")]
         if p:
+            engine = p.get("container_engine","docker")
             for label,cmd,hint in [
+                ("Container engine",[engine,"info"],engine),
                 ("Pinned Git commit",["git","-C",p["checkout"],"cat-file","-e",p["revision"]+"^{commit}"],p["revision"]),
-                ("Hermes image",["docker","image","inspect",p["hermes_image"]],p["hermes_image"]),
-                ("Verifier image",["docker","image","inspect",p["verifier_image"]],p["verifier_image"]),
-                ("Model network",["docker","network","inspect",p["network"]],p["network"])]:
+                ("Hermes image",[engine,"image","inspect",p["hermes_image"]],p["hermes_image"]),
+                ("Verifier image",[engine,"image","inspect",p["verifier_image"]],p["verifier_image"]),
+                ("Model network",[engine,"network","inspect",p["network"]],p["network"])]:
                 try:
                     ready=subprocess.run(cmd,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=5).returncode==0
                 except (OSError,subprocess.TimeoutExpired):

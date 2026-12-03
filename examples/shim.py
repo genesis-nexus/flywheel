@@ -85,10 +85,16 @@ class Handler(BaseHTTPRequestHandler):
             if request["protocol"] != "flywheel.agent.v1":
                 return self.reply(400, {"error": "Unsupported protocol"})
             job = request["job"]
-            if route == "hermes-coding":
+            if route in ("hermes-coding","hermes-pr-review"):
                 from runner.hermes_coding import CodingError, coding_artifact
                 try:
                     def work():
+                        if self.server.session_db:
+                            from enterprise.policy import authorize_worker
+                            authorize_worker(self.server.session_db,job["run_id"],self.server.coding_profile)
+                        if route=="hermes-pr-review":
+                            from runner.pr_review import review_job
+                            return review_job(self.server.session_db,self.server.coding_profile,job)
                         from runner.sessions import WorkerSession
                         session = None
                         if self.server.session_db:
@@ -115,11 +121,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hermes-model", help="Model override for the Hermes CLI route")
     parser.add_argument("--publication-base", help="Configured GitHub App target branch")
+    parser.add_argument("--receipt-db",type=Path,help="Private worker receipt database")
     parser.add_argument("--session-db", type=Path, help="Launcher hub database for live controls")
     parser.add_argument("--coding-profile", type=Path, help="Operator-owned Hermes coding configuration")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
-        "--enable", choices=["browser", "hermes-coding", *CLI_COMMANDS], action="append", required=True
+        "--enable", choices=["browser", "hermes-coding", "hermes-pr-review", *CLI_COMMANDS], action="append", required=True
     )
     args = parser.parse_args()
     token = os.environ.get("FLYWHEEL_SHIM_TOKEN", "")
@@ -128,16 +135,17 @@ if __name__ == "__main__":
             "Set FLYWHEEL_SHIM_TOKEN to a random credential of 24 or more characters"
         )
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    if "hermes-coding" in args.enable:
+    if set(args.enable) & {"hermes-coding","hermes-pr-review"}:
         if not args.coding_profile:
             parser.error("--enable hermes-coding requires --coding-profile")
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from runner.hermes_coding import CodingJobs, load_profile
         state = Path(__file__).resolve().parents[1] / ".flywheel"
-        state.mkdir(mode=0o700, exist_ok=True)
+        if not args.receipt_db:
+            state.mkdir(mode=0o700, exist_ok=True)
         server.publication_base = args.publication_base
         server.session_db = args.session_db
-        server.coding_jobs = CodingJobs(state / "hermes-coding.sqlite")
+        server.coding_jobs = CodingJobs(args.receipt_db or state / "hermes-coding.sqlite")
         server.coding_profile = load_profile(args.coding_profile)
     server.hermes_model = args.hermes_model
     server.token = token

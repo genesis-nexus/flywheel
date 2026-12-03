@@ -15,7 +15,7 @@
 <button type="button" id="board-refresh">Refresh board</button></div>
 <p id="board-health" role="status"></p><div id="task-grid" aria-label="Intake tasks"></div></section>
 <section data-view="sources" hidden><details class="panel" id="editor"><summary>Configure a workflow source</summary><form id="source"><div class="grid">
-<label>Workflow<select name="template"></select></label><label>Source<select name="kind"><option value="upload">Uploaded definitions</option><option value="jira">Jira stories</option><option value="qmetry">QMetry</option><option value="issue_to_pr">GitHub issue to draft PR</option><option value="issues">GitHub issues</option><option value="dependabot">Dependabot alerts</option><option value="scanning">Code scanning alerts</option><option value="projects">GitHub Projects</option></select></label>
+<label>Workflow<select name="template"></select></label><label>Source<select name="kind"><option value="upload">Uploaded definitions</option><option value="jira">Jira stories</option><option value="qmetry">QMetry</option><option value="pr_review">GitHub pull request review</option><option value="issue_to_pr">GitHub issue to draft PR</option><option value="issues">GitHub issues</option><option value="dependabot">Dependabot alerts</option><option value="scanning">Code scanning alerts</option><option value="projects">GitHub Projects</option></select></label>
 <p id="issue-setup" hidden>Start the launcher with a Hermes coding profile and a GitHub App publisher to enable issue-to-PR runs.</p>
 <label>Repository destination<input name="repository" placeholder="team/checkout" required></label>
 <label>Reviewer<select name="reviewer"></select></label><label>Runner<select name="target"></select></label>

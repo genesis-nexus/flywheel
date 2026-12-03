@@ -218,6 +218,8 @@ class Publisher:
             if not row or not row["candidate"]:
                 raise Conflict("No verified publication record for this attempt")
             candidate = json.loads(row["candidate"])
+            if approval["ordinal"] >= len(run["artifacts"]):
+                raise Conflict("Approved evidence is unavailable")
             evidence = run["artifacts"][approval["ordinal"]]
             artifact = evidence["artifact"]
             if (not approval["evidence_id"] or evidence_id(candidate)!=approval["evidence_id"]
@@ -226,6 +228,8 @@ class Publisher:
                     or candidate.get("base_branch")!=self.cfg["base_branch"]
                     or digest!=candidate["digest"] or hashlib.sha256(artifact["body"].encode()).hexdigest()!=row["body_hash"]):
                 raise Conflict("Approval and verified evidence do not match")
+            from enterprise.policy import authorize_publish
+            authorize_publish(c,rid,user,approval,candidate)
             c.execute("INSERT OR IGNORE INTO coding_publications(run,attempt,digest,created,repository) VALUES(?,?,?,?,?)",
                       (rid,attempt,digest,int(time.time()),candidate["repository"].lower()))
             intent = c.execute("SELECT * FROM coding_publications WHERE run=?",(rid,)).fetchone()
@@ -240,6 +244,10 @@ class Publisher:
         number=int(number)
         url=f"https://github.com/{self.cfg['repository']}/pull/{number}"
         with db(self.path) as c:
+            from enterprise.policy import bound, audit
+            binding=bound(c,rid)
+            if binding and not c.execute("SELECT number FROM coding_publications WHERE run=?",(rid,)).fetchone()[0]:
+                audit(c,user["id"],"publish",binding["version"],{"pr":number,"digest":digest},rid)
             c.execute("UPDATE coding_publications SET number=?,url=?,head=? WHERE run=?",(number,url,head,rid))
             c.execute("UPDATE outcomes SET pr_number=?,url=? WHERE run_id=? AND ordinal=?",
                       (number,url,rid,approval["ordinal"]))
@@ -265,12 +273,19 @@ class Publisher:
                 labels.append(payload["label"]["name"])
             return wake_issues(key, self.cfg["repository"], labels)
         pr=payload["pull_request"]
+        queued = False
+        if (wake_issues and str((payload.get("installation") or {}).get("id")) == str(self.cfg.get("installation_id",""))
+                and payload.get("action") in ("opened","reopened","synchronize","labeled","unlabeled","ready_for_review","closed","converted_to_draft")):
+            labels = [v["name"] for v in pr.get("labels",[])]
+            if payload.get("label"):
+                labels.append(payload["label"]["name"])
+            queued = wake_issues(key,self.cfg["repository"],labels,"pr-review")["accepted"]
         if (pr["head"].get("repo") or {}).get("full_name","").lower()!=self.cfg["repository"].lower():
-            return {"accepted":False}
+            return {"accepted":queued}
         with db(self.path) as c:
             row=c.execute("SELECT run,digest FROM coding_publications WHERE number=? AND repository=?",(pr["number"],self.cfg["repository"].lower())).fetchone()
             if not row or pr["head"]["ref"]!="flywheel/"+row["run"]+"-"+row["digest"][:12]:
-                return {"accepted":False}
+                return {"accepted":queued}
             c.execute("INSERT OR IGNORE INTO coding_deliveries(id,run,action,head,at) VALUES(?,?,?,?,?)",
                       (key,row["run"],payload["action"],pr["head"]["sha"],int(time.time())))
         return {"accepted":True}

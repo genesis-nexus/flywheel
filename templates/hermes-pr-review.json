@@ -1,0 +1,9 @@
+{
+  "name": "Hermes pull request review",
+  "description": "Review a captured GitHub diff for functional regressions and submit line-specific findings to the assigned reviewer.",
+  "steps": [
+    {"kind":"agent","name":"Review the pinned diff","adapter":"hermes-pr-review","instruction":"Identify functional regressions in the captured change.","ceiling_cents":10},
+    {"kind":"approval","name":"Review findings","nudge_after_seconds":300}
+  ],
+  "rework_from":0,"max_attempts":2,"budget_cents":20
+}

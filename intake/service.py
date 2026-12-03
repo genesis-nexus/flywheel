@@ -35,10 +35,13 @@ class Intake:
 
     def connection(self, source):
         s = json.loads(source["spec"])
-        if s.get("recipe") == "issue-to-pr" and s["repository"].lower() != (self.issue_repository or "").lower():
+        if s.get("recipe") in ("issue-to-pr","pr-review") and s["repository"].lower() != (self.issue_repository or "").lower():
             raise PermissionError("Restore the coding and publisher profiles for this repository")
+        from enterprise.policy import connector
+        with db(self.path,write=False) as conn:
+            connector(conn,s)
         c = self.profiles.get(s["connection"],{})
-        if s.get("recipe") == "issue-to-pr" and (c.get("provider") != "github" or
+        if s.get("recipe") in ("issue-to-pr","pr-review") and (c.get("provider") != "github" or
                 s["selector"] not in c.get("resources", [])):
             raise PermissionError("The GitHub connection no longer includes this repository")
         if source["owner"] not in c.get("owners",[]) or not self.audience(s,source["owner"])<=set(c.get("audience",[])):
@@ -46,7 +49,8 @@ class Intake:
         return c
 
     def create(self, owner, s, preview):
-        issue_recipe = s.get("kind") == "issue_to_pr"
+        review_recipe = s.get("kind") == "pr_review"
+        issue_recipe = s.get("kind") == "issue_to_pr" or review_recipe
         if issue_recipe:
             if not self.issue_repository:
                 raise ValueError("Configure the Hermes worker and GitHub App publisher first")
@@ -55,7 +59,9 @@ class Intake:
             label = s.get("ready", "flywheel-ready")
             if not isinstance(label, str) or not 1 <= len(label.strip()) <= 50:
                 raise ValueError("Choose a ready label of 1 to 50 characters")
-            s = {**s, "kind":"issues", "template":"hermes-coding", "family":"github-issue-to-pr",
+            s = {**s, "kind":"pulls" if review_recipe else "issues",
+                 "template":"hermes-pr-review" if review_recipe else "hermes-coding",
+                 "family":"github-pr-review" if review_recipe else "github-issue-to-pr",
                  "repository":self.issue_repository, "selector":self.issue_repository, "ready":label.strip(),
                  "target":s.get("target","central"), "on_change":False,
                  "cap":s.get("cap",1), "automatic":s.get("automatic",True)}
@@ -67,7 +73,7 @@ class Intake:
         for k in ("family","selector","ready","connection"):
             s.setdefault(k,"")
         if issue_recipe:
-            s["recipe"] = "issue-to-pr"
+            s["recipe"] = "pr-review" if review_recipe else "issue-to-pr"
         s["family"] = s["family"] or s["template"]
         s["minutes"] = int(s.get("minutes",15))
         s["cap"] = int(s.get("cap",10))
@@ -78,7 +84,7 @@ class Intake:
         if s.get("daily") and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",s["daily"]):
             raise ValueError("Use HH:MM for the daily pull")
         next_due(s,int(time.time()))
-        kinds = {"upload","issues","projects","dependabot","scanning","qmetry","jira"}
+        kinds = {"upload","issues","pulls","projects","dependabot","scanning","qmetry","jira"}
         if s["kind"] not in kinds or s["target"] not in ("central","local","fargate"):
             raise ValueError("Unknown feed or runner")
         u = next(x for x in self.users if x["id"]==owner)
@@ -116,14 +122,14 @@ class Intake:
             raise PermissionError("Source unavailable")
         return row
 
-    def wake_issues(self, delivery, repository, labels):
+    def wake_issues(self, delivery, repository, labels, recipe="issue-to-pr"):
         """Schedule an authoritative read. The webhook supplies no launch brief or credentials."""
         with db(self.path) as c:
             sources = c.execute("""SELECT id FROM intake_sources WHERE enabled
-                AND json_extract(spec,'$.recipe')='issue-to-pr'
+                AND json_extract(spec,'$.recipe')=?
                 AND lower(json_extract(spec,'$.selector'))=lower(?)
                 AND json_extract(spec,'$.ready') IN (SELECT value FROM json_each(?))""",
-                (repository, json.dumps(labels))).fetchall()
+                (recipe,repository, json.dumps(labels))).fetchall()
             if not sources:
                 return {"accepted":False}
             inserted = c.execute("INSERT OR IGNORE INTO intake_issue_deliveries VALUES(?,?)",

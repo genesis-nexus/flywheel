@@ -112,6 +112,10 @@ def github(c, s, token, get):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or ".." in repo.split("/"):
         raise ValueError("Use owner/repository")
     base = "https://api.github.com/repos/" + repo
+    if s["kind"]=="pulls":
+        from .pull_requests import pull_requests
+        yield from pull_requests(base,repo,s,headers,get)
+        return
     repo_id = get(base,headers)["id"]
     kind = s["kind"]
     segment = {"issues":"issues","dependabot":"dependabot/alerts","scanning":"code-scanning/alerts"}[kind]

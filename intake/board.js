@@ -2,7 +2,7 @@ const lanes = [
   ["backlog", "Backlog"], ["ready", "Ready"], ["active", "In progress"],
   ["review", "In review"], ["blocked", "Blocked"], ["done", "Done"]
 ];
-const providers = {jira:"Jira",qmetry:"QMetry",issues:"GitHub issue",projects:"GitHub Project",
+const providers = {jira:"Jira",qmetry:"QMetry",pulls:"GitHub PR",issues:"GitHub issue",projects:"GitHub Project",
   dependabot:"Dependabot",scanning:"Code scanning",upload:"File"};
 const $ = selector => document.querySelector(selector);
 const clean = v => String(v ?? "").replace(/[&<>"']/g, ch =>
@@ -51,13 +51,13 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     const empty = tasks.length ? "No tasks match these filters." : editor()
       ? "No intake tasks yet. Add a source to start tracking work."
       : "No intake runs are visible to your account yet.";
-    const updates = tasks.filter(t => t.issue_result && (t.owner===getUser() || t.reviewer===getUser()) &&
+    const updates = tasks.filter(t => (t.issue_result || t.review_result) && (t.owner===getUser() || t.reviewer===getUser()) &&
       ["review","blocked","done"].includes(t.lane)).slice(0,5);
     const notices = updates.length ? '<section aria-label="Your issue updates"><h2>Your issue updates</h2>' +
       updates.map(t => {
-        const checked = t.issue_result.verified;
+        const checked = t.issue_result?.verified;
         const result = checked == null ? "" : checked ? " · Tests passed" : " · Tests failed";
-        const pr = t.issue_result.pr ? " #" + t.issue_result.pr : "";
+        const pr = t.issue_result?.pr ? " #" + t.issue_result.pr : "";
         return `<button type="button" data-task="${clean(t.id)}">${clean(t.reference)} · ${clean(t.label + pr + result)}</button>`;
       }).join("") + '</section>' : "";
     grid.innerHTML = notices + `<div class="board-scroll"><div class="board-table"><div class="board-cols">${heads}</div>${rows}</div></div>`
@@ -121,6 +121,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
         content+=`<details><summary>Run brief</summary><pre>${clean(r.brief)}</pre></details>
           <details><summary>Run history</summary><ol>${r.events.map(e=>`<li>${clean(e.message)}</li>`).join("")}</ol></details>
           <p><a href="/intake?receipt=${encodeURIComponent(t.receipt)}">View captured source</a></p>`;
+        if(t.review_result) content+=`<p>Reviewed revision · ${clean(t.revision)} · Accounted cost · ${clean(t.review_result.accounted ?? 0)} cents</p>`;
         if(r.status==="review" && r.reviewer===getUser()) content+=`<h3>Review decision</h3><label>Reviewer note<textarea id="board-note" maxlength="2000"></textarea></label>${button("approve","Approve",true)}${button("revise","Request changes")}${button("reject","Reject")}`;
       } else if(t.receipt) {
         content+=`<p>${clean(t.error||t.label)}</p>`;

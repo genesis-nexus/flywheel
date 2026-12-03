@@ -46,6 +46,7 @@ def resolve_hermes(runtimes, mode, model, overrides):
 
 
 def main():
+    global STATE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--with-browser",
@@ -76,7 +77,16 @@ def main():
     parser.add_argument("--adapter-port", type=int, default=7410)
     parser.add_argument("--intake-connections", type=Path,
                         help="Operator-owned JSON profiles for Jira, QMetry and GitHub")
+    parser.add_argument("--corporate",type=Path,help="Corporate workspace, identity and organization profiles")
     args = parser.parse_args()
+    deployment=None
+    if args.corporate:
+        if not args.hermes_coding or not args.github_publisher:
+            parser.error("--corporate requires the Hermes coding and publisher profiles")
+        deployment=json.loads(args.corporate.read_text())
+        STATE=(args.corporate.resolve().parent/deployment["state_dir"]).resolve()
+        if STATE.is_relative_to(ROOT):
+            parser.error("Choose a dedicated corporate state directory outside the code checkout")
     if args.github_publisher and not args.hermes_coding:
         parser.error("--github-publisher requires --hermes-coding")
     coding_profile = None
@@ -118,7 +128,7 @@ def main():
             / "debug"
             / ("flywheel.exe" if os.name == "nt" else "flywheel")
         ).resolve()
-    STATE.mkdir(mode=0o700, exist_ok=True)
+    STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     keys = STATE / "dev-credentials.json"
     if not keys.exists():
         private_json(
@@ -151,16 +161,18 @@ def main():
             "key_env": "FLYWHEEL_SHIM_TOKEN",
         }
     if args.hermes_coding:
-        if not shutil.which("docker"):
-            parser.error("--hermes-coding requires Docker with Linux containers")
         from runner.hermes_coding import load_profile
         coding_profile = load_profile(args.hermes_coding)
+        if not shutil.which(coding_profile["container_engine"]):
+            parser.error("Install the configured Hermes container engine")
         registry["hermes-coding"] = {
             "type": "hermes_coding", "charge_cents": 10,
             "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes-coding",
             "key_env": "FLYWHEEL_SHIM_TOKEN",
         }
-        shim_routes.append("hermes-coding")
+        registry["hermes-pr-review"] = dict(registry["hermes-coding"],type="http",
+            endpoint=f"http://127.0.0.1:{args.adapter_port}/hermes-pr-review")
+        shim_routes.extend(["hermes-coding","hermes-pr-review"])
     if args.with_browser:
         registry["browser"] = {
             "type": "http",
@@ -179,6 +191,25 @@ def main():
     ]
     users[2]["read_owners"] = ["developer"]
     users[0]["worker_token"] = creds["runner"]
+    identity=organization=None
+    if deployment:
+        from enterprise.bootstrap import configure, principals
+        users=principals(deployment["users"],creds)
+        if deployment.get("local_worker_owner"):
+            owner=next((u for u in users if u["id"]==deployment["local_worker_owner"] and u["role"] in ("editor","admin")),None)
+            if owner is None:
+                parser.error("Choose a configured editor or admin for the private local worker")
+            owner["worker_token"]=creds["runner"]
+        private_json(keys,creds)
+        from enterprise.bootstrap import validate_connections
+        publisher_cfg=json.loads(args.github_publisher.read_text())
+        reserved={publisher_cfg["webhook_secret_env"],"FLYWHEEL_SHIM_TOKEN"}
+        if coding_profile.get("key_env"):
+            if coding_profile["key_env"] in reserved:
+                parser.error("Choose distinct model and publication credentials")
+            reserved.add(coding_profile["key_env"])
+        validate_connections(profiles,users,reserved)
+        identity,organization=configure(STATE/"hub.sqlite",coding_profile,users,deployment,args.corporate.resolve().parent)
     private_json(STATE / "hub.json", {"users": users, "adapters": registry})
     private_json(STATE / "local-adapters.json", registry)
     def backend_port():
@@ -195,6 +226,12 @@ def main():
         os.environ,
         FLYWHEEL_SHIM_TOKEN=os.environ.get("FLYWHEEL_SHIM_TOKEN", creds["shim"]),
     )
+    if deployment:
+        inherited=("PATH","HOME","USER","LOGNAME","TMPDIR","TEMP","TMP","SystemRoot","WINDIR","LANG","LC_ALL",
+                   "XDG_RUNTIME_DIR","XDG_CONFIG_HOME","DOCKER_HOST","DOCKER_TLS_VERIFY","DOCKER_CERT_PATH",
+                   "CONTAINER_HOST","SSL_CERT_FILE","SSL_CERT_DIR")
+        common={name:os.environ[name] for name in inherited if name in os.environ}
+        common["FLYWHEEL_SHIM_TOKEN"]=creds["shim"]
     from runner.console_service import CodingConsole
     coding = CodingConsole(STATE/"hub.sqlite", coding_profile, args.github_publisher)
     if coding.publisher:
@@ -217,12 +254,18 @@ def main():
                 command.extend(["--enable", route])
             if args.hermes_coding:
                 command.extend(["--coding-profile", str(args.hermes_coding.resolve()),
-                                "--session-db", str(STATE/"hub.sqlite")])
+                                "--session-db", str(STATE/"hub.sqlite"), "--receipt-db", str(STATE/"hermes-coding.sqlite")])
                 if coding.publisher:
                     command.extend(["--publication-base", coding.publisher.cfg["base_branch"]])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
-            start(command)
+            model_env = {}
+            if deployment and coding_profile.get("key_env"):
+                name=coding_profile["key_env"]
+                if name in common or name in {p["token_env"] for p in profiles.values()} or name==coding.publisher.cfg["webhook_secret_env"]:
+                    raise ValueError("Use a separate model credential")
+                model_env[name]=os.environ[name]
+            start(command,**model_env)
         start(
             [str(binary), "hub"],
             FLYWHEEL_CONFIG=str(STATE / "hub.json"),
@@ -233,8 +276,8 @@ def main():
             [str(binary), "local"],
             FLYWHEEL_BIND=f"127.0.0.1:{local_backend}",
             FLYWHEEL_CENTRAL_URL=internal,
-            FLYWHEEL_WORKER_TOKEN=creds["runner"],
             FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"),
+            **({"FLYWHEEL_WORKER_TOKEN":creds["runner"]} if not deployment or deployment.get("local_worker_owner") else {}),
         )
         for origin in [internal, f"http://127.0.0.1:{local_backend}"]:
             for _ in range(50):
@@ -253,15 +296,22 @@ def main():
         intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal,
                        issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None)
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
-            servers.append(gateway(port,backend,intake,coding))
+            servers.append(gateway(port,backend,intake,coding,identity,organization))
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
-        print(
-            "Local developer     " + local + "/#token=" + creds["developer"], flush=True
-        )
-        print(
-            "Central developer   " + hub + "/#token=" + creds["developer"], flush=True
-        )
-        print("Central reviewer    " + hub + "/#token=" + creds["reviewer"], flush=True)
+        if deployment and deployment.get("auto_reviewer"):
+            from enterprise.autopublish import run as publish_verified
+            bot=next(u for u in users if u["id"]==deployment["auto_reviewer"])
+            threading.Thread(target=publish_verified,args=(STATE/"hub.sqlite",internal,bot,coding.publisher,stop),daemon=True).start()
+        if deployment:
+            print("Corporate console ready behind the configured HTTPS identity proxy.",flush=True)
+        else:
+            print(
+                "Local developer     " + local + "/#token=" + creds["developer"], flush=True
+            )
+            print(
+                "Central developer   " + hub + "/#token=" + creds["developer"], flush=True
+            )
+            print("Central reviewer    " + hub + "/#token=" + creds["reviewer"], flush=True)
         print(
             "Ctrl+C stops both services. Run history persists in .flywheel/.",
             flush=True,

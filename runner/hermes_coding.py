@@ -66,6 +66,8 @@ class CodingJobs:
 def load_profile(path):
     path = Path(path).resolve()
     p = json.loads(path.read_text(encoding="utf-8"))
+    if p.setdefault("container_engine","docker") not in ("docker","podman"):
+        raise CodingError("Choose Docker or Podman for the container engine")
     for key in ("repository", "checkout", "revision", "hermes_image", "verifier_image",
                 "network", "model", "base_url", "check"):
         if not isinstance(p.get(key), str) or not p[key].strip():
@@ -117,6 +119,7 @@ exec "$2" 2>&1
 
 def coding_artifact(profile, job, session=None):
     # Each request gets separate storage, even for overlapping attempts on one run.
+    engine = profile.get("container_engine","docker")
     name = "flywheel-code-" + uuid.uuid4().hex
     repo = ["git", "-C", profile["checkout"]]
     base = profile["revision"]
@@ -147,7 +150,7 @@ def coding_artifact(profile, job, session=None):
             subprocess.run([*repo, "pack-objects", "--revs", "--stdout"],
                            input=(tree + "\n").encode(), stdout=pack, check=True, timeout=60)
         (inputs / "base.pack").chmod(0o644)
-        subprocess.run(["docker", "volume", "create", "--label", "io.flywheel.hermes-coding=true", name], stdout=subprocess.DEVNULL,
+        subprocess.run([engine, "volume", "create", "--label", "io.flywheel.hermes-coding=true", name], stdout=subprocess.DEVNULL,
                        check=True, timeout=20)
         try:
             def container(stage, image, entry, args, *, inputs_mount=False, work=False,
@@ -156,7 +159,7 @@ def coding_artifact(profile, job, session=None):
                 if session:
                     session.check()
                 cname = name + "-" + stage
-                cmd = ["docker", "run", "--rm", "--pull=never", "--name", cname,
+                cmd = [engine, "run", "--rm", "--pull=never", "--name", cname,
                        "--network", network, "--read-only", "--cap-drop=ALL",
                        "--security-opt=no-new-privileges", "--pids-limit=128",
                        "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
@@ -200,7 +203,7 @@ def coding_artifact(profile, job, session=None):
                                         session.check()
                         except (subprocess.TimeoutExpired, ValueError) as exc:
                             proc.kill()
-                            subprocess.run(["docker", "rm", "-f", cname], capture_output=True, timeout=20)
+                            subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
                             if isinstance(exc, ValueError):
                                 raise CodingError(str(exc)) from exc
                             raise CodingError(f"{stage} timed out") from exc
@@ -256,4 +259,4 @@ def coding_artifact(profile, job, session=None):
             return {"label": f"Hermes patch · tests {result}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": rc == 0, "verification_id": proof}
         finally:
-            subprocess.run(["docker", "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)
+            subprocess.run([engine, "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)

@@ -37,6 +37,9 @@ jobs:
         with:
           name: Flywheel-Preview
           path: Flywheel-Preview.html
+      - run: python -m pip install -r enterprise/requirements.txt
+      - run: python tests/roadmap_workflows.py -v
+      - run: python tests/organization.py -v
       - run: python tests/intake_smoke.py
       - run: python tests/issue_to_pr.py -v
         env:
@@ -52,3 +55,19 @@ jobs:
         run: python tests/hermes_coding.py -v
         env:
           FLYWHEEL_TEST_CODING_DOCKER: "1"
+      - name: Issue to reviewed draft on Docker
+        if: runner.os == 'Linux'
+        run: python tests/issue_to_pr.py IssueWorkflow.test_scheduler_dispatches_to_real_hub_and_reviewer_publishes -v
+        env:
+          FLYWHEEL_TEST_ISSUE_ENGINE: docker
+      - name: Exercise Hermes checkout and verifier on Podman
+        if: runner.os == 'Linux'
+        run: python tests/hermes_coding.py -v
+        env:
+          FLYWHEEL_TEST_CODING_DOCKER: "1"
+          FLYWHEEL_TEST_ENGINE: podman
+      - name: Issue to reviewed draft on Podman
+        if: runner.os == 'Linux'
+        run: python tests/issue_to_pr.py IssueWorkflow.test_scheduler_dispatches_to_real_hub_and_reviewer_publishes -v
+        env:
+          FLYWHEEL_TEST_ISSUE_ENGINE: podman

@@ -95,3 +95,9 @@ With a GitHub intake connection, choose **Hermes coding → Connect GitHub issue
 to turn a labeled issue into a reviewed draft PR. The task board shows the
 issue, independent test result, and published PR.
 [Set up the issue-to-PR workflow](docs/Integrations.md#start-hermes-from-a-github-issue).
+
+Use **Hermes pull request review** for line-specific functional review of
+incoming PRs. Teams can run Hermes on Docker or Podman. The corporate launcher
+supports federated sign-in, versioned repository policy, independent approval,
+audit export and evidence retention on a single-organization private host.
+[Workflow, benchmark and pilot setup](docs/Integrations.md#review-an-incoming-pull-request).

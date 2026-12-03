@@ -31,7 +31,7 @@ class CodingTests(unittest.TestCase):
         self.base = git("rev-parse", "HEAD")
         self.tree = git("rev-parse", "HEAD^{tree}")
         self.profile = dict(repository="acme/fixture", checkout="repo", revision=self.base,
-                            hermes_image="flywheel-coding-fixture:test", verifier_image="flywheel-coding-fixture:test",
+                            hermes_image="localhost/flywheel-coding-fixture:test", verifier_image="localhost/flywheel-coding-fixture:test",
                             network="none", model="fixture", base_url="http://model/v1", check="/opt/check")
         self.path = self.root / "profile.json"
         self.path.write_text(json.dumps(self.profile))
@@ -97,14 +97,15 @@ class CodingTests(unittest.TestCase):
         context.mkdir()
         (context/"hermes").write_text(
             '#!/bin/sh\nset -eu\ntest "$(id -u)" = 65532\ntest "$1" = chat\n'
-            'test ! -e /inputs/base.pack\ncat >/dev/null\nprintf "after\\n" > value\n')
+            'test ! -e /inputs/base.pack\ncat >/dev/null\nv=$(cat value)\ncase "$v" in old) echo new;; before) echo after;; *) exit 1;; esac > value\n')
         (context/"check").write_text('#!/bin/sh\nset -eu\ntest -z "${OPENAI_API_KEY:-}"\n'
-                                    'test "$(cat value)" = after\necho checked\n')
-        (context/"Dockerfile").write_text("FROM alpine:3.22\nRUN apk add --no-cache git\n"
+                                    'case "$(cat value)" in after|new) echo checked;; *) exit 1;; esac\n')
+        (context/"Dockerfile").write_text("FROM docker.io/library/alpine:3.22\nRUN apk add --no-cache git\n"
                                           "COPY hermes /usr/local/bin/hermes\nCOPY check /opt/check\n"
                                           "RUN chmod 755 /opt/check /usr/local/bin/hermes\n")
-        subprocess.run(["docker","build","-q","-t",self.profile["hermes_image"],str(context)],check=True)
-        profile = load_profile(self.path)
+        engine = os.getenv("FLYWHEEL_TEST_ENGINE","docker")
+        subprocess.run([engine,"build","-q","-t",self.profile["hermes_image"],str(context)],check=True)
+        profile = dict(load_profile(self.path),container_engine=engine)
         passed = coding_artifact(profile, self.job)
         patch = passed["body"].split("\n\nPatch:\n", 1)[1].encode()
         self.assertIn(hashlib.sha256(patch).hexdigest(), passed["body"])

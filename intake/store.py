@@ -40,6 +40,14 @@ CREATE TRIGGER IF NOT EXISTS intake_single_run BEFORE INSERT ON runs
 WHEN EXISTS(SELECT 1 FROM intake_dispatch WHERE owner=NEW.owner AND brief=json_extract(NEW.snapshot,'$.brief')
  AND run IS NOT NULL AND run!=NEW.id)
 BEGIN SELECT RAISE(ABORT,'Intake run already admitted'); END;
+CREATE TRIGGER IF NOT EXISTS require_pr_snapshot BEFORE INSERT ON runs
+WHEN json_extract(NEW.snapshot,'$.template_id')='hermes-pr-review'
+AND NOT EXISTS(SELECT 1 FROM runs WHERE id=NEW.id)
+AND NOT EXISTS(SELECT 1 FROM intake_dispatch d JOIN intake_items i ON i.id=d.item JOIN intake_sources s ON s.id=i.source
+ WHERE d.owner=NEW.owner AND d.reviewer=NEW.reviewer AND d.target=NEW.target AND d.template='hermes-pr-review'
+ AND d.brief=json_extract(NEW.snapshot,'$.brief') AND json_extract(s.spec,'$.recipe')='pr-review'
+ AND json_extract(d.snapshot,'$.evidence.complete')=1)
+BEGIN SELECT RAISE(ABORT,'Select a complete GitHub PR revision to review'); END;
 CREATE TRIGGER IF NOT EXISTS intake_issue_origin AFTER INSERT ON runs
 WHEN json_extract(NEW.snapshot,'$.template_id')='hermes-coding'
 BEGIN
@@ -82,7 +90,7 @@ def next_due(spec, now):
 
 
 def brief(s, r):
-    evidence = {k:v for k,v in r["evidence"].items() if k not in ("regions","file_id","inputs")}
+    evidence = {k:v for k,v in r["evidence"].items() if k not in ("regions","file_id","inputs","files")}
     return (f'{r["title"]}\n\n{r["body"]}\n\nRepository: {s["repository"]}\n'
             f'Source: {r["link"] or r["key"]}\nRevision: {r["revision"]}\n'
             + json.dumps(evidence,ensure_ascii=False))
@@ -99,6 +107,8 @@ def issue_for_run(c, run_id, repository):
 
 
 def identity(owner, spec, record):
+    if spec.get("recipe")=="pr-review":
+        return (owner,spec["family"],record["key"],record["revision"])
     material = [record["title"], record["body"], spec["repository"]]
     if spec["kind"] == "qmetry":
         material.append(record["evidence"])
@@ -146,7 +156,7 @@ def observe(c, source, records, upload=False, now=None):
             state = old["state"]
         elif not r["ready"]:
             state = "ineligible"
-        elif not upload and (not source["initialized"] or (old and old["state"]=="baseline")):
+        elif not upload and (not source["initialized"] or (old and old["state"]=="baseline" and (spec.get("recipe")!="pr-review" or json.loads(old["snapshot"])["revision"]==r["revision"]))):
             state = "baseline"
         elif upload or not spec["automatic"] or not r["valid"] or not r["body"].strip() or len((brief(spec,r)+spec["repository"]).encode())>7920:
             state = "review"

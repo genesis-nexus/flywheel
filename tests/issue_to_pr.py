@@ -283,7 +283,18 @@ class IssueWorkflow(unittest.TestCase):
             def do_POST(self):
                 job=json.loads(self.rfile.read(int(self.headers["Content-Length"])))["job"]
                 suite.assertEqual(job["adapter"],"hermes-coding")
-                body=json.dumps({"artifact":suite.evidence(job)}).encode()
+                if os.getenv("FLYWHEEL_TEST_ISSUE_ENGINE"):
+                    from runner.hermes_coding import coding_artifact
+                    engine=os.environ["FLYWHEEL_TEST_ISSUE_ENGINE"]
+                    image="localhost/flywheel-coding-fixture:test"
+                    profile=dict(repository=REPO,revision=suite.candidate["base"],checkout=str(suite.root/"repo"),
+                                 container_engine=engine,hermes_image=image,verifier_image=image,network="none",
+                                 model="fixture",base_url="http://model/v1",check="/opt/check")
+                    session=sessions.WorkerSession.for_job(suite.path,job,"main",REPO)
+                    artifact=coding_artifact(profile,job,session)
+                else:
+                    artifact=suite.evidence(job)
+                body=json.dumps({"artifact":artifact}).encode()
                 self.send_response(200); self.end_headers(); self.wfile.write(body)
         worker = ThreadingHTTPServer(("127.0.0.1",0),Adapter)
         threading.Thread(target=worker.serve_forever,daemon=True).start()
@@ -305,7 +316,13 @@ class IssueWorkflow(unittest.TestCase):
         self.addCleanup(thread.join,5); self.addCleanup(halt.set)
         def pending():
             return next((c for c in self.intake.board(self.users[1]) if c["lane"]=="review"),None)
-        card=wait(pending)
+        if os.getenv("FLYWHEEL_TEST_ISSUE_ENGINE"):
+            deadline=time.monotonic()+120
+            while not (card:=pending()) and time.monotonic()<deadline:
+                time.sleep(.3)
+            self.assertTrue(card,"Timed out waiting for the container-backed issue workflow")
+        else:
+            card=wait(pending)
         root="/api/runs/"+card["run"]
         api(self.intake.hub,root+"/decision",self.users[1]["token"],dict(cursor=card["cursor"],attempt=1,decision="approve",note="Checked diff and tests"))
         receipt=api(self.origin,"/api/coding/"+card["run"]+"/publish",self.users[1]["token"],

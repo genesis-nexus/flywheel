@@ -511,6 +511,7 @@ function modal(title, html, kind = "form") {
   syncFigures();
 }
 function launch(id) {
+  if (id==="hermes-pr-review" && codingAvailable() && canStart()) { location.assign("/intake?workflow=hermes-pr-review&source=pr_review"); return; }
   const t = state.templates.find((x) => x.id === id);
   if (!t || !canStart()) return;
   const w = t.workflow;
@@ -525,7 +526,7 @@ function launch(id) {
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
     <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
-      const runtimes = s.adapter === "hermes-coding"
+      const runtimes = ["hermes-coding","hermes-pr-review"].includes(s.adapter)
         ? [s.adapter]
         : [...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])];
       const options=runtimes.map(key=>{
