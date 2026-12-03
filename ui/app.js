@@ -649,7 +649,9 @@ function approval(id) {
   modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
     <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
+    ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     ${reviewForm(a, "")}</div>`, "approval");
+  if ($("#coding-session")) disposeCoding = mountCoding($("#coding-session"), a, api, refresh);
 }
 let disposeCoding;
 function detail(id, force = false, supplied = null) {
@@ -860,7 +862,11 @@ document.addEventListener("submit", async (e) => {
     }
     render();
     if (changedRun && historicalRun?.id === next) historicalRun = changedRun;
-    if (changedRun?.accepted) $("#modal").close();
+    if (changedRun?.accepted && changedRun.status === "completed" && $("#coding-session")) {
+      disposeCoding?.();
+      modal("Approved coding run", '<section id="coding-session"></section>', "approval");
+      disposeCoding = mountCoding($("#coding-session"), {id:next,attempt:Number(form.dataset.attempt)}, api, refresh);
+    } else if (changedRun?.accepted) $("#modal").close();
     else if (next) detail(next, true, changedRun);
     else $("#modal").close();
   } catch (e) {

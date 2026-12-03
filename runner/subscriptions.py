@@ -6,6 +6,7 @@ import sys
 import time
 
 from intake.store import db
+from .sessions import lease_matches
 
 
 PROVIDERS = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot"}
@@ -37,7 +38,7 @@ def authorize(path, profile, job, route):
     if (run.get("owner") != sub["owner"] or run.get("target") != "local/" + sub["owner"]
             or run.get("template_id") != route or job.get("adapter") != route
             or run.get("status") != "running" or run.get("attempt") != job.get("attempt")
-            or not lease.get("id") or lease["id"] != job.get("lease_id")
+            or not lease_matches(lease.get("id"), job.get("lease_id"))
             or lease.get("expires_at", 0) <= time.time()):
         raise ValueError("This subscription is available only to its owner's active local workflow")
 

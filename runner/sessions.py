@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS coding_deliveries(
 """
 
 
+def lease_matches(lease, presented):
+    # Older workers pass the UUID. Isolated workers pass its one-way receipt key.
+    return bool(lease) and presented in (lease, hashlib.sha256(lease.encode()).hexdigest())
+
+
 def event(c, rid, attempt, kind, message):
     c.execute("INSERT INTO coding_events(run,attempt,kind,message,at) VALUES(?,?,?,?,?)",
               (rid, attempt, kind, message, int(time.time())))
@@ -38,8 +43,7 @@ def visible(c, rid, user):
     row = c.execute("SELECT snapshot FROM runs WHERE id=?", (rid,)).fetchone()
     run = json.loads(row[0]) if row else {}
     if (run.get("template_id") != "hermes-coding" or
-            not (user["role"] == "admin" or user["id"] in (run["owner"], run["reviewer"])
-                 or run["owner"] in user.get("read_owners", []))):
+            user["id"] not in (run["owner"], run["reviewer"])):
         raise PermissionError("Run unavailable")
     return run
 
@@ -72,7 +76,7 @@ class WorkerSession:
         row = c.execute("SELECT snapshot FROM runs WHERE id=?", (self.rid,)).fetchone()
         run = json.loads(row[0]) if row else {}
         lease = run.get("lease") or {}
-        if (run.get("status") != "running" or lease.get("id") != self.lease
+        if (run.get("status") != "running" or not lease_matches(lease.get("id"), self.lease)
                 or run["attempt"] != self.attempt or lease["expires_at"] <= time.time()):
             raise Conflict("Coding run stopped or its lease expired")
 

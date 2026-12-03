@@ -40,6 +40,7 @@ class IssueWorkflow(unittest.TestCase):
         self.path = self.root / "hub.sqlite"
         self.users = [{"id":name, "role":role, "token":"testing-"+name+"-token-0123456789", "budget_cents":100}
                       for name,role in [("developer","editor"),("reviewer","reviewer"),("other","viewer")]]
+        self.users[0]["central_token"] = "test-central-runtime-token-0123456789"
         self.connection = {"provider":"github","owners":["developer"],"audience":["developer","reviewer"],
                            "resources":[REPO],"token_env":"ISSUE_TEST_TOKEN"}
         self.template = json.loads((ROOT/"templates/hermes-coding.json").read_text())
@@ -250,6 +251,8 @@ class IssueWorkflow(unittest.TestCase):
                     data = dict(user=suite.users[0], reviewers=["reviewer"],
                                 templates=[{"id":"hermes-coding","workflow":suite.template}])
                     body, mime = json.dumps(data).encode(), "application/json"
+                elif self.path == "/assets/outcomes.js":
+                    body, mime = (ROOT/"ui/assets/outcomes.js").read_bytes(), "text/javascript"
                 else:
                     body, mime = b"", "text/css"
                 self.send_response(200); self.send_header("Content-Type",mime); self.end_headers(); self.wfile.write(body)
@@ -309,6 +312,12 @@ class IssueWorkflow(unittest.TestCase):
         def stop():
             process.terminate(); process.wait(timeout=10)
         self.addCleanup(stop)
+        registry = self.root/"worker.json"
+        registry.write_text(json.dumps(json.loads(cfg.read_text())["adapters"]))
+        runtime = subprocess.Popen([str(BINARY),"runtime"],env=dict(os.environ,
+            FLYWHEEL_CENTRAL_URL=self.intake.hub, FLYWHEEL_LOCAL_ADAPTERS=str(registry),
+            FLYWHEEL_WORKER_TOKEN=self.users[0]["central_token"]))
+        self.addCleanup(lambda: (runtime.terminate(),runtime.wait(timeout=10)))
         wait(lambda:api(self.intake.hub,"/api/state",self.users[0]["token"]))
         self.mark_ready(); delivery=str(uuid.uuid4()); self.deliver(delivery); self.deliver(delivery)
         halt=threading.Event()

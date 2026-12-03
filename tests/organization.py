@@ -44,6 +44,7 @@ class Corporate(unittest.TestCase):
                          verifier_image="registry.example.invalid/checks@sha256:"+"b"*64)
         self.users=[dict(id=name,role=role,token="private-service-token-"+name) for name,role in
                     [("developer","editor"),("reviewer","reviewer"),("compliance","reviewer"),("operator","admin")]]
+        self.users[0]["central_token"] = "test-central-runtime-token-0123456789"
         self.profiles={"Jira":dict(provider="jira",owners=["developer"],audience=["developer","reviewer","operator"],
                                    projects=["APP"],site="https://example.invalid",token_env="READ_JIRA")}
         self.intake=Intake(self.path,dict(users=self.users),self.profiles,"",self.repo)

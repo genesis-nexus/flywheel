@@ -30,7 +30,7 @@ class Reviews(unittest.TestCase):
         with db(self.db) as c:
             c.executescript((ROOT/"db/schema.sql").read_text())
             c.execute("INSERT INTO templates VALUES('hermes-pr-review',?)",(json.dumps(self.template),))
-        users=[dict(id="dev",role="editor"),dict(id="rev",role="reviewer")]
+        users=[dict(id="dev",role="editor",central_token="test-central-runtime-token-0123456789"),dict(id="rev",role="reviewer")]
         self.intake=Intake(self.db,{"users":users},{"read":dict(provider="github",resources=["acme/repo"],
                           owners=["dev"],audience=["dev","rev"])},"","acme/repo")
         self.spec=dict(kind="pr_review",connection="read",reviewer="rev")

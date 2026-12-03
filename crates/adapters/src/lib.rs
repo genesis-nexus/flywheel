@@ -135,6 +135,8 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             key_env,
             ..
         } => {
+            let digest = ring::digest::digest(&ring::digest::SHA256, j.lease_id.as_bytes());
+            let request_id: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             let (url, payload) = match adapter {
                 Adapter::Openai { model, .. } | Adapter::Sandbox { model, .. } => {
                     let path = format!("{}/chat/completions", address.trim_end_matches('/'));
@@ -154,13 +156,21 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                         json!({"model":model,"messages":[{"role":"system","content":instruction},{"role":"user","content":prompt}],"max_tokens":1200}),
                     )
                 }
+                _ if matches!(adapter, Adapter::HermesCoding { .. })
+                    || j.adapter == "hermes-pr-review" =>
+                {
+                    (
+                        endpoint(address)?,
+                        json!({"protocol":"flywheel.agent.v1","job":{"run_id":j.run_id,"lease_id":request_id,
+                        "adapter":j.adapter,"instruction":j.instruction,"brief":j.brief,"attempt":j.attempt,
+                        "feedback":j.feedback,"previous":j.previous,"workflow_memory":j.memory}}),
+                    )
+                }
                 _ => (
                     endpoint(address)?,
                     json!({"protocol":"flywheel.agent.v1","job":{"adapter":j.adapter, "instruction":j.instruction, "brief":j.brief, "attempt":j.attempt, "feedback":j.feedback, "previous":j.previous,"workflow_memory":j.memory}}),
                 ),
             };
-            let digest = ring::digest::digest(&ring::digest::SHA256, j.lease_id.as_bytes());
-            let request_id: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             let mut request = client
                 .post(url)
                 .header("Idempotency-Key", request_id)

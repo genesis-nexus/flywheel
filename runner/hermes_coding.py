@@ -29,7 +29,7 @@ class CodingJobs:
 
     def execute(self, key, job, run):
         try:
-            lease = str(uuid.UUID(key))
+            lease = key if isinstance(key,str) and re.fullmatch(r"[0-9a-f]{64}",key) else str(uuid.UUID(key))
         except (ValueError, TypeError, AttributeError) as exc:
             raise CodingError("A valid lease key is required") from exc
         if lease != job.get("lease_id"):

@@ -5,6 +5,7 @@ import json
 import re
 import os
 import threading
+from contextlib import nullcontext
 import time
 import uuid
 from pathlib import Path
@@ -43,12 +44,12 @@ class Intake:
     def audience(self, spec, owner):
         return {owner, spec["reviewer"]}
 
-    def connection(self, source):
+    def connection(self, source, transaction=None):
         s = json.loads(source["spec"])
         if s.get("recipe") in ("issue-to-pr","pr-review") and s["repository"].lower() != (self.issue_repository or "").lower():
             raise PermissionError("Restore the coding and publisher profiles for this repository")
         from enterprise.policy import connector
-        with db(self.path,write=False) as conn:
+        with (nullcontext(transaction) if transaction is not None else db(self.path,write=False)) as conn:
             connector(conn,s)
         c = self.profiles.get(s["connection"],{})
         if s.get("recipe") in ("issue-to-pr","pr-review") and (c.get("provider") != "github" or
@@ -346,7 +347,7 @@ class Intake:
                     if not src["enabled"]:
                         raise ValueError("Resume this source before launching")
                     if s["kind"]!="upload":
-                        self.connection(src)
+                        self.connection(src,c)
                     captured = json.loads(row["snapshot"])
                     if (not captured["valid"] or not captured["body"].strip()) and data["brief"].strip()==brief(s,captured).strip():
                         raise ValueError("Add the missing criteria or build context to the brief before launch")

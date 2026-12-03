@@ -189,7 +189,7 @@ impl Store {
                     continue;
                 }
                 result.push(serde_json::json!({
-                    "id":r.id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
+                    "id":r.id, "template_id":r.template_id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
                     "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
                     "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),
                     "grade":r.grades.last().filter(|g| g.attempt == r.attempt)

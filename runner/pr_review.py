@@ -7,6 +7,7 @@ import tempfile
 import threading
 import uuid
 from intake.store import db
+from .sessions import lease_matches
 from .hermes_coding import CodingError
 
 
@@ -100,7 +101,7 @@ def review_job(path, profile, job, model=infer):
     if not row:
         raise CodingError("Launch PR review from a configured GitHub pull request source")
     run = json.loads(row[1])
-    if run["status"]!="running" or (run.get("lease") or {}).get("id")!=job["lease_id"] or run["attempt"]!=job["attempt"]:
+    if run["status"]!="running" or not lease_matches((run.get("lease") or {}).get("id"),job["lease_id"]) or run["attempt"]!=job["attempt"]:
         raise CodingError("Stale PR review lease")
     evidence = json.loads(row[0])["evidence"]
     if evidence["repository"].lower() != profile["repository"].lower() or not evidence["complete"]:

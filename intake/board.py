@@ -64,8 +64,9 @@ def cards(c, user):
         LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
         LEFT JOIN coding_signoffs a ON a.run=r.id AND json_extract(s.spec,'$.recipe')='issue-to-pr'
         LEFT JOIN outcomes o ON o.run_id=a.run AND o.ordinal=a.ordinal
-        WHERE d.owner=? AND (? OR r.id IS NOT NULL)
-        ORDER BY d.rowid DESC""", (owner, user["role"] in ("editor","admin")))
+        WHERE (d.owner=? AND (? OR r.id IS NOT NULL))
+           OR (r.reviewer=? AND json_extract(s.spec,'$.recipe') IN ('issue-to-pr','pr-review'))
+        ORDER BY d.rowid DESC""", (owner, user["role"] in ("editor","admin"), owner))
     for row in launches:
         spec, record = json.loads(row["spec"]), json.loads(row["snapshot"])
         key = tuple(row[name] for name in ("owner","family","canonical","version"))

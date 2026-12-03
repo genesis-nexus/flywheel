@@ -111,7 +111,9 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
           b.head_sha && b.decision.head_sha===b.head_sha && b.validation?.head_sha===b.head_sha &&
           b.validation.verdict==="verified") content+=(b.memory_enabled ? '<label>Note for future builds<textarea id="board-note" maxlength="2000"></textarea></label>' : "")+button("approve-build","Approve revision",true)+button("reject-build","Reject revision");
       } else if(t.run) {
-        const r=await api("/api/runs/"+encodeURIComponent(t.run));
+        const ownsRun = t.owner === getUser();
+        const r = ownsRun ? await api("/api/runs/"+encodeURIComponent(t.run)) :
+          {attempt:t.attempt,cursor:t.cursor,reviewer:t.reviewer,status:t.lane==="review"?"review":t.lane,artifacts:[]};
         if(activeTask!==t) return;
         pinnedRun=r;
         const artifact=r.artifacts[r.artifacts.length-1]?.artifact;
@@ -130,7 +132,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
           content+=`<p>Accounted cost · ${clean(t.issue_result.accounted ?? 0)} cents</p>`;
           if(session.receipt) content+=`<p><a href="${clean(session.receipt.url)}" target="_blank" rel="noopener noreferrer">Open draft PR #${clean(session.receipt.number)}</a></p>`;
         } else if(artifact) content+=`<h3>${clean(artifact.label)}</h3><pre>${clean(artifact.body)}</pre>`;
-        content+=`<details><summary>Run brief</summary><pre>${clean(r.brief)}</pre></details>
+        if(ownsRun) content+=`<details><summary>Run brief</summary><pre>${clean(r.brief)}</pre></details>
           <details><summary>Run history</summary><ol>${r.events.map(e=>`<li>${clean(e.message)}</li>`).join("")}</ol></details>
           <p><a href="/intake?receipt=${encodeURIComponent(t.receipt)}">View captured source</a></p>`;
         if(t.review_result) content+=`<p>Reviewed revision · ${clean(t.revision)} · Accounted cost · ${clean(t.review_result.accounted ?? 0)} cents</p>`;
