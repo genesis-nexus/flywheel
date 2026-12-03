@@ -43,7 +43,7 @@ def gateway(port, backend, intake, coding=None):
                 if coding and path=="/webhooks/github" and self.command=="POST":
                     if not coding.publisher:
                         return self.send(404,b"{}","application/json")
-                    result=coding.publisher.webhook(self.headers,body or b"",coding.secret)
+                    result=coding.publisher.webhook(self.headers,body or b"",coding.secret,intake.wake_issues)
                     return self.send(200,json.dumps(result).encode(),"application/json")
                 if coding and path.startswith("/api/coding/"):
                     auth=self.headers.get("Authorization","")
@@ -54,7 +54,9 @@ def gateway(port, backend, intake, coding=None):
                     from runner.publisher import RemoteError
                     try:
                         result=coding.route(self.command,path,json.loads(body or b"{}"),user)
-                    except (OSError,subprocess.SubprocessError) as ex:
+                    except PermissionError:
+                        raise
+                    except (OSError,subprocess.SubprocessError):
                         if path.endswith("/publish"):
                             return self.send(502,b'{"error":"Publication could not be confirmed. Retry to reconcile the same draft PR."}',"application/json")
                         raise

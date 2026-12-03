@@ -15,7 +15,7 @@ from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 import uuid
 
-from intake.store import db
+from intake.store import db, issue_for_run
 from .sessions import Conflict, evidence_id, visible
 
 
@@ -120,7 +120,7 @@ def candidate_objects(checkout, candidate):
         return original,target,changes
 
 
-def open_draft(api, cfg, checkout, candidate, rid, created):
+def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
     repo = cfg["repository"]
     root = "/repos/"+repo
     branch = "flywheel/"+str(uuid.UUID(rid))+"-"+candidate["digest"][:12]
@@ -186,8 +186,11 @@ def open_draft(api, cfg, checkout, candidate, rid, created):
                 raise
     check_base()
     try:
-        pr = post("/pulls",dict(title="Flywheel reviewed change "+rid[:8],head=branch,base=base_branch,
-                                draft=True,body=f"Flywheel run {rid}\n\nVerified patch SHA-256: `{candidate['digest']}`"))
+        title = f"Implement issue #{issue}" if issue else "Flywheel reviewed change "+rid[:8]
+        description = f"Flywheel run {rid}\n\nVerified patch SHA-256: `{candidate['digest']}`"
+        if issue:
+            description = f"Refs #{issue}\n\n" + description
+        pr = post("/pulls",dict(title=title,head=branch,base=base_branch,draft=True,body=description))
     except RemoteError as e:
         if e.status!=422:
             raise
@@ -230,9 +233,10 @@ class Publisher:
                 raise Conflict("A different candidate already has a publication receipt")
             if intent["number"]:
                 return dict(number=intent["number"],url=intent["url"])
+            issue = issue_for_run(c,rid,self.cfg["repository"])
         api = self.api_factory(self.cfg)
         api.authenticate()
-        number,head = open_draft(api,self.cfg,self.coding["checkout"],candidate,rid,intent["created"])
+        number,head = open_draft(api,self.cfg,self.coding["checkout"],candidate,rid,intent["created"],issue)
         number=int(number)
         url=f"https://github.com/{self.cfg['repository']}/pull/{number}"
         with db(self.path) as c:
@@ -241,16 +245,25 @@ class Publisher:
                       (number,url,rid,approval["ordinal"]))
         return dict(number=number,url=url)
 
-    def webhook(self, headers, body, secret):
+    def webhook(self, headers, body, secret, wake_issues=None):
         sig = "sha256="+hmac.new(secret,body,hashlib.sha256).hexdigest()
         if not hmac.compare_digest(sig,headers.get("X-Hub-Signature-256","")):
             raise PermissionError("Invalid webhook signature")
-        if headers.get("X-GitHub-Event")!="pull_request":
+        event = headers.get("X-GitHub-Event")
+        if event not in ("pull_request", "issues"):
             return {"accepted":False}
         key=str(uuid.UUID(headers.get("X-GitHub-Delivery","")))
         payload=json.loads(body)
         if payload["repository"]["full_name"].lower()!=self.cfg["repository"].lower():
             return {"accepted":False}
+        if event == "issues":
+            if (not wake_issues or str((payload.get("installation") or {}).get("id")) != str(self.cfg["installation_id"])
+                    or payload.get("action") not in ("opened","reopened","labeled","unlabeled","closed","edited")):
+                return {"accepted":False}
+            labels = [label["name"] for label in payload["issue"]["labels"]]
+            if payload.get("label"):
+                labels.append(payload["label"]["name"])
+            return wake_issues(key, self.cfg["repository"], labels)
         pr=payload["pull_request"]
         if (pr["head"].get("repo") or {}).get("full_name","").lower()!=self.cfg["repository"].lower():
             return {"accepted":False}

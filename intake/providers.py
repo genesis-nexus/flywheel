@@ -125,9 +125,12 @@ def github(c, s, token, get):
                 if "pull_request" in a:
                     continue
                 labels = [v["name"] for v in a["labels"]]
+                evidence = {"labels":labels}
+                if s.get("recipe") == "issue-to-pr":
+                    evidence["issue_number"] = a["number"]
                 yield item("github:"+a["node_id"],a["title"],a["body"],
                            a["state"]=="open" and (not s["ready"] or s["ready"] in labels),
-                           a["html_url"],a["updated_at"],{"labels":labels},bool(a["body"]))
+                           a["html_url"],a["updated_at"],evidence,bool(a["body"]))
                 continue
             if kind == "dependabot":
                 vuln = a["security_vulnerability"]

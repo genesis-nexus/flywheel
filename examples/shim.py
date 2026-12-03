@@ -90,7 +90,10 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     def work():
                         from runner.sessions import WorkerSession
-                        session = WorkerSession.for_job(self.server.session_db, job, self.server.publication_base) if self.server.session_db else None
+                        session = None
+                        if self.server.session_db:
+                            session = WorkerSession.for_job(self.server.session_db, job, self.server.publication_base,
+                                                            self.server.coding_profile["repository"])
                         return coding_artifact(self.server.coding_profile, job, session)
                     artifact = self.server.coding_jobs.execute(
                         self.headers.get("Idempotency-Key"), job,

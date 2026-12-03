@@ -90,3 +90,8 @@ For the Hermes coding workflow, the run owner can steer or stop an active
 attempt. The assigned reviewer can publish its verified patch as a draft PR
 when the GitHub App publisher is configured.
 [Set up live controls and reviewed publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft).
+
+With a GitHub intake connection, choose **Hermes coding → Connect GitHub issues**
+to turn a labeled issue into a reviewed draft PR. The task board shows the
+issue, independent test result, and published PR.
+[Set up the issue-to-PR workflow](docs/Integrations.md#start-hermes-from-a-github-issue).

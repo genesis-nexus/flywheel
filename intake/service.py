@@ -16,7 +16,8 @@ from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
 class Intake:
-    def __init__(self, path, config, profiles, hub):
+    def __init__(self, path, config, profiles, hub, issue_repository=None):
+        self.issue_repository = issue_repository
         self.path, self.users, self.profiles, self.hub = path, config["users"], profiles, hub
         self.lock = threading.RLock()
         with db(path) as c:
@@ -34,12 +35,30 @@ class Intake:
 
     def connection(self, source):
         s = json.loads(source["spec"])
+        if s.get("recipe") == "issue-to-pr" and s["repository"].lower() != (self.issue_repository or "").lower():
+            raise PermissionError("Restore the coding and publisher profiles for this repository")
         c = self.profiles.get(s["connection"],{})
+        if s.get("recipe") == "issue-to-pr" and (c.get("provider") != "github" or
+                s["selector"] not in c.get("resources", [])):
+            raise PermissionError("The GitHub connection no longer includes this repository")
         if source["owner"] not in c.get("owners",[]) or not self.audience(s,source["owner"])<=set(c.get("audience",[])):
             raise PermissionError("Connection access does not cover this workflow audience")
         return c
 
     def create(self, owner, s, preview):
+        issue_recipe = s.get("kind") == "issue_to_pr"
+        if issue_recipe:
+            if not self.issue_repository:
+                raise ValueError("Configure the Hermes worker and GitHub App publisher first")
+            if s.get("target", "central") not in ("central", "local"):
+                raise ValueError("Select a launcher-managed Hermes worker")
+            label = s.get("ready", "flywheel-ready")
+            if not isinstance(label, str) or not 1 <= len(label.strip()) <= 50:
+                raise ValueError("Choose a ready label of 1 to 50 characters")
+            s = {**s, "kind":"issues", "template":"hermes-coding", "family":"github-issue-to-pr",
+                 "repository":self.issue_repository, "selector":self.issue_repository, "ready":label.strip(),
+                 "target":s.get("target","central"), "on_change":False,
+                 "cap":s.get("cap",1), "automatic":s.get("automatic",True)}
         required = ("kind","template","reviewer","target","repository")
         if any(not isinstance(s.get(k),str) or not s[k].strip() for k in required):
             raise ValueError("Choose a source, workflow, reviewer, runner and repository")
@@ -47,6 +66,8 @@ class Intake:
              "criteria_field","status_field","project_fields","filters","minutes","cap","automatic","on_change","daily","timezone"}}
         for k in ("family","selector","ready","connection"):
             s.setdefault(k,"")
+        if issue_recipe:
+            s["recipe"] = "issue-to-pr"
         s["family"] = s["family"] or s["template"]
         s["minutes"] = int(s.get("minutes",15))
         s["cap"] = int(s.get("cap",10))
@@ -95,16 +116,39 @@ class Intake:
             raise PermissionError("Source unavailable")
         return row
 
+    def wake_issues(self, delivery, repository, labels):
+        """Schedule an authoritative read. The webhook supplies no launch brief or credentials."""
+        with db(self.path) as c:
+            sources = c.execute("""SELECT id FROM intake_sources WHERE enabled
+                AND json_extract(spec,'$.recipe')='issue-to-pr'
+                AND lower(json_extract(spec,'$.selector'))=lower(?)
+                AND json_extract(spec,'$.ready') IN (SELECT value FROM json_each(?))""",
+                (repository, json.dumps(labels))).fetchall()
+            if not sources:
+                return {"accepted":False}
+            inserted = c.execute("INSERT OR IGNORE INTO intake_issue_deliveries VALUES(?,?)",
+                                 (delivery, int(time.time()))).rowcount
+            if inserted:
+                c.executemany("""INSERT INTO intake_issue_wakes(source,delivery) VALUES(?,?)
+                    ON CONFLICT(source) DO UPDATE SET delivery=excluded.delivery""",
+                    [(row["id"], delivery) for row in sources])
+        return {"accepted":True}
+
     def pull(self, owner, id_):
         with self.lock:
             with db(self.path) as c:
                 src = self.source(c,owner,id_)
+                if not src["enabled"] and json.loads(src["spec"]).get("recipe") == "issue-to-pr":
+                    raise ValueError("Resume this source before pulling")
+                wake = c.execute("SELECT delivery FROM intake_issue_wakes WHERE source=?", (id_,)).fetchone()
             if json.loads(src["spec"])["kind"]=="upload":
                 raise ValueError("Select a file to import")
             try:
                 rows = collect(self.connection(src),json.loads(src["spec"]))
                 with db(self.path) as c:
                     observe(c,src,rows)
+                    if wake:
+                        c.execute("DELETE FROM intake_issue_wakes WHERE source=? AND delivery=?", (id_,wake[0]))
             except Exception as e:
                 invalid = isinstance(e,RemoteError) and e.status==401
                 delay = max(getattr(e,"retry",0),min(3600,60*2**min(6,src["failures"])))
@@ -158,7 +202,8 @@ class Intake:
         while not stop.wait(1):
             try:
                 with db(self.path) as c:
-                    due = c.execute("""SELECT owner,id FROM intake_sources WHERE enabled AND due<=?
+                    due = c.execute("""SELECT owner,id FROM intake_sources WHERE enabled AND (due<=? OR
+                        (failures=0 AND id IN (SELECT source FROM intake_issue_wakes)))
                         AND json_extract(spec,'$.kind')!='upload' ORDER BY due LIMIT 10""",(int(time.time()),)).fetchall()
                 for src in due:
                     try:
@@ -185,7 +230,7 @@ class Intake:
                 items.append(dict(id=x["id"],source=x["source"],title=r["title"],state=x["state"],revision=digest_snapshot(x["snapshot"]),
                              brief=brief(s,r),evidence=r["evidence"],key=r["key"],hold=held.get(identity(owner,s,r))))
             runs = [dict(x) for x in c.execute("SELECT id,item,canonical,run,error,actor,brief,snapshot FROM intake_dispatch WHERE owner=? ORDER BY rowid DESC",(owner,))]
-        return {"sources":sources,"items":items,"runs":runs,"connections":[{"name":k,"provider":v["provider"]}
+        return {"issue_repository":self.issue_repository,"sources":sources,"items":items,"runs":runs,"connections":[{"name":k,"provider":v["provider"]}
                 for k,v in self.profiles.items() if owner in v.get("owners",[])]}
 
     def action(self, owner, action, data):

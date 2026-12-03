@@ -233,3 +233,54 @@ on the launcher-managed local and central runners. The external Fargate
 entry point and standalone shim do not provide this shared session channel.
 Checks in the setup view validate local prerequisites; the model connection
 and GitHub App permissions are exercised by their respective live operations.
+
+### Start Hermes from a GitHub issue
+
+The **GitHub issue to draft PR** source connects the built-in Hermes coding
+workflow to one repository. Source reads use a read-only GitHub connection.
+The signed webhook wakes the source. Flywheel reads the current issue from
+GitHub and applies the source’s label, hold, review, and launch-cap settings.
+The normal polling schedule also picks up eligible issues after a missed event.
+
+1. Configure the Hermes worker and publisher described above. On the publisher
+   App, grant **Issues: Read-only** and subscribe to **Issues** alongside
+   **Pull request** events. Keep the same webhook URL and signing secret.
+2. Copy the GitHub entry from `examples/intake-connections.json`. Scope its
+   read token to the pinned repository with read access to issues and metadata.
+   Set its named token environment variable and configure the appropriate
+   owners and audience. Start the launcher with all three profiles:
+
+   ```sh
+   python3 scripts/dev.py --hermes-coding /path/to/coding.json \
+     --github-publisher /path/to/publisher.json --intake-connections /path/to/intake.json
+   ```
+
+3. In **Workflows → Hermes coding → Connect GitHub issues**, select the source
+   connection and assigned reviewer. The repository comes from the worker
+   profile. The initial settings use the label `flywheel-ready`, one automatic
+   launch per pull, and the central Hermes worker. Choose **Preview**, then
+   **Enable source**. Existing eligible issues are available for manual backfill.
+4. After enabling the source, open an issue in a sample repository and add
+   the ready label. For a fixture with a file named `value` containing
+   `old` and a verifier that checks its contents, use this sample ticket:
+
+   > **Update the default value**
+   > Change the contents of the file named `value` to `new` followed by a
+   > newline. The independent value check must pass.
+
+5. The assigned reviewer sees the issue in **Work intake → Task board →
+   Your issue updates** when it needs review. Open the update to inspect the
+   diff, test output and accounted cost. Approve the candidate, reopen the
+   issue card, then select **Open draft PR**. The board shows the PR number
+   and link. The draft references the original GitHub issue. Notifications
+   in this workflow appear inside Flywheel.
+
+Each owner’s issue-to-PR source admits an issue once. Duplicate webhook
+deliveries, scheduled reads and publisher retries reuse the existing receipts.
+A delivery during a provider read schedules a further read. Pausing a source
+stops new admissions until it is resumed. An admitted issue stays bound to
+its original repository if the launcher is restarted with another profile.
+
+Run `python3 tests/issue_to_pr.py -v` for the integration checks. Building the
+Flywheel binary first also exercises signed intake through the real hub,
+its assigned-reviewer decision, and the scoped publisher with a GitHub fixture.

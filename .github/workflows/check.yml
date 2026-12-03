@@ -38,6 +38,9 @@ jobs:
           name: Flywheel-Preview
           path: Flywheel-Preview.html
       - run: python tests/intake_smoke.py
+      - run: python tests/issue_to_pr.py -v
+        env:
+          FLYWHEEL_TEST_ISSUE_UI: ${{ runner.os == 'Linux' && '1' || '' }}
       - run: python tests/coding_phase2.py -v
         env:
           FLYWHEEL_TEST_CODING_UI: ${{ runner.os == 'Linux' && '1' || '' }}

@@ -2,7 +2,7 @@
 import hashlib
 import json
 import time
-from intake.store import db
+from intake.store import ISSUE_ORIGINS, db, issue_for_run
 
 
 class Conflict(ValueError):
@@ -46,7 +46,7 @@ def visible(c, rid, user):
 
 def initialize(path):
     with db(path) as c:
-        c.executescript(SCHEMA)
+        c.executescript(ISSUE_ORIGINS + SCHEMA)
 
 
 class WorkerSession:
@@ -60,8 +60,9 @@ class WorkerSession:
             event(c,self.rid,self.attempt,"phase","Preparing isolated checkout")
 
     @classmethod
-    def for_job(cls, path, job, publication_base):
+    def for_job(cls, path, job, publication_base, repository=None):
         with db(path,write=False) as c:
+            issue_for_run(c,job["run_id"],repository)
             row = c.execute("SELECT json_extract(snapshot,'$.template_id') FROM runs WHERE id=?",(job["run_id"],)).fetchone()
         if row and row[0] == "hermes-coding":
             return cls(path,job,publication_base)
