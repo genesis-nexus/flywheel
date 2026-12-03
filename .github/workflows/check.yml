@@ -13,9 +13,28 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify adaptive agent tools and pilot accounting
+        if: runner.os == 'Linux'
+        run: python tests/repository_context_agent.py -v
+      - name: Verify embedded HelixDB and SQLite parity
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --only-binary=:all: -r benchmarks/repository_context/helix-requirements.txt
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$HOME" "$(command -v python)" tests/repository_context_helix.py -v
+      - name: Run the paired repository-context benchmark
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --only-binary=:all: tiktoken==0.12.0
+          python -m benchmarks.repository_context.paired prepare-tokenizer "$RUNNER_TEMP/context-vocab"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$HOME" FLYWHEEL_TEST_TOKENIZER_CACHE="$RUNNER_TEMP/context-vocab" \
+            "$(command -v python)" tests/repository_context_paired.py -v
       - name: Exercise the isolated repository build backend
         if: runner.os == 'Linux'
         run: python tests/build_backend.py
@@ -38,6 +57,8 @@ jobs:
           python tests/build_contract.py
           python tests/build_capacity.py
           python tests/build_fixture.py
+          python tests/repository_context_benchmark.py
+          python tests/repository_context_retrieval.py
           python tests/build_delivery.py
           python tests/build_pilot.py
           python tests/build_followups.py

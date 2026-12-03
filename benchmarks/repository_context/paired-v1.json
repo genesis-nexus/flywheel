@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "owner": "offline-fixture",
+  "answer_key_digest": "56c7283b134ea0d3adc82f8efa56d378a2ca3c6c6739afe96164a11f66184c15",
+  "corpora": {
+    "calendar": {
+      "repository": "fixture/calendar",
+      "paths": [
+        "business_days.py"
+      ],
+      "sha": "82b9b359447ae91fcb87c8f6ea19080f2dffb2bc",
+      "refresh_sha": "6aec65b70b0013597aea29deb55eb27bc9896e7e",
+      "source_digest": "54ad1387e52ec0e86c8eabc84cb4cc9d51eac5b160f564120e235415d6307a3d",
+      "refresh_digest": "1b9dcc078e31e796e642201ccc6ff4aa3b72688034b01b3fe6c82e6431599a20"
+    },
+    "flywheel": {
+      "repository": "genesis-nexus/flywheel",
+      "paths": [
+        "AGENTS.md",
+        "apps/flywheel/src/pilot.rs",
+        "benchmarks/repository_context/retrieval.py",
+        "runtime/native-build/broker.py",
+        "runtime/native-build/supervisor.py",
+        "tests/build_backend.py",
+        "ui/app.js"
+      ],
+      "sha": "67b018b6b2a32a6a8bae58bc054978f2797451e4",
+      "refresh_sha": "6abcdf696a3ba9d2a40e7579c9172c8482c3de81",
+      "source_digest": "12000f6d0b1f889eff8b94d0e45e4b4fdc495b2ad6b54466088c2e47cb4bc871",
+      "refresh_digest": "87006a7bb9a7a42ff3d01e89906fd586eaf88148217d28d23bf219eec799dc0d"
+    }
+  },
+  "queries": [
+    {
+      "id": "weekday",
+      "corpus": "calendar",
+      "text": "weekday",
+      "symbol": null
+    },
+    {
+      "id": "callback",
+      "corpus": "flywheel",
+      "text": "broker patch Supervisor.work",
+      "symbol": "Supervisor.work"
+    },
+    {
+      "id": "lost-receipt",
+      "corpus": "flywheel",
+      "text": "lost broker receipt retry",
+      "symbol": null
+    },
+    {
+      "id": "decision-route",
+      "corpus": "flywheel",
+      "text": "builds decision head_sha",
+      "symbol": null
+    },
+    {
+      "id": "decode-callers",
+      "corpus": "flywheel",
+      "text": "decode",
+      "symbol": "decode"
+    },
+    {
+      "id": "budget",
+      "corpus": "flywheel",
+      "text": "budget cap count_tokens retrieve",
+      "symbol": "retrieve"
+    }
+  ]
+}
