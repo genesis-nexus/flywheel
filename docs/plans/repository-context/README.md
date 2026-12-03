@@ -2,7 +2,7 @@
 
 Feature branch `feature/repository-context-benchmark` starts at `92e8bb4188d06b38240f397b3fdd32bdd7fbb8ed` on `integration/repository-builds`. [GitHub task tracker](https://github.com/genesis-nexus/flywheel/issues/19) · [Benchmark design and acceptance criteria](benchmark.md)
 
-**Latest checkpoint.** [RC04 paired scorecard and RC05 pickup](handoffs/RC04.md) records the first offline measurements across the two no-index controls, SQLite and HelixDB. The [RC03 handoff](handoffs/RC03.md) covers native parity, [RC02](handoffs/RC02.md) covers scope and extraction, and [RC01](handoffs/RC01.md) records the reference control.
+**Latest checkpoint.** [RC05 adaptive tools and operator pilot pickup](handoffs/RC05.md) includes a reproducible two-arm rehearsal and the live receipt contract. The [RC04 scorecard](handoffs/RC04.md) records the four-mode offline measurements. [RC03](handoffs/RC03.md), [RC02](handoffs/RC02.md) and [RC01](handoffs/RC01.md) record native parity, scope and extraction, and reference accounting.
 
 | Task | Scope | Dependency |
 | --- | --- | --- |
