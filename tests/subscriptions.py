@@ -15,6 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from runner.hermes_coding import load_profile
+from runner.console_service import CodingConsole
 from runner.subscriptions import authorize, hermes_command, worker_command
 from runner.subscription_transport import check_connection
 
@@ -117,6 +118,28 @@ with urllib.request.urlopen(urllib.request.Request(url + '/chat/completions', da
         hermes.chmod(0o700)
         with patch.dict(os.environ, {"HOME":str(self.home),"PATH":str(self.home)+os.pathsep+os.environ["PATH"]}):
             check_connection("copilot","selected")
+            profile_path = self.home / "worker.json"
+            console = CodingConsole(self.home / "hub.sqlite", profile_file=profile_path)
+            developer = {"id":"developer", "role":"editor"}
+            route = "/api/coding/profile"
+            view = console.route("GET",route,{},developer,local=True)
+            self.assertIn(dict(provider="copilot", model="selected"),view["connections"])
+            self.assertEqual(console.route("GET",route,{},developer)["connections"],[])
+            payload = dict(checkout=str(self.home), repository="acme/test", revision="a"*40,
+                           model_source="copilot", model="browser-input", base_url="http://unused/v1")
+            with patch.object(console,"run_check",return_value=True):
+                with self.assertRaisesRegex(ValueError,"Connect this subscription"):
+                    console.route("POST",route,dict(payload,model_source="chatgpt"),developer,local=True)
+                result = console.route("POST",route,payload,developer,local=True)
+                self.assertEqual(result["model_source"],"copilot")
+                self.assertTrue(result["pending"])
+                checks = console.route("POST",route+"/check",payload,developer,local=True)["checks"]
+                self.assertNotIn("Model network",[check["label"] for check in checks])
+            saved = json.loads(profile_path.read_text())
+            self.assertEqual(saved["subscription"],self.sub)
+            self.assertNotIn("base_url",saved)
+            self.assertNotIn("network",saved)
+            self.assertEqual(load_profile(profile_path)["model"],"selected")
             with self.assertRaises(ValueError):
                 check_connection("copilot","other-model")
             entry,args = hermes_command(self.profile,[])

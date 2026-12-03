@@ -32,7 +32,7 @@ Press **Ctrl+C** to stop. Restart from the same folder to resume with your crede
 
 ## Work with a repository
 
-**Hermes coding** prepares a patch against a pinned commit. A separate verifier checks it before review. The run owner can steer or stop an attempt. With a GitHub publisher configured, the assigned reviewer can publish the verified patch as a draft PR. To enable the workflow, pass `--hermes-coding /path/to/profile.json` to the launcher, then open **Hermes coding → Check coding setup** to check the repository, container engine and images. Docker and Podman are supported. [Worker setup](docs/Integrations.md#hermes-coding-worker) · [Run controls and publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft)
+**Hermes coding** prepares a patch against a pinned commit. A separate verifier checks it before review. The run owner can steer or stop an attempt. With a GitHub publisher configured, the assigned reviewer can publish the verified patch as a draft PR. Open **Hermes coding → Configure worker** from the local console, choose a Git checkout, and select a connected subscription or custom model endpoint. Flywheel prepares the container image and built-in patch check when you save. Restart Flywheel to activate the profile. [Worker setup](docs/Integrations.md#hermes-coding-worker) · [Run controls and publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft)
 
 | Starting point | What to open |
 | --- | --- |

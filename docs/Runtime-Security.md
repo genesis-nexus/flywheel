@@ -23,7 +23,7 @@ Treat intake data, workflow instructions, model output and guest code as untrust
 | Hub | Authenticate, authorize, admit work, reserve budget, issue leases, collect receipts and advance workflows. It can start with just adapter names and tariffs. |
 | Worker supervisor | Poll one owner and execution target, invoke a configured provider, validate artifacts and submit the receipt against the matching lease. |
 | WebAssembly guest | Transform UTF-8 input in linear memory. The application supplies zero host functions, WASI imports, file mounts, sockets, environment or tools. |
-| Intake service | Use operator-configured source credentials to read the selected feed and admit work. Run output has no authority to update the original feed. |
+| Intake service | Use source credentials to read the selected feed and admit work. Local editors configure GitHub and Jira Cloud for their own sources. Organization-managed credentials come from the operator. Run output has no authority to update the original feed. |
 
 Each guest phase starts with fresh memory. The module exports memory and two functions, `prepare(length) -> length` and `finish(length) -> length`. Bytes start at offset zero. The supervisor verifies SHA-256 before instantiation. It bounds module size at 1 MiB, input at 120,000 bytes, output at 32,000 bytes, each linear memory at 32 pages and execution at three seconds per phase. The OCI memory, PID and CPU limits also apply. The supervisor issues one completion request per execution with a fixed model, step instruction, bounded response and 1,200 output tokens. Provider URLs come from the operator registry and redirects are disabled. Provider keys and lease IDs stay outside the guest.
 

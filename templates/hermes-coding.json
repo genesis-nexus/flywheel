@@ -1,10 +1,10 @@
 {
   "name": "Hermes coding",
-  "description": "Prepare a patch against the worker's configured repository and review its independent test result.",
+  "description": "Prepare a patch against the worker's configured repository and review its independent check.",
   "steps": [
     {
       "kind": "agent",
-      "name": "Implement and test",
+      "name": "Implement and check",
       "adapter": "hermes-coding",
       "instruction": "Implement the requested change in the supplied checkout. Address reviewer feedback when revising.",
       "ceiling_cents": 10

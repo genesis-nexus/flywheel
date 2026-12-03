@@ -270,10 +270,18 @@ class IssueWorkflow(unittest.TestCase):
                 page.get_by_role("button",name="Sign in").click()
                 expect(page.get_by_label("Repository destination")).to_have_value(REPO)
                 expect(page.get_by_label("Ready label",exact=True)).to_have_value("flywheel-ready")
+                expect(page.get_by_label("Polling schedule")).to_be_hidden()
+                page.get_by_text("Advanced settings",exact=True).click()
+                page.get_by_label("Polling schedule").select_option("daily")
+                expect(page.get_by_label("Pull every (minutes)",exact=True)).to_be_hidden()
+                page.get_by_label("Daily pull time").fill("09:30")
+                page.get_by_label("Daily time zone").fill("Asia/Colombo")
                 page.get_by_role("button",name="Preview",exact=True).click()
                 expect(page.locator("#preview")).to_contain_text("0 existing matches")
                 page.get_by_role("button",name="Enable source").click()
                 expect(page.locator("#sources article")).to_have_count(2)
+                self.assertTrue(any(source["spec"].get("daily")=="09:30"
+                                    for source in self.intake.state(self.users[0]["id"])["sources"]))
             finally:
                 browser.close()
 

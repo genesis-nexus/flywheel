@@ -134,6 +134,10 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/coding.js"),
         ),
+        "folder-picker.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/folder-picker.js"),
+        ),
         "outcomes.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/outcomes.js"),

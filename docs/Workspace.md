@@ -51,7 +51,7 @@ The smoke test starts two servers, drives both APIs, tests the OpenAI and custom
 
 ## Work intake
 
-Start the two consoles with `python3 scripts/dev.py`. Open **Work intake** in the top bar for the live task board. Status columns show build progress, with swimlanes by workflow or repository. Open a card to manage a hold, review a brief or decide an approval. Choose **Sources** to connect a feed, or use **Configure intake** on a workflow. Direct uploads work without provider credentials. Install the optional file readers with `python3 -m pip install -r intake/requirements.txt` for Office, PDF and image support. For token-backed feeds, pass `--intake-connections path/to/connections.json`. The launcher owns the scheduler and both console gateways. Use the launcher to enable intake.
+Start the two consoles with `python3 scripts/dev.py`. Open **Work intake** in the top bar for the live task board. Status columns show build progress, with swimlanes by workflow or repository. Open a card to manage a hold, review a brief or decide an approval. Choose **Sources → Add connection** to connect GitHub or Jira Cloud in a local workspace. Use **Configure intake** on a workflow to route work from a connection. Direct uploads work without provider credentials. Install the optional file readers with `python3 -m pip install -r intake/requirements.txt` for Office, PDF and image support. For operator-managed connections, pass `--intake-connections path/to/connections.json`. The launcher owns the scheduler and both console gateways.
 
 See [Work intake setup](Work-Intake-Setup.md) for provider profiles, scheduling, build routing and recovery.
 

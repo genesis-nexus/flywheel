@@ -9,10 +9,17 @@ import tempfile
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, CodingError, CodingJobs, coding_artifact, load_profile
+from intake.gateway import gateway
+from intake.service import Intake
+from intake.store import db
+from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, coding_artifact, load_profile
+from runner.console_service import CodingConsole, DEFAULT_HERMES_IMAGE, DEFAULT_MODEL_NETWORK, WORKER_KEY_ENV
 
 
 class CodingTests(unittest.TestCase):
@@ -55,11 +62,164 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_profile_pins_source_and_forbids_host_network(self):
-        self.assertEqual(load_profile(self.path)["checkout"], str(self.repo))
+        self.assertEqual(load_profile(self.path)["checkout"], str(self.repo.resolve()))
         for item in (dict(revision="main"), dict(network="host"), dict(check="./check")):
             self.path.write_text(json.dumps(dict(self.profile, **item)))
             with self.assertRaises(CodingError):
                 load_profile(self.path)
+
+    def test_local_worker_setup_stages_settings_and_keeps_the_model_key_private(self):
+        path = self.root / "hermes-worker.json"
+        database = self.root / "hub.sqlite"
+        console = CodingConsole(database, profile_file=path)
+        developer = {"id":"developer","role":"editor"}
+        route = "/api/coding/profile"
+        payload = dict(self.profile, checkout=str(self.repo), container_engine="docker",
+                       use_key=True, api_key="fixture-worker-key")
+        prepare_image = patch.object(CodingConsole,"prepare_hermes_image")
+        self.addCleanup(prepare_image.stop)
+        prepare_image.start()
+        self.assertTrue(console.route("GET",route,{},developer,local=True)["editable"])
+        self.assertFalse(console.route("GET",route,{},developer)["editable"])
+        with self.assertRaises(PermissionError):
+            console.route("POST",route,payload,developer)
+        with self.assertRaises(PermissionError):
+            console.route("POST",route,payload,{"id":"reviewer","role":"reviewer"},local=True)
+
+        self.assertEqual(console.route("POST",route+"/revision",payload,developer,local=True)["revision"],self.base)
+        with patch.object(CodingConsole,"run_check",return_value=True):
+            result = console.route("POST",route+"/check",payload,developer,local=True)
+        self.assertTrue(all(check["ready"] for check in result["checks"]))
+        self.assertFalse(path.exists())
+        with self.assertRaisesRegex(CodingError,"pinned commit"):
+            console.route("POST",route,dict(payload,revision="0"*40),developer,local=True)
+        result = console.route("POST",route,payload,developer,local=True)
+        self.assertTrue(result["pending"])
+        self.assertFalse(result["active"])
+        self.assertTrue(result["has_key"])
+        self.assertNotIn(payload["api_key"],json.dumps(result))
+        if os.name != "nt":
+            self.assertEqual(path.stat().st_mode & 0o777,0o600)
+
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved["hermes_image"],DEFAULT_HERMES_IMAGE)
+        self.assertNotIn("hermes_image",result["settings"])
+        loaded = load_profile(path)
+        self.assertEqual(loaded["key_env"],WORKER_KEY_ENV)
+        self.assertNotIn("api_key",loaded)
+        active = CodingConsole(database,loaded,profile_file=path,active_settings=saved,model_key_available=True)
+        self.assertFalse(active.route("GET",route,{},developer,local=True)["pending"])
+        self.assertTrue(active.route("POST",route,dict(payload,api_key=""),developer,local=True)["has_key"])
+        with self.assertRaisesRegex(CodingError,"Enter an API key"):
+            active.route("POST",route,dict(payload,api_key="",base_url="https://new.example.test/v1"),developer,local=True)
+        result = active.route("POST",route,dict(payload,use_key=False),developer,local=True)
+        self.assertTrue(result["pending"])
+        self.assertFalse(result["has_key"])
+
+    def test_quick_setup_detects_git_defaults_and_prepares_the_worker_once(self):
+        path = self.root / "hermes-worker.json"
+        console = CodingConsole(self.root/"hub.sqlite",profile_file=path)
+        developer = {"id":"developer","role":"editor"}
+        subprocess.run(["git","-C",str(self.repo),"remote","add","origin","git@github.com:acme/fixture.git"],check=True)
+        child = self.repo / "src"
+        child.mkdir()
+        payload = dict(checkout=str(child), model="test-model", base_url="http://models/v1")
+        installed = False
+        network_exists = False
+        original_run = subprocess.run
+
+        def run(cmd, **kwargs):
+            nonlocal installed, network_exists
+            if cmd[0] != "podman":
+                return original_run(cmd, **kwargs)
+            if cmd[1:] == ["pull", DEFAULT_HERMES_IMAGE]:
+                installed = True
+            if cmd[1:3] == ["network","create"]:
+                network_exists = True
+            missing_image = cmd[1:] == ["image","inspect",DEFAULT_HERMES_IMAGE] and not installed
+            missing_network = cmd[1:] == ["network","inspect",DEFAULT_MODEL_NETWORK] and not network_exists
+            return subprocess.CompletedProcess(cmd, int(missing_image or missing_network))
+
+        with patch("runner.console_service.shutil.which",side_effect=lambda name: name if name=="podman" else None), \
+                patch("runner.console_service.subprocess.run",side_effect=run) as commands:
+            defaults = console.route("GET","/api/coding/profile",{},developer,local=True)["settings"]
+            self.assertEqual(defaults,dict(container_engine="podman",network=DEFAULT_MODEL_NETWORK,verification="patch"))
+            checks = console.route("POST","/api/coding/profile/check",payload,developer,local=True)["checks"]
+            hermes = next(check for check in checks if check["label"]=="Hermes image")
+            self.assertFalse(hermes["ready"])
+            self.assertIn("when you save",hermes["detail"])
+            self.assertEqual({check["label"] for check in checks if check.get("on_save")},
+                             {"Hermes image","Built-in patch check","Model network"})
+            self.assertFalse(installed)
+            self.assertFalse(network_exists)
+            self.assertFalse(path.exists())
+            for _ in range(2):
+                result = console.route("POST","/api/coding/profile",payload,developer,local=True)
+                self.assertNotIn("verifier_image",result["settings"])
+            pulls = [call.args[0] for call in commands.call_args_list if call.args[0][:2]==["podman","pull"]]
+            creates = [call.args[0] for call in commands.call_args_list if call.args[0][:3]==["podman","network","create"]]
+        self.assertEqual(pulls,[["podman","pull",DEFAULT_HERMES_IMAGE]])
+        self.assertEqual(creates,[["podman","network","create","--driver","bridge",DEFAULT_MODEL_NETWORK]])
+        saved = load_profile(path)
+        self.assertEqual(saved["hermes_image"],DEFAULT_HERMES_IMAGE)
+        self.assertEqual(saved["verifier_image"],DEFAULT_HERMES_IMAGE)
+        self.assertEqual(saved["verification"],"patch")
+        self.assertEqual(saved["repository"],"acme/fixture")
+        self.assertEqual(saved["checkout"],str(self.repo.resolve()))
+        self.assertEqual(saved["revision"],self.base)
+
+    def test_a_failed_download_does_not_save_the_worker_profile(self):
+        path = self.root / "hermes-worker.json"
+        console = CodingConsole(self.root/"hub.sqlite",profile_file=path)
+        payload = dict(self.profile, checkout=str(self.repo), container_engine="docker")
+        developer = {"id":"developer","role":"editor"}
+        with patch.object(CodingConsole,"run_check",side_effect=[True,False,True]):
+            with patch("runner.console_service.subprocess.run",side_effect=subprocess.CalledProcessError(1,["docker","pull"])):
+                with self.assertRaisesRegex(CodingError,"Could not download the Hermes image"):
+                    console.route("POST","/api/coding/profile",payload,developer,local=True)
+        self.assertFalse(path.exists())
+
+    def test_folder_picker_lists_subfolders_only_in_the_local_console(self):
+        database = self.root / "hub.sqlite"
+        with db(database) as connection:
+            connection.executescript((ROOT/"db/schema.sql").read_text())
+        users = [
+            {"id":"developer","role":"editor","token":"fixture-developer"},
+            {"id":"reviewer","role":"reviewer","token":"fixture-reviewer"},
+        ]
+        service = Intake(database,{"users":users},{},"")
+        local = gateway(0,1,service,local_worker_setup=True)
+        central = gateway(0,1,service)
+        for server in (local,central):
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+        folder = self.root/"folder"
+        folder.mkdir()
+        (folder/"Source").mkdir()
+        (folder/".hidden").mkdir()
+        (folder/"private.txt").write_text("private fixture contents")
+
+        def list_folders(server, token, path):
+            request = Request(f"http://127.0.0.1:{server.server_port}/api/local/folders",
+                              json.dumps({"path":path}).encode(),
+                              headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+            with urlopen(request,timeout=5) as response:
+                return json.load(response)
+
+        result = list_folders(local,"fixture-developer",str(folder))
+        self.assertEqual(result["path"],str(folder.resolve()))
+        self.assertEqual(result["parent"],str(self.root.resolve()))
+        self.assertEqual(result["folders"],[{"name":"Source","path":str(folder.resolve()/"Source")}])
+        for server,token,path,status in [
+            (local,"fixture-reviewer",str(folder),403),
+            (central,"fixture-developer",str(folder),403),
+            (local,"fixture-developer","./folder",400),
+            (local,"fixture-developer",str(folder/"private.txt"),400),
+        ]:
+            with self.subTest(token=token,path=path,status=status):
+                with self.assertRaises(HTTPError) as raised:
+                    list_folders(server,token,path)
+                self.assertEqual(raised.exception.code,status)
 
     @unittest.skipIf(os.name == "nt", "POSIX helper scripts")
     def test_patch_reconstruction(self):
@@ -87,6 +247,13 @@ class CodingTests(unittest.TestCase):
         check.chmod(0o755)
         self.assertEqual(helper(VERIFY, "verify", str(check)).returncode, 0)
         self.assertNotEqual(helper(VERIFY, "missing", str(self.root / "absent"), check=False).returncode, 0)
+        result = helper(VERIFY_PATCH, "patch-check")
+        self.assertIn(b"passes Git whitespace and conflict-marker checks", result.stdout)
+        (work / "added").write_text("trailing whitespace \n")
+        (inputs / "candidate.patch").write_bytes(helper(DIFF, "whitespace-diff").stdout)
+        result = helper(VERIFY_PATCH, "whitespace-check", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"trailing whitespace", result.stdout)
         self.assertEqual((self.repo / "value").read_text(), "before\n")
 
     @unittest.skipUnless(os.getenv("FLYWHEEL_TEST_CODING_DOCKER"), "requires a Linux Docker daemon")

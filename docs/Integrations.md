@@ -136,27 +136,23 @@ adapter runs the Hermes CLI in its own Docker container with file tools, then
 uses a separate, offline verifier to reconstruct and check the exact patch.
 It has no GitHub write credential and never pushes the candidate.
 
-1. Use a local Docker daemon running Linux containers and a local Git checkout.
-   Install the Hermes image on that daemon. Its `hermes` executable must support
-   `chat --query-file - --toolsets file --provider custom --model ... --base-url ...`
-   for a noninteractive, OpenAI-compatible inference endpoint. Configure a
-   dedicated Docker network with access to that endpoint. Restrict the network's
-   egress at deployment time. A named network alone does not filter destinations.
-2. Build an operator-owned verifier image with POSIX sh, Git, chmod, find,
-   project dependencies and an executable under `/opt` that runs the required
-   acceptance checks from the current directory. Make it return nonzero if no
-   checks ran or any check failed. For example, a Python project's verifier can
-   include an independently maintained test script at `/opt/checks/acceptance`
-   which exercises the checked-out code. Both images must run as UID/GID 65532
-   with a read-only root filesystem and writable temporary storage.
-3. Copy `examples/hermes-coding.json`. Supply the repository name, checkout
-   path, full commit SHA, the two installed image references and model endpoint.
-   Pin image digests for reproducible runs. If the endpoint requires a key, add
-   `"key_env": "MY_MODEL_KEY"` and set that variable on the launcher. Only the
-   Hermes container receives it as `OPENAI_API_KEY`. Local or private inference
-   gateways can run keyless from the worker. Use a trusted, dedicated worker.
-4. Run `python3 scripts/dev.py --hermes-coding /path/to/profile.json`. In either
-   console open **Workflows → Hermes coding → Configure run**. Select a local
+1. Start Docker or Podman with Linux containers. In the **Local developer**
+   console, open **Workflows → Hermes coding → Configure worker**.
+2. Use **Browse folders** to pick your Git checkout. Flywheel reads the name
+   from the Git origin and pins the current commit. Use **Advanced settings**
+   to add a repository name when Git cannot supply one, or to pin a different commit.
+3. Choose **ChatGPT / Codex** or **GitHub Copilot** under **Model source** to
+   use a plan connected through the [Flywheel VS Code extension](../desktop/subscriptions/README.md).
+   **Save worker** uses the model selected in VS Code. The subscription is available
+   to the local worker's owner and the worker container runs offline. For your own
+   OpenAI-compatible URL, choose **Custom model endpoint** and enter the URL,
+   model ID, and API key if required. Flywheel chooses the engine, prepares the pinned
+   [official Hermes image](https://hermes-agent.nousresearch.com/docs/user-guide/docker),
+   and creates the `flywheel-model` bridge network for a custom endpoint if needed. If the endpoint
+   runs on a different container network, choose that network under **Advanced
+   settings**. A named network alone does not filter destinations.
+4. Restart Flywheel after active runs finish to apply the profile. In either
+   console, open **Workflows → Hermes coding → Configure run**. Select a local
    or central worker registered for this profile, enter the task, and start.
    The operator's profile determines the repository and base for every task on
    this adapter. A repository mentioned in a brief does not change the target.
@@ -165,6 +161,27 @@ It has no GitHub write credential and never pushes the candidate.
    reviewer sign-off. Failed checks retain the evidence and end the run.
    A revision starts again from the pinned base with previous evidence and
    reviewer feedback. The configured charge is 10 accounting cents per step.
+
+The default verifier applies the exact patch in a separate offline container and
+runs Git’s whitespace and conflict-marker checks. To run your project’s tests,
+choose **Advanced settings → Verification mode → Project tests**. Provide an
+installed image with the repository's dependencies, POSIX sh, Git, chmod, and
+find. Provide an executable under `/opt` that runs the project’s checks from the
+checkout and returns nonzero on failure. The verifier runs as UID/GID 65532
+with a read-only root filesystem and writable temporary storage.
+
+Flywheel stores the profile and any optional model API key in the private
+`.flywheel/hermes-worker.json` file. **Check worker** inspects the local
+prerequisites before saving.
+
+For operator-managed setup, copy `examples/hermes-coding.json` and launch with
+`./run.sh --hermes-coding /path/to/profile.json`. Install the specified Hermes
+image on the engine first. Its `hermes` executable must support
+`chat --query-file - --toolsets file --provider custom --model ... --base-url ...`.
+An operator profile can name
+an environment variable with `key_env` for model authentication. The HTTPS
+identity deployment requires operator profiles. The local launcher can use
+its saved worker profile with `--github-publisher` or `--subscription`.
 
 Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,
 and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and

@@ -33,6 +33,7 @@ def verify(project_root, local, hub, tokens):
         for runtime in ("hermes", "pi", "opencode", "demo"):
             picker.select_option(runtime)
             expect(picker).to_have_value(runtime)
+        editor.get_by_text("Prompts and skills", exact=True).click()
         editor.get_by_label("Managed prompt").select_option(label="Release summary (v1)")
         editor.get_by_label("Review checklist (v1)").check()
         editor.get_by_label("Workflow name", exact=True).fill("Browser verification")

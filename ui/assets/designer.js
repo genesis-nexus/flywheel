@@ -35,14 +35,13 @@ export function mountDesigner(root, initial, adapters, {esc, icon, revisions}) {
   function inspector() {
     if (!selected) return '<p class="hint">Add a step to configure it.</p>';
     const s = selected, kind = TYPES[s.kind];
-    let fields = field("Step name", "name", s.name, {limit: 100});
+    const name = field("Step name", "name", s.name, {limit: 100});
+    let settings;
     if (s.kind === "agent") {
-const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
+      const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
       const runtimes = new Set(["hermes","pi","opencode",...Object.keys(adapters),s.adapter]);
       const runtimeOptions = [...runtimes].map(id=>`<option value="${esc(id)}" ${id===s.adapter ? "selected" : ""}>${esc(Object.hasOwn(names,id) ? names[id] : id)}${Object.hasOwn(adapters,id) ? "" : " (setup required)"}</option>`).join("");
       const setup = !Object.hasOwn(adapters,s.adapter);
-      fields += `<label for="step-runtime">Agent runtime</label><select id="step-runtime" data-runtime>${runtimeOptions}</select>
-        <p class="hint">${setup ? "Configure this runtime on the hub and worker before launch." : `Registered charge: ${adapters[s.adapter]}¢ per step.`}</p>`;
       const latest = new Map();
       for(const r of revisions) {
         if(!latest.has(r.resource_id) || latest.get(r.resource_id).version<r.version)latest.set(r.resource_id,r);
@@ -50,19 +49,41 @@ const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
       const selectedSkills = s.skills || [];
       const available = revisions.filter(r=>(latest.get(r.resource_id)===r && !r.archived) || s.prompt===r.revision || selectedSkills.includes(r.revision));
       const caption = r=>`${esc(r.name)} (v${r.version})`;
-      fields += `<label for="step-prompt">Managed prompt</label><select id="step-prompt" data-prompt><option value="">None</option>${available.filter(r=>r.kind==="prompt").map(r=>`<option value="${esc(r.revision)}" ${r.revision===s.prompt ? "selected" : ""}>${caption(r)}</option>`).join("")}</select>`;
+      const prompts = available.filter(r=>r.kind==="prompt").map(r=>`<option value="${esc(r.revision)}" ${r.revision===s.prompt ? "selected" : ""}>${caption(r)}</option>`).join("");
       const skills = available.filter(r=>r.kind==="skill").map(r=>`<label><input type="checkbox" data-skill="${esc(r.revision)}" ${selectedSkills.includes(r.revision) ? "checked" : ""}>${caption(r)}</label>`).join("");
-      fields += `<fieldset class="skill-options"><legend>Skills</legend>${skills || '<small>Create a skill in Agent Hub.</small>'}</fieldset>`;
-
-      fields += field("Instruction", "instruction", s.instruction, {type: "area", limit: 8000});
-      fields += field("Step ceiling (cents)", "ceiling_cents", s.ceiling_cents, {type: "number"});
+      settings = `<div class="form-section form-fields form-fields--single">
+        ${name}${field("Instruction", "instruction", s.instruction, {type: "area", limit: 8000})}
+      </div>
+      <section class="form-section" aria-labelledby="step-execution-title">
+        <h4 id="step-execution-title">Runtime and budget</h4>
+        <div class="form-fields form-fields--single">
+          <label><span id="step-runtime-label">Agent runtime</span>
+            <select id="step-runtime" data-runtime aria-labelledby="step-runtime-label" aria-describedby="step-runtime-help">${runtimeOptions}</select>
+            <small id="step-runtime-help">${setup ? "Configure this runtime on the hub and worker before launch." : `Registered charge: ${adapters[s.adapter]}¢ per step.`}</small>
+          </label>
+          ${field("Step ceiling (cents)", "ceiling_cents", s.ceiling_cents, {type: "number"})}
+        </div>
+      </section>
+      <details class="form-section form-disclosure" ${s.prompt || selectedSkills.length ? "open" : ""}>
+        <summary>Prompts and skills</summary>
+        <div class="form-fields form-fields--single">
+          <label>Managed prompt<select id="step-prompt" data-prompt><option value="">None</option>${prompts}</select></label>
+        </div>
+        <fieldset class="skill-options"><legend>Skills</legend>${skills || '<small>Create a skill in Agent Hub.</small>'}</fieldset>
+      </details>`;
     } else if (s.kind === "evaluate") {
-      fields += field("Minimum characters", "min_chars", s.min_chars, {type: "number"});
-      fields += field("Required terms (one per line)", "terms", s.terms.join("\n"), {type: "area"});
+      settings = `<div class="form-section form-fields form-fields--single">
+        ${name}${field("Minimum characters", "min_chars", s.min_chars, {type: "number"})}
+        ${field("Required terms (one per line)", "terms", s.terms.join("\n"), {type: "area"})}
+      </div>`;
     } else {
-      fields += field("Remind after (seconds)", "nudge_after_seconds", s.nudge_after_seconds, {type: "number"});
+      settings = `<div class="form-section form-fields form-fields--single">
+        ${name}${field("Remind after (seconds)", "nudge_after_seconds", s.nudge_after_seconds, {type: "number"})}
+      </div>`;
     }
-    return `<h3>${icon(kind.icon)} ${kind.label} settings</h3>${fields}<button type="button" class="subtle remove-step" data-remove>Remove step</button>`;
+    return `<h3>${icon(kind.icon)} ${kind.label} settings</h3><div>${settings}</div><div class="form-footer">
+      <button type="button" class="subtle remove-step" data-remove>Remove step</button>
+    </div>`;
   }
   function row(step, i) {
     const kind = TYPES[step.kind];
@@ -79,20 +100,20 @@ const names = {hermes:"Hermes", pi:"Pi", opencode:"OpenCode", demo:"Demo"};
     root.innerHTML = `<form id="import" novalidate>
       <div class="design-bar"><div class="segments"><button type="button" data-mode="canvas" aria-pressed="${mode === "canvas"}">${icon("layers")} Canvas</button>
       <button type="button" data-mode="json" aria-pressed="${mode === "json"}">JSON</button></div><small>${workflow.steps.length} / 32 steps</small></div>
-      ${mode === "json" ? `<label>Workflow definition<textarea class="code" name="definition" spellcheck="false">${esc(raw)}</textarea></label>` : `
+      ${mode === "json" ? `<div class="form-section form-fields form-fields--single"><label>Workflow definition<textarea class="code" name="definition" spellcheck="false">${esc(raw)}</textarea></label></div>` : `
       <div class="design-layout"><section class="design-canvas" aria-label="Workflow canvas">
-      ${field("Workflow name", "name", workflow.name, {scope: "workflow", limit: 120})}
+      <div class="form-section form-fields form-fields--single">${field("Workflow name", "name", workflow.name, {scope: "workflow", limit: 120})}</div>
       <div class="design-bar"><h3>Execution order</h3><small>Drag to arrange</small></div><ol class="step-lane">${workflow.steps.map(row).join("")}</ol>
       <div class="step-palette"><small>Add step</small>${Object.entries(TYPES).map(([id,k]) =>
         `<button type="button" draggable="true" data-kind="${id}" aria-label="Add ${k.label.toLowerCase()} step">${icon(k.icon)} ${k.label}</button>`).join("")}</div>
-      <details class="workflow-config" ${expanded ? "open" : ""}><summary>Workflow settings</summary>
-      ${field("Description", "description", workflow.description, {scope: "workflow", type: "area", limit: 2000})}
-      <div class="grid2">${field("Run budget (cents)", "budget_cents", workflow.budget_cents, {scope: "workflow", type: "number"})}
-      ${field("Attempt limit", "max_attempts", workflow.max_attempts, {scope: "workflow", type: "number"})}</div>
-      <label for="workflow-memory">Workflow memory</label><select id="workflow-memory" data-memory><option value="off" ${!workflow.memory?"selected":""}>Off</option><option value="on" ${workflow.memory?"selected":""}>Learn from completed runs</option></select>
-      <label for="rework">Rework target</label><select data-loop id="rework">${targets()}</select></details></section>
+      <details class="form-section form-disclosure workflow-config" ${expanded ? "open" : ""}><summary>Workflow settings</summary>
+      <div class="form-fields form-fields--single">${field("Description", "description", workflow.description, {scope: "workflow", type: "area", limit: 2000})}</div>
+      <div class="form-fields">${field("Run budget (cents)", "budget_cents", workflow.budget_cents, {scope: "workflow", type: "number"})}
+      ${field("Attempt limit", "max_attempts", workflow.max_attempts, {scope: "workflow", type: "number"})}
+      <label><span id="workflow-memory-label">Workflow memory</span><select id="workflow-memory" data-memory aria-labelledby="workflow-memory-label"><option value="off" ${!workflow.memory?"selected":""}>Off</option><option value="on" ${workflow.memory?"selected":""}>Learn from completed runs</option></select></label>
+      <label><span id="rework-label">Rework target</span><select data-loop id="rework" aria-labelledby="rework-label">${targets()}</select></label></div></details></section>
       <section class="design-inspector" aria-label="Selected step settings">${inspector()}</section></div>`}
-      <div class="design-foot"><small role="status">${esc(message || "Saves a new template.")}</small><button class="primary">Save template</button></div></form>`;
+      <div class="form-footer form-footer--sticky design-foot"><small class="form-status" role="status">${esc(message || "Saves a new template.")}</small><button class="primary">Save template</button></div></form>`;
     const config = find(".workflow-config");
     if (config) config.ontoggle = () => {expanded = config.open;};
   }
