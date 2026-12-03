@@ -1,0 +1,50 @@
+name: Package release candidate
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/release-candidate.yml'
+      - 'scripts/package_release.py'
+      - 'scripts/dev.py'
+      - 'tests/release_package.py'
+      - 'run.sh'
+      - 'run.cmd'
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package and launch on ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Select Rust toolchain
+        run: rustup toolchain install 1.90.0 --profile minimal
+      - name: Build candidate archive and checksum
+        env:
+          RUSTUP_TOOLCHAIN: 1.90.0
+        run: python scripts/package_release.py --output dist --expect-target ${{ matrix.target }}
+      - name: Start the extracted package and verify both consoles
+        run: python tests/release_package.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flywheel-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error

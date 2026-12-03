@@ -102,8 +102,11 @@ def main():
             parser.error(
                 "Install Playwright with python -m pip install playwright, then python -m playwright install chromium"
             )
+    bundled = ROOT / "bin" / ("flywheel.exe" if os.name == "nt" else "flywheel")
     if args.bin:
         binary = args.bin.resolve()
+    elif bundled.is_file():
+        binary = bundled
     else:
         if not shutil.which("cargo"):
             parser.error("Install Rust 1.90 or newer with Cargo, or supply --bin")
