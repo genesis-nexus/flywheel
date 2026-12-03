@@ -2,7 +2,7 @@
 
 Feature branch `feature/repository-context-benchmark` starts at `92e8bb4188d06b38240f397b3fdd32bdd7fbb8ed` on `integration/repository-builds`. [GitHub task tracker](https://github.com/genesis-nexus/flywheel/issues/19) · [Benchmark design and acceptance criteria](benchmark.md)
 
-**Latest checkpoint.** [RC01 verification and RC02 pickup](handoffs/RC01.md). The offline control is complete. RC02 is ready to claim.
+**Latest checkpoint.** [RC05 adaptive tools and operator pilot pickup](handoffs/RC05.md) includes a reproducible two-arm rehearsal and the live receipt contract. The [RC04 scorecard](handoffs/RC04.md) records the four-mode offline measurements. [RC03](handoffs/RC03.md), [RC02](handoffs/RC02.md) and [RC01](handoffs/RC01.md) record native parity, scope and extraction, and reference accounting.
 
 | Task | Scope | Dependency |
 | --- | --- | --- |
@@ -20,6 +20,9 @@ From the repository root with Python 3.9+ and Git, choose a fresh output directo
 python -m benchmarks.repository_context fixture /tmp/flywheel-context-run-01
 python -m benchmarks.repository_context score /tmp/flywheel-context-run-01
 python tests/repository_context_benchmark.py -v
+python -m benchmarks.repository_context fixture /tmp/flywheel-context-b --mode B
+python -m benchmarks.repository_context fixture /tmp/flywheel-context-c --mode C
+python tests/repository_context_retrieval.py -v
 ```
 
 The CLI builds the existing CAL-7 fixture, finds production source with Git text search at its frozen base SHA, sends the serialized request to the recording provider and grades each returned patch in a fresh fixture worktree. The verifier applies the regression file outside the model context. A known fix, an unsuccessful first attempt followed by a fix, and a permanently unsuccessful trial exercise the accounting.

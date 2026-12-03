@@ -44,11 +44,17 @@ def validate(value, schema):
             validate(item, schema["items"])
 
 
+def broker_timeout(profile):
+    seconds = profile.get("timeout_seconds", 15)
+    require(type(seconds) is int and 1 <= seconds <= 600, "Invalid broker timeout")
+    return seconds
+
+
 def provider_patch(profile, identity, inputs, pack):
     request = dict(identity=identity, max_cents=profile["max_cents"], inputs=inputs,
                    checkout_pack=base64.b64encode(pack).decode())
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-        sock.settimeout(15)
+        sock.settimeout(broker_timeout(profile))
         sock.connect(profile["socket"])
         sock.sendall(canonical(request).encode() + b"\n")
         sock.shutdown(socket.SHUT_WR)

@@ -43,9 +43,10 @@ def chat_usage(response):
     return {"input": input_tokens, "cached_input": cached, "output": output_tokens}
 
 
-def metered_send(body, send_once, emit, *, trial_id, attempt):
+def metered_send(body, send_once, emit, *, trial_id, attempt, request_id=None):
     """Forward the exact bytes. An interrupted send leaves a request with unknown usage."""
-    request_id = uuid.uuid4().hex
+    if request_id is None:
+        request_id = uuid.uuid4().hex
     emit({"kind": "request", "request_id": request_id, "trial_id": trial_id,
           "attempt": attempt, "payload_sha256": hashlib.sha256(body).hexdigest()})
     response = send_once(body)
