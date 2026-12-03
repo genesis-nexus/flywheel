@@ -20,9 +20,9 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
   function card(t) {
     const index = Math.min(t.steps||0, (t.cursor??0)+1);
     const pct = t.lane==="done" ? 100 : Math.min(100,100*(t.cursor||0)/(t.steps||1));
-    const step = t.steps ? `<small class="step-info">${t.lane==="done" ? "All "+t.steps+" steps complete" : "Step "+index+" of "+t.steps+(t.attempt>1?" · Attempt "+t.attempt:"")}</small><span class="step-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : "";
+    const step = t.steps ? `<small class="step-info">${t.lane==="done" ? "All "+t.steps+" steps complete" : "Step "+index+" of "+t.steps+(t.attempt>1?", attempt "+t.attempt:"")}</small><span class="step-bar" aria-hidden="true"><i style="width:${pct}%"></i></span>` : "";
     return `<button type="button" class="task-card ${t.lane}" data-task="${clean(t.id)}">
-      <span class="task-key">${clean(providers[t.kind]||t.kind)} · ${clean(t.reference)}</span>
+      <span class="task-key metadata"><span>${clean(providers[t.kind]||t.kind)}</span> <span>${clean(t.reference)}</span></span>
       <strong>${clean(t.title)}</strong><span class="card-state"><i></i>${clean(t.label)}</span>${step}</button>`;
   }
 
@@ -43,7 +43,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     const rows = [...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([label,items])=>{
       const cells = lanes.map(([lane,title])=>{
         const cards = items.filter(t=>t.lane===lane);
-        return `<div class="swim-cell ${lane} ${cards.length?"":"empty-cell"}" role="group" aria-label="${title}"><span class="mobile-heading">${title} · ${cards.length}</span>${cards.map(card).join("")}</div>`;
+        return `<div class="swim-cell ${lane} ${cards.length?"":"empty-cell"}" role="group" aria-label="${title}"><span class="mobile-heading">${title} (${cards.length})</span>${cards.map(card).join("")}</div>`;
       }).join("");
       const key=groupBy+"/"+label;
       return `<details class="swim" data-group="${clean(key)}" ${closed.has(key)?"":"open"}><summary>${clean(label)}<span>${items.length} ${items.length===1?"task":"tasks"}</span></summary><div class="swim-cells">${cells}</div></details>`;

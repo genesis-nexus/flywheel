@@ -26,8 +26,6 @@ const paths = {
   branch:
     "M6 6v11m0-5c6 0 10 0 10-6 M8.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M18.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M8.5 19.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
   browser: "M3 5h18v14H3z M3 9h18 M6 7h.1 M9 7h.1",
-  assist:
-    "m12 3 1.8 5.3L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.7z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
   check: "m5 12 4 4L19 6",
   review: "M4 4h16v12H9l-5 4z M8 9h8 M8 12h5",
   eval: "M4 19h16 M7 15v-4 M12 15V5 M17 15V8",
@@ -74,7 +72,7 @@ const catalog = {
   delivery: ["branch", "branches"],
   research: ["layers", "stack"],
   browser: ["browser", "exploded"],
-  assisted: ["assist", "relay"],
+  assisted: ["review", "relay"],
 };
 const figures = { branches, stack, exploded, relay, hub, loupe, plot };
 const figureInstances = new Map();
@@ -218,9 +216,9 @@ function shell() {
   $("#account").hidden = !state;
   if (state) {
     $("#account").textContent = state.user.id.slice(0, 2).toUpperCase();
-    $("#account").title = `${state.user.id} · ${state.user.role}`;
+    $("#account").title = `${state.user.id} (${state.user.role})`;
   }
-  document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} · Flywheel`;
+  document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} | Flywheel`;
 }
 function login() {
   if ($("#modal").open) $("#modal").close();
@@ -229,7 +227,7 @@ function login() {
   syncFigures();
 }
 function heading(title, subtitle, action = "") {
-  return `<header class="page-head"><div><h1>${title}</h1><p>${esc(subtitle)}</p></div>${action}</header>`;
+  return `<header class="page-head"><div><h1>${title}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>${action}</header>`;
 }
 function empty(title, copy, glyph) {
   return `<div class="empty">${icon(glyph)}<div><strong>${esc(title)}</strong><p>${esc(copy)}</p></div></div>`;
@@ -245,7 +243,7 @@ function recent(runs) {
       "runs",
     );
   return `<div class="table-scroll"><table class="runs-table"><thead><tr><th>Workflow</th><th>Status</th><th>Owner</th><th>Attempt</th><th>Started</th></tr></thead><tbody>
-    ${runs.map((r) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}<small class="mobile-meta">${esc(r.owner)} · Attempt ${r.attempt}<br>${esc(stamp(r.created_at))}</small></td><td>${pill(r.status)}</td><td>${esc(r.owner)}</td><td class="numeric">${r.attempt}</td><td class="time">${esc(stamp(r.created_at))}</td></tr>`).join("")}
+    ${runs.map((r) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}<small class="mobile-meta"><span>${esc(r.owner)}</span> <span>Attempt ${r.attempt}</span> <span>${esc(stamp(r.created_at))}</span></small></td><td>${pill(r.status)}</td><td>${esc(r.owner)}</td><td class="numeric">${r.attempt}</td><td class="time">${esc(stamp(r.created_at))}</td></tr>`).join("")}
     </tbody></table></div>`;
 }
 function choices(items) {
@@ -254,7 +252,7 @@ function choices(items) {
       .map((t) => {
         const [glyph] = styleFor(t.id);
         return `<button type="button" class="choice" data-template="${esc(t.id)}" aria-pressed="${t.id === selected}">
-      <span class="tile">${icon(glyph)}</span><span class="choice-text"><strong>${esc(t.workflow.name)}</strong><small>${t.workflow.steps.length} steps${canLaunch(t.workflow) ? "" : " · Setup needed"}</small></span>${icon("forward")}</button>`;
+      <span class="tile">${icon(glyph)}</span><span class="choice-text"><strong>${esc(t.workflow.name)}</strong><small class="metadata"><span>${t.workflow.steps.length} steps</span> ${canLaunch(t.workflow) ? "" : "<span>Setup needed</span>"}</small></span>${icon("forward")}</button>`;
       })
       .join("") || '<p class="no-match">No matching templates.</p>'
   );
@@ -299,7 +297,7 @@ function inspector(t) {
       <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}</div>
     </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
     ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
-    <div class="sequence"><h3>Workflow steps <span>${String(w.steps.length).padStart(2, "0")}</span></h3>${flow(w)}</div>`;
+    <div class="sequence"><h3>Workflow steps <span>${w.steps.length}</span></h3>${flow(w)}</div>`;
 }
 function selectTemplate(id) {
   const t = state.templates.find((x) => x.id === id);
@@ -331,14 +329,14 @@ function libraryView() {
   selected = t?.id || "";
   return (
     heading(
-      "Workflow <em>library.</em>",
-      "Choose a workflow, inspect its steps, and launch a run.",
+      "Workflow library",
+      "",
       canStart()
         ? btn("import", icon("plus") + "Create workflow", "", "secondary")
         : "",
     ) +
     `<div class="library-workbench"><section id="picker" data-open="${pickerOpen}" aria-label="Choose a workflow">
-      <div class="picker-heading"><h2>Templates</h2><span class="count">${String(state.templates.length).padStart(2, "0")}</span></div>
+      <div class="picker-heading"><h2>Templates</h2><span class="count">${state.templates.length}</span></div>
       <button id="picker-toggle" type="button" aria-expanded="${pickerOpen}" aria-controls="picker-controls">${icon("layers")}<span id="picker-title">Choose workflow</span>${icon("down")}</button>
       <div id="picker-controls"><label class="search">${icon("search")}<input id="filter" type="search" aria-label="Search templates" placeholder="Search templates" value="${esc(query)}"></label>
       <div class="choice-list">${choices(matching())}</div></div>
@@ -353,7 +351,7 @@ function approvalsView() {
       ? `<div class="review-list">${inbox()
           .map(
             (r) =>
-              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small>Attempt ${r.attempt} · ${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</small></div>${btn("detail", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
+              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small class="metadata"><span>Attempt ${r.attempt}</span> <span>${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</span></small></div>${btn("detail", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
           )
           .join("")}</div>`
       : empty(
@@ -385,7 +383,7 @@ function evaluationsView() {
     sectionHead("Evaluation history") +
     (rows.length
       ? `<div class="table-scroll"><table><thead><tr><th>Workflow</th><th>Attempt</th><th>Rubric score</th><th>Finding</th></tr></thead><tbody>
-      ${rows.map(({ run: r, grade: g }) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}</td><td>${g.attempt}</td><td>${g.passed} / ${g.total}</td><td>${esc(g.misses.join(" · ") || "All checks met")}</td></tr>`).join("")}</tbody></table></div>`
+      ${rows.map(({ run: r, grade: g }) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}</td><td>${g.attempt}</td><td>${g.passed} / ${g.total}</td><td>${esc(g.misses.join(", ") || "All checks met")}</td></tr>`).join("")}</tbody></table></div>`
       : empty(
           "No evaluation results yet",
           "A finished evaluator adds its checks to this history.",
@@ -527,7 +525,7 @@ function launch(id) {
         const registered=Object.hasOwn(state.adapters,key);
         const fits=registered && state.adapters[key]<=s.ceiling_cents;
         const names={hermes:"Hermes",pi:"Pi",opencode:"OpenCode",demo:"Demo"};
-        return `<option value="${esc(key)}" ${key===s.adapter ? "selected" : ""} ${fits ? "" : "disabled"}>${esc(Object.hasOwn(names,key) ? names[key] : key)}${!registered ? " · setup required" : !fits ? " · exceeds ceiling" : ""}</option>`;
+        return `<option value="${esc(key)}" ${key===s.adapter ? "selected" : ""} ${fits ? "" : "disabled"}>${esc(Object.hasOwn(names,key) ? names[key] : key)}${!registered ? " (setup required)" : !fits ? " (exceeds ceiling)" : ""}</option>`;
       }).join("");
       return `<label>${esc(s.name)}<select data-step-runtime="${i}">${options}</select></label>`;
     }).join("")}</fieldset>
@@ -598,7 +596,7 @@ function detail(id, force = false, supplied = null) {
     : "";
   modal(
     r.workflow.name,
-    `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small>Attempt ${r.attempt} / ${r.workflow.max_attempts} · ${esc(r.target)}</small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
+    `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small class="metadata"><span>Attempt ${r.attempt} of ${r.workflow.max_attempts}</span> <span>Target ${esc(r.target)}</span></small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
     <div class="detail-flow">${flow(r.workflow, r.cursor)}</div><dl class="ledger">${[
       ["Owner", r.owner],
       ["Reviewer", r.reviewer],
@@ -609,8 +607,8 @@ function detail(id, force = false, supplied = null) {
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
     <section><h3>Outcome evidence</h3>${evidence(r)}</section>
-    <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span>Attempt ${g.attempt} · ${g.passed} / ${g.total} checks met${g.misses.length ? " · " + esc(g.misses.join(" · ")) : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
-    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small>${esc(stamp(e.at))} · ${esc(e.actor)}</small></li>`).join("")}</ol></details></div>`,
+    <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
+    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
     "run",
   );
 }

@@ -130,10 +130,6 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "font/woff2",
             include_bytes!("../../../ui/assets/interface.woff2"),
         ),
-        "editorial.woff2" => (
-            "font/woff2",
-            include_bytes!("../../../ui/assets/editorial.woff2"),
-        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, kind)], bytes).into_response()
