@@ -8,7 +8,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use flywheel_adapters::{client, endpoint, execute, Adapter, Registry};
+use flywheel_adapters::{client, endpoint, Adapter, Registry};
 use flywheel_engine::Job;
 use serde_json::json;
 use std::{env, fs, time::Duration};
@@ -65,9 +65,20 @@ async fn work_once(link: &Link, token: &str, registry: &Registry, id: Option<&st
         .json::<Option<Job>>()
         .await?;
     let Some(job) = job else { return Ok(()) };
-    let result = execute(&link.client, registry, &job)
-        .await
-        .map_err(|e| e.to_string());
+    let renew_url = format!("{}/api/worker/{}/renew", link.base, job.run_id);
+    let result = crate::worker::execute(&link.client, registry, &job, || async {
+        link.client
+            .post(&renew_url)
+            .bearer_auth(token)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({"lease_id":job.lease_id}))
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string());
     let payload = Finish {
         lease_id: job.lease_id,
         result,
@@ -119,33 +130,43 @@ pub async fn task() -> Result<()> {
     let id = env::var("FLYWHEEL_RUN_ID").context("Set the assigned run ID")?;
     work_once(&connection()?, &token, &registry()?, Some(&id)).await
 }
+pub async fn runtime() -> Result<()> {
+    let link = connection()?;
+    let token = env::var("FLYWHEEL_WORKER_TOKEN").context("Set the scoped worker credential")?;
+    let adapters = registry()?;
+    loop {
+        let result = work_once(&link, &token, &adapters, None).await;
+        if result.is_err() {
+            eprintln!("Runtime could not reach its queue or commit a receipt");
+        }
+        tokio::time::sleep(Duration::from_millis(if result.is_ok() {
+            650
+        } else {
+            3500
+        }))
+        .await;
+    }
+}
 pub fn routes() -> Result<Router> {
     let link = connection()?;
-    if let Ok(token) = env::var("FLYWHEEL_WORKER_TOKEN") {
-        let registry = registry()?;
-        let worker = link.clone();
-        tokio::spawn(async move {
-            loop {
-                let outcome = work_once(&worker, &token, &registry, None).await;
-                if outcome.is_err() {
-                    eprintln!("Local worker could not reach its queue or commit a receipt");
-                }
-                tokio::time::sleep(Duration::from_millis(if outcome.is_ok() {
-                    650
-                } else {
-                    3500
-                }))
-                .await;
-            }
-        });
-    }
     Ok(Router::new()
         .route("/api/state", get(forward))
+        .route("/api/identity/grants", post(forward))
+        .route("/api/identity/grants/{id}/revoke", post(forward))
         .route("/api/resources", get(forward).post(forward))
+        .route("/api/memory/{template}", get(forward))
+        .route("/api/memory/{template}/{id}/retire", post(forward))
         .route("/api/outcomes", get(forward))
+        .route("/api/builds", get(forward))
+        .route("/api/builds/{id}", get(forward))
+        .route("/api/builds/{id}/events", get(forward))
+        .route("/api/builds/{id}/artifact", get(forward))
+        .route("/api/builds/{id}/cancel", post(forward))
+        .route("/api/builds/{id}/decision", post(forward))
         .route("/api/templates", post(forward))
-        .route("/api/runs", post(forward))
+        .route("/api/runs", get(forward).post(forward))
         .route("/api/runs/{id}", get(forward))
+        .route("/api/runs/{id}/stop", post(forward))
         .route("/api/runs/{id}/decision", post(forward))
         .with_state(link))
 }

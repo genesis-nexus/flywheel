@@ -16,6 +16,8 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS runs_queue ON runs(target,status,created);
 CREATE INDEX IF NOT EXISTS runs_owner ON runs(owner);
+CREATE INDEX IF NOT EXISTS runs_active_owner ON runs(owner) WHERE status='running';
+CREATE INDEX IF NOT EXISTS runs_pool_owner ON runs(owner,target,status,created);
 CREATE INDEX IF NOT EXISTS runs_reviewer ON runs(reviewer);
 
 CREATE TABLE IF NOT EXISTS outcomes (
@@ -49,3 +51,34 @@ CREATE TABLE IF NOT EXISTS resources (
 INSERT OR IGNORE INTO resources VALUES
  ('prompt-evidence-v1','prompt-evidence',1,'prompt','Evidence brief','Explain the objective, deliverable, and evidence. Identify anything that still needs verification.',0,'Flywheel'),
  ('skill-review-v1','skill-review',1,'skill','Review checklist','Check the proposed change against its acceptance criteria. Cite the supporting evidence and call out gaps.',0,'Flywheel');
+
+-- Feedback is staged in the same transaction as the run transition. Only rows
+-- from completed runs are eligible for delivery to the memory service.
+CREATE TABLE IF NOT EXISTS workflow_memory_outbox (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs(id),
+    owner TEXT NOT NULL,
+    workflow TEXT NOT NULL,
+    step INTEGER NOT NULL,
+    attempt INTEGER NOT NULL,
+    gate INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    note TEXT NOT NULL,
+    occurred INTEGER NOT NULL,
+    UNIQUE(run_id, attempt, gate, kind)
+);
+
+CREATE TABLE IF NOT EXISTS build_memory_evidence (
+    operation TEXT PRIMARY KEY,
+    head TEXT NOT NULL,
+    evidence TEXT NOT NULL
+);
+
+-- Committed in the same transaction as the named reviewer's final approval.
+CREATE TABLE IF NOT EXISTS coding_signoffs (
+    run TEXT PRIMARY KEY REFERENCES runs(id),
+    attempt INTEGER NOT NULL,
+    ordinal INTEGER NOT NULL,
+    evidence_id TEXT,
+    reviewer TEXT NOT NULL
+);

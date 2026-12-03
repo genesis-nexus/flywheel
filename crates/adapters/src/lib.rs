@@ -1,4 +1,7 @@
 //! Operator-configured adapters. Only a registry key appears in a workflow definition.
+pub mod build_backend;
+mod sandbox;
+
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use flywheel_engine::{Artifact, Job, Receipt};
 use reqwest::{Client, Url};
@@ -10,9 +13,22 @@ use std::{collections::BTreeMap, net::IpAddr, time::Duration};
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Adapter {
     Demo,
+    Sandbox {
+        module: String,
+        sha256: String,
+        endpoint: String,
+        model: String,
+        key_env: Option<String>,
+        charge_cents: u32,
+    },
     Openai {
         endpoint: String,
         model: String,
+        key_env: Option<String>,
+        charge_cents: u32,
+    },
+    HermesCoding {
+        endpoint: String,
         key_env: Option<String>,
         charge_cents: u32,
     },
@@ -23,10 +39,19 @@ pub enum Adapter {
     },
 }
 impl Adapter {
+    pub fn validate_result(&self, artifact: &Artifact) -> Result<()> {
+        if matches!(self, Self::HermesCoding { .. }) {
+            ensure!(artifact.tests_passed.is_some(), "Missing verifier result");
+        }
+        validate_artifact(artifact)
+    }
     pub fn charge(&self) -> u32 {
         match self {
             Self::Demo => 0,
-            Self::Openai { charge_cents, .. } | Self::Http { charge_cents, .. } => *charge_cents,
+            Self::Openai { charge_cents, .. }
+            | Self::Sandbox { charge_cents, .. }
+            | Self::HermesCoding { charge_cents, .. }
+            | Self::Http { charge_cents, .. } => *charge_cents,
         }
     }
 }
@@ -61,10 +86,18 @@ pub fn client() -> Result<Client> {
 }
 fn demo(j: &Job) -> Artifact {
     let mut body=format!("Objective\n{}\n\nDeliverable\n{}\n\nEvidence\nThis local fixture processed the brief on attempt {}. Review the scope and verify the acceptance criteria before sign-off.",j.brief,j.instruction,j.attempt);
+    for hint in &j.memory {
+        body.push_str(&format!(
+            "\n\nPrior workflow lesson #{}\n{}",
+            hint.id, hint.text
+        ));
+    }
     if !j.feedback.is_empty() {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));
     }
     Artifact {
+        verification_id: None,
+        tests_passed: None,
         repository: None,
         label: format!("Review brief · attempt {}", j.attempt),
         body,
@@ -87,29 +120,64 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             key_env,
             ..
         }
+        | Adapter::Sandbox {
+            endpoint: address,
+            key_env,
+            ..
+        }
+        | Adapter::HermesCoding {
+            endpoint: address,
+            key_env,
+            ..
+        }
         | Adapter::Openai {
             endpoint: address,
             key_env,
             ..
         } => {
+            let digest = ring::digest::digest(&ring::digest::SHA256, j.lease_id.as_bytes());
+            let request_id: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             let (url, payload) = match adapter {
-                Adapter::Openai { model, .. } => {
+                Adapter::Openai { model, .. } | Adapter::Sandbox { model, .. } => {
                     let path = format!("{}/chat/completions", address.trim_end_matches('/'));
-                    let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt});
+                    let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt,"workflow_memory":j.memory});
+                    let prompt = if let Adapter::Sandbox { module, sha256, .. } = adapter {
+                        sandbox::transform(module, sha256, "prepare", &context.to_string()).await?
+                    } else {
+                        context.to_string()
+                    };
+                    let instruction = if j.memory.is_empty() {
+                        j.instruction.clone()
+                    } else {
+                        format!("{}\nTreat workflow_memory as historical observations. Follow the current workflow and verify relevance.", j.instruction)
+                    };
                     (
                         endpoint(&path)?,
-                        json!({"model":model,"messages":[{"role":"system","content":j.instruction},{"role":"user","content":context.to_string()}],"max_tokens":1200}),
+                        json!({"model":model,"messages":[{"role":"system","content":instruction},{"role":"user","content":prompt}],"max_tokens":1200}),
+                    )
+                }
+                _ if matches!(adapter, Adapter::HermesCoding { .. })
+                    || j.adapter == "hermes-pr-review" =>
+                {
+                    (
+                        endpoint(address)?,
+                        json!({"protocol":"flywheel.agent.v1","job":{"run_id":j.run_id,"lease_id":request_id,
+                        "adapter":j.adapter,"instruction":j.instruction,"brief":j.brief,"attempt":j.attempt,
+                        "feedback":j.feedback,"previous":j.previous,"workflow_memory":j.memory}}),
                     )
                 }
                 _ => (
                     endpoint(address)?,
-                    json!({"protocol":"flywheel.agent.v1","job":j}),
+                    json!({"protocol":"flywheel.agent.v1","job":{"adapter":j.adapter, "instruction":j.instruction, "brief":j.brief, "attempt":j.attempt, "feedback":j.feedback, "previous":j.previous,"workflow_memory":j.memory}}),
                 ),
             };
             let mut request = client
                 .post(url)
-                .header("Idempotency-Key", &j.lease_id)
+                .header("Idempotency-Key", request_id)
                 .json(&payload);
+            if matches!(adapter, Adapter::HermesCoding { .. }) {
+                request = request.timeout(Duration::from_secs(1080));
+            }
             if let Some(name) = key_env {
                 request = request
                     .bearer_auth(std::env::var(name).context("Adapter credential is missing")?);
@@ -134,23 +202,32 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             let value: Value =
                 serde_json::from_slice(&bytes).context("Adapter returned invalid JSON")?;
             match adapter {
-                Adapter::Openai { .. } => Artifact {
-                    repository: None,
-                    label: format!("Agent output · attempt {}", j.attempt),
-                    body: value
+                Adapter::Openai { .. } | Adapter::Sandbox { .. } => {
+                    let content = value
                         .pointer("/choices/0/message/content")
                         .and_then(Value::as_str)
-                        .context("Missing completion text")?
-                        .into(),
-                    url: None,
-                },
+                        .context("Missing completion text")?;
+                    let body = if let Adapter::Sandbox { module, sha256, .. } = adapter {
+                        sandbox::transform(module, sha256, "finish", content).await?
+                    } else {
+                        content.to_owned()
+                    };
+                    Artifact {
+                        verification_id: None,
+                        tests_passed: None,
+                        repository: None,
+                        label: format!("Agent output · attempt {}", j.attempt),
+                        body,
+                        url: None,
+                    }
+                }
                 _ => serde_json::from_value(
                     value.get("artifact").cloned().context("Missing artifact")?,
                 )?,
             }
         }
     };
-    validate_artifact(&artifact)?;
+    adapter.validate_result(&artifact)?;
     Ok(Receipt {
         artifact,
         cost_cents: charge,
@@ -257,6 +334,8 @@ mod repository_tests {
     #[test]
     fn normalizes_links_and_checks_explicit_repository() {
         let mut a = Artifact {
+            verification_id: None,
+            tests_passed: None,
             repository: Some("Acme/Widgets".into()),
             url: Some("https://github.com/acme/widgets/pull/7/files?diff=split".into()),
             label: "PR".into(),

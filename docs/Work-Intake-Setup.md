@@ -27,7 +27,7 @@ python3 scripts/dev.py --intake-connections ./connections.json
 | Dependabot and code scanning | Give the PAT read access to the corresponding alert type. Select the repository, severity and optional ecosystem for Dependabot or ref, tool and rule for code scanning. Alerts retain their typed IDs and evidence. |
 | GitHub Projects | Allowlist the ProjectV2 node ID and use a token that can read the board and its underlying issues. Select its status field and ready option. Enter additional text, numeric, date, single-select or iteration fields by name. Board drafts enter review. |
 
-Only the configured owners can use a connection. Its audience must cover the run owner, reviewer, admins and users with active grants to that owner's runs. Check the audience in **Preview** before enabling a source. The private network readers use only operator-specified connections. Provider secrets stay out of the run and worker processes.
+Only the configured owners can use a connection. Its audience must cover the run owner and assigned reviewer. Check the audience in **Preview** before enabling a source. The private network readers use only operator-specified connections. Provider secrets stay out of the run and worker processes.
 
 ## Scheduling and admission
 
@@ -61,6 +61,6 @@ The intake smoke test uses a Jira response fixture, an actual Flywheel hub and a
 | Blocked | A task is on hold, its source paused before launch, dispatch failed, or the engine reported failure, rejection or a budget limit. |
 | Done | The hub recorded completion of the workflow, including its configured gates. |
 
-Open a card to inspect its source, current step and latest artifact. Owners can launch or skip reviewable briefs and record or release a pre-launch hold. A hold covers matching observations of the same build input across that workflow family. Release restores the normal intake rule. An assigned reviewer can approve, request changes or reject a run from its card. The hub validates the step and attempt at decision time. Skipped, combined and out-of-scope observations are available through **Include inactive**.
+Open a card to inspect its source, current step and latest artifact. Owners can launch or skip reviewable briefs and record or release a pre-launch hold. A hold covers matching observations of the same build input across that workflow family. Release restores the normal intake rule. An owner who is also the assigned reviewer can decide from the card. Other assigned reviewers use Approvals. The hub validates the step and attempt at decision time. Skipped, combined and out-of-scope observations are available through **Include inactive**.
 
-Issues and Projects can observe the same task. The board uses the same identity as launch admission so a single build has a single card. When rebuild-on-change is enabled, each distinct build input retains its own revision and run result. The board reads existing history on first load. Owners can see their source candidates, and other users see admitted runs according to the hub's reviewer, administrator and read grants.
+Issues and Projects can observe the same task. The board uses the same identity as launch admission so a single build has a single card. When rebuild-on-change is enabled, each distinct build input retains its own revision and run result. The board reads existing history on first load. The signed-in owner sees their source candidates and admitted runs.

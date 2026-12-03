@@ -33,8 +33,8 @@ def verify(project_root, local, hub, tokens):
         for runtime in ("hermes", "pi", "opencode", "demo"):
             picker.select_option(runtime)
             expect(picker).to_have_value(runtime)
-        editor.get_by_label("Managed prompt").select_option(label="Release summary · v1")
-        editor.get_by_label("Review checklist · v1").check()
+        editor.get_by_label("Managed prompt").select_option(label="Release summary (v1)")
+        editor.get_by_label("Review checklist (v1)").check()
         editor.get_by_label("Workflow name", exact=True).fill("Browser verification")
         rows = editor.locator(".design-step")
         editor.locator("button[data-kind=agent]").drag_to(rows.nth(1), target_position={"x": 40, "y": 2})
@@ -43,9 +43,12 @@ def verify(project_root, local, hub, tokens):
         editor.locator("button[data-move='1']").drag_to(rows.last, target_position={"x": 40, "y": 48})
         expect(rows.last).to_contain_text("Prepare release memo")
         editor.get_by_role("button", name="Move step 4 up", exact=True).click()
+        editor.get_by_text("Workflow settings", exact=True).click()
+        editor.get_by_label("Workflow memory", exact=True).select_option("on")
         editor.get_by_role("button", name="JSON", exact=True).click()
         definition = json.loads(editor.get_by_label("Workflow definition").input_value())
         assert [s["kind"] for s in definition["steps"]] == ["agent", "evaluate", "agent", "approval"]
+        assert definition["memory"] is True
         assert definition["steps"][0]["prompt"]
         assert definition["steps"][0]["skills"] == ["skill-review-v1"]
         assert definition["steps"][definition["rework_from"]]["name"] == "Prepare change proposal"
@@ -74,9 +77,11 @@ def verify(project_root, local, hub, tokens):
         reviewer.goto(hub + "/#token=" + tokens["reviewer"])
         expect(reviewer.get_by_role("button", name="Outcomes", exact=True)).to_be_visible()
         reviewer.goto(hub + "/#/outcomes/example/widgets/pull/7")
-        reviewer.get_by_role("button", name="View evidence").click()
+        expect(reviewer.locator(".outcome-empty")).to_be_visible()
+        reviewer.goto(hub + "/#/approvals")
+        reviewer.get_by_role("button", name="Review outcome").first.click()
         reviewer.get_by_role("button", name="Approve", exact=True).click()
-        expect(reviewer.locator(".detail .pill")).to_have_text("Completed")
+        expect(reviewer.locator("#modal")).not_to_be_visible()
 
         stranger = browser.new_page()
         stranger.goto(hub + "/#token=" + tokens["stranger"])
@@ -84,6 +89,10 @@ def verify(project_root, local, hub, tokens):
         stranger.goto(hub + "/#/outcomes/example/widgets/pull/7")
         expect(stranger.locator(".outcome-empty")).to_be_visible()
         expect(stranger.locator(".outcome-row")).to_have_count(0)
+
+        editor.set_viewport_size({"width": 820, "height": 900})
+        expect(editor.get_by_role("button", name="Workspace account")).to_be_in_viewport()
+        assert editor.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
         editor.set_viewport_size({"width": 390, "height": 844})
         editor.get_by_role("button", name="Outcomes", exact=True).click()

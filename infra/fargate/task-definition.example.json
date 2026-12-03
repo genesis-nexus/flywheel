@@ -23,6 +23,10 @@
         {
           "name": "FLYWHEEL_WORKER_TOKEN",
           "valueFrom": "REPLACE_WITH_OWNER_CLOUD_TOKEN_SECRET_ARN"
+        },
+        {
+          "name": "FLYWHEEL_MODEL_KEY",
+          "valueFrom": "REPLACE_WITH_SCOPED_MODEL_KEY_SECRET_ARN"
         }
       ],
       "logConfiguration": {
@@ -31,6 +35,15 @@
           "awslogs-group": "/flywheel/workers",
           "awslogs-region": "REPLACE_WITH_REGION",
           "awslogs-stream-prefix": "task"
+        }
+      },
+      "user": "65532:65532",
+      "linuxParameters": {
+        "initProcessEnabled": true,
+        "capabilities": {
+          "drop": [
+            "ALL"
+          ]
         }
       }
     }

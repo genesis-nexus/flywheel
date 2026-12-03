@@ -1,5 +1,9 @@
+#[path = "identity/mod.rs"]
+mod identity;
+#[path = "pilot.rs"]
+pub(crate) mod pilot;
 use crate::{
-    config::{matches_token, Config, Role, User},
+    config::{matches_token, Config, User},
     local,
     store::{Review, Store},
 };
@@ -11,7 +15,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use flywheel_adapters::{client, execute, validate_artifact};
+use flywheel_adapters::validate_artifact;
 use flywheel_engine::{Job, Receipt, Run, Step, Workflow};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -32,6 +36,7 @@ pub fn now() -> u64 {
 }
 #[derive(Clone)]
 pub struct Hub {
+    pub memory: Option<crate::memory::Broker>,
     pub store: Arc<Store>,
     pub config: Arc<Config>,
 }
@@ -79,6 +84,7 @@ fn principal<'a>(
                 u.worker_token
                     .iter()
                     .chain(u.cloud_token.iter())
+                    .chain(u.central_token.iter())
                     .any(|t| matches_token(t, token))
             } else {
                 matches_token(&u.token, token)
@@ -97,6 +103,12 @@ fn worker_target(u: &User, headers: &HeaderMap) -> String {
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "))
         .unwrap_or("");
+    if u.central_token
+        .as_ref()
+        .is_some_and(|t| matches_token(t, token))
+    {
+        return "central".into();
+    }
     let pool = if u
         .cloud_token
         .as_ref()
@@ -118,6 +130,10 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/designer.js"),
         ),
+        "coding.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/coding.js"),
+        ),
         "outcomes.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/outcomes.js"),
@@ -129,10 +145,6 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
         "interface.woff2" => (
             "font/woff2",
             include_bytes!("../../../ui/assets/interface.woff2"),
-        ),
-        "editorial.woff2" => (
-            "font/woff2",
-            include_bytes!("../../../ui/assets/editorial.woff2"),
         ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
@@ -170,10 +182,12 @@ pub fn ui(mode: &'static str) -> Router {
 }
 async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
-    let runs = h
-        .store
-        .list(&u.id, u.role == Role::Admin, &u.read_owners)
-        .map_err(db_error)?;
+    let history = h.store.history(&u.id, None).map_err(db_error)?;
+    let approvals = if u.role.review() {
+        h.store.approvals(&u.id).map_err(db_error)?
+    } else {
+        Vec::new()
+    };
     let users = h
         .config
         .users
@@ -181,16 +195,45 @@ async fn state(State(h): State<Hub>, headers: HeaderMap) -> Api<Value> {
         .filter(|v| v.role.review())
         .map(|v| v.id.as_str())
         .collect::<Vec<_>>();
-    let adapters = h
+    let mut adapters = h
         .config
         .adapters
         .iter()
-        .map(|(id, a)| (id, a.charge()))
+        .map(|(id, a)| (id.clone(), a.charge()))
         .collect::<std::collections::BTreeMap<_, _>>();
+    let profile: Option<Value> = env::var_os("FLYWHEEL_BUILD_PROFILE")
+        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let mut templates = h.store.templates().map_err(db_error)?;
+    if let Some(p) = profile.filter(|p| p["enabled"] == true && p["principal"] == u.id) {
+        adapters.insert(
+            "pilot-native".into(),
+            serde_json::from_value(p["budget_cents"].clone()).map_err(bad)?,
+        );
+    } else {
+        templates.retain(|t| {
+            !t.workflow
+                .steps
+                .iter()
+                .any(|s| matches!(s,Step::Agent{adapter,..} if adapter=="pilot-native"))
+        });
+    }
     Ok(Json(
-        json!({"user":{"id":u.id,"role":u.role,"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
-        "templates":h.store.templates().map_err(db_error)?,"runs":runs,"reviewers":users,"adapters":adapters}),
+        json!({"user":{"id":u.id,"role":u.role,"has_central":u.central_token.is_some(),"has_runner":u.worker_token.is_some(),"has_cloud":u.cloud_token.is_some(),"budget_cents":u.budget_cents},
+        "memory_available":h.memory.is_some(),"templates":templates,"runs":history["runs"],"before":history["before"],"approvals":approvals,"reviewers":users,"adapters":adapters}),
     ))
+}
+#[derive(Deserialize)]
+struct HistoryPage {
+    before: Option<i64>,
+}
+async fn history(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Query(page): Query<HistoryPage>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    Ok(Json(h.store.history(&u.id, page.before).map_err(db_error)?))
 }
 async fn outcomes(
     State(h): State<Hub>,
@@ -199,11 +242,51 @@ async fn outcomes(
 ) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
     filter.validate().map_err(bad)?;
-    let rows = h
-        .store
-        .outcomes(&u.id, u.role == Role::Admin, &u.read_owners, &filter)
-        .map_err(db_error)?;
+    let rows = h.store.outcomes(&u.id, &filter).map_err(db_error)?;
     Ok(Json(rows))
+}
+#[derive(Deserialize)]
+struct MemoryPage {
+    lesson: Option<i64>,
+    before: Option<i64>,
+}
+async fn lessons(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(template): Path<String>,
+    Query(q): Query<MemoryPage>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    let broker = h.memory.as_ref().ok_or_else(memory_unavailable)?;
+    Ok(Json(
+        broker
+            .call(
+                "list",
+                json!({"owner":u.id,"workflow":template,"before":q.before,"lesson":q.lesson}),
+            )
+            .await
+            .map_err(|_| memory_unavailable())?,
+    ))
+}
+async fn retire(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path((template, id)): Path<(String, i64)>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, false)?;
+    let broker = h.memory.as_ref().ok_or_else(memory_unavailable)?;
+    Ok(Json(
+        broker
+            .call("retire", json!({"owner":u.id,"workflow":template,"id":id}))
+            .await
+            .map_err(|_| memory_unavailable())?,
+    ))
+}
+fn memory_unavailable() -> ApiError {
+    ApiError(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Workflow memory unavailable".into(),
+    )
 }
 async fn resources(
     State(h): State<Hub>,
@@ -255,7 +338,7 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         return Err(denied());
     }
     let target = match l.target.as_str() {
-        "central" => "central".to_string(),
+        "central" if u.central_token.is_some() => "central".to_string(),
         "fargate" if u.cloud_token.is_some() => format!("fargate/{}", u.id),
         "local" if u.worker_token.is_some() => format!("local/{}", u.id),
         _ => return Err(bad("Unavailable runner target")),
@@ -280,7 +363,17 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
             return Err(bad("Runtime overrides require an agent step"));
         };
+        let protected = matches!(adapter.as_str(), "hermes-coding" | "hermes-pr-review");
+        if protected && runtime != *adapter {
+            return Err(bad("The Hermes workflow requires its configured runtime"));
+        }
         *adapter = runtime;
+    }
+    if w.steps
+        .iter()
+        .any(|s| matches!(s,Step::Agent{adapter,..} if adapter=="pilot-native"))
+    {
+        return pilot::launch_build(&h, u, &l.brief, &l.reviewer, target, w, l.template_id);
     }
     for step in &w.steps {
         if let Step::Agent {
@@ -309,58 +402,55 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
 }
 async fn detail(State(h): State<Hub>, headers: HeaderMap, Path(id): Path<String>) -> Api<Run> {
     let u = principal(&h, &headers, false)?;
-    let r = h.store.get(&id).map_err(|_| unavailable())?;
-    if u.role != Role::Admin
-        && u.id != r.owner
-        && u.id != r.reviewer
-        && !u.read_owners.contains(&r.owner)
-    {
+    let r = identity::scoped_run(&h, &id, &u.id, false, None).map_err(|_| unavailable())?;
+    Ok(Json(r))
+}
+#[derive(Deserialize)]
+struct StopCoding {
+    attempt: u8,
+}
+async fn stop_coding(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(command): Json<StopCoding>,
+) -> Api<Run> {
+    let u = principal(&h, &headers, false)?;
+    let run = h.store.get(&id).map_err(|_| unavailable())?;
+    if run.owner != u.id {
         return Err(unavailable());
     }
-    Ok(Json(r))
+    Ok(Json(
+        h.store
+            .stop_coding(&id, now(), &u.id, command.attempt)
+            .map_err(conflict)?,
+    ))
 }
 async fn decide(
     State(h): State<Hub>,
     headers: HeaderMap,
     Path(id): Path<String>,
     Json(d): Json<Review>,
-) -> Api<Run> {
+) -> Api<Value> {
     let u = principal(&h, &headers, false)?;
-    let r = h.store.get(&id).map_err(|_| unavailable())?;
+    let r = identity::scoped_run(&h, &id, &u.id, true, None).map_err(|_| unavailable())?;
     if r.reviewer != u.id || !u.role.review() {
         return Err(denied());
     }
-    Ok(Json(
-        h.store.decide(&id, now(), &u.id, d).map_err(conflict)?,
-    ))
+    if h.store.build_for_run(&id).map_err(db_error)? {
+        return Err(conflict("Use the revision-bound build decision"));
+    }
+    let updated = h.store.decide(&id, now(), &u.id, d).map_err(conflict)?;
+    Ok(Json(if updated.owner == u.id {
+        json!(updated)
+    } else {
+        json!({"accepted":true,"status":updated.status})
+    }))
 }
 #[derive(Deserialize)]
 struct Capabilities {
     adapters: Vec<String>,
     run_id: Option<String>,
-}
-impl Hub {
-    fn claim(
-        &self,
-        target: &str,
-        run_id: Option<&str>,
-        available: impl Fn(&str) -> bool,
-    ) -> Result<Option<Job>> {
-        self.store.claim(
-            target,
-            run_id,
-            now(),
-            |id| {
-                self.config
-                    .users
-                    .iter()
-                    .find(|u| u.id == id)
-                    .map(|u| u.budget_cents as u64)
-                    .unwrap_or(0)
-            },
-            available,
-        )
-    }
 }
 async fn claim(
     State(h): State<Hub>,
@@ -368,12 +458,18 @@ async fn claim(
     Json(c): Json<Capabilities>,
 ) -> Api<Option<Job>> {
     let u = principal(&h, &headers, true)?;
-    Ok(Json(
-        h.claim(&worker_target(u, &headers), c.run_id.as_deref(), |id| {
-            c.adapters.iter().any(|a| a == id)
-        })
-        .map_err(db_error)?,
-    ))
+    let target = worker_target(u, &headers);
+    let accepts = |id: &str| c.adapters.iter().any(|a| a == id);
+    let mut job = h
+        .store
+        .claim(&target, u, c.run_id.as_deref(), now(), accepts)
+        .map_err(db_error)?;
+    if let (Some(broker), Some(lease)) = (&h.memory, &mut job) {
+        if broker.enrich(lease, &h.store).await.is_err() {
+            eprintln!("Workflow memory unavailable for this claim");
+        }
+    }
+    Ok(Json(job))
 }
 #[derive(Serialize, Deserialize)]
 pub struct Finish {
@@ -388,22 +484,23 @@ async fn finish(
 ) -> Api<Value> {
     let u = principal(&h, &headers, true)?;
     let target = worker_target(u, &headers);
-    let run = h.store.get(&id).map_err(|_| unavailable())?;
-    if run.target != target {
-        return Err(denied());
-    }
+    let run =
+        identity::scoped_run(&h, &id, &u.id, false, Some(&target)).map_err(|_| unavailable())?;
     let out = match f.result {
         Ok(mut r) => {
-            validate_artifact(&r.artifact).map_err(bad)?;
             let Some(Step::Agent { adapter, .. }) = run.workflow.steps.get(run.cursor) else {
                 return Err(conflict("Inactive step"));
             };
-            r.cost_cents = h
+            if adapter == "hermes-coding" && r.artifact.tests_passed.is_none() {
+                return Err(bad("Missing verifier result"));
+            }
+            let adapter = h
                 .config
                 .adapters
                 .get(adapter)
-                .ok_or_else(|| bad("Unknown adapter"))?
-                .charge();
+                .ok_or_else(|| bad("Unknown adapter"))?;
+            validate_artifact(&r.artifact).map_err(bad)?;
+            r.cost_cents = adapter.charge();
             Ok(r)
         }
         Err(s) => Err(s.chars().take(300).collect()),
@@ -413,39 +510,36 @@ async fn finish(
         .map_err(conflict)?;
     Ok(Json(json!({"accepted":true})))
 }
+#[derive(Deserialize)]
+struct Heartbeat {
+    lease_id: String,
+}
+async fn renew(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(beat): Json<Heartbeat>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, true)?;
+    let target = worker_target(u, &headers);
+    identity::scoped_run(&h, &id, &u.id, false, Some(&target)).map_err(|_| unavailable())?;
+    h.store
+        .renew(&id, &target, now(), &beat.lease_id)
+        .map_err(conflict)?;
+    Ok(Json(json!({"renewed":true})))
+}
 async fn demand(State(h): State<Hub>, headers: HeaderMap) -> Api<Vec<Value>> {
     let u = principal(&h, &headers, true)?;
     Ok(Json(
         h.store
-            .demand(&worker_target(u, &headers))
+            .demand(&worker_target(u, &headers), u)
             .map_err(db_error)?,
     ))
-}
-async fn central_runner(h: Hub, client: reqwest::Client) {
-    loop {
-        match h.claim("central", None, |id| h.config.adapters.contains_key(id)) {
-            Ok(Some(job)) => {
-                let out = execute(&client, &h.config.adapters, &job)
-                    .await
-                    .map_err(|e| e.to_string());
-                if let Err(e) = h
-                    .store
-                    .finish(&job.run_id, "central", now(), &job.lease_id, out)
-                {
-                    eprintln!("Receipt could not be committed: {e}");
-                }
-            }
-            Ok(None) => tokio::time::sleep(Duration::from_millis(400)).await,
-            Err(e) => {
-                eprintln!("Queue unavailable: {e}");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    }
 }
 pub async fn start() -> Result<()> {
     let mode = env::args().nth(1).unwrap_or_default();
     let (router, default) = match mode.as_str() {
+        "runtime" => return local::runtime().await,
         "task" => return local::task().await,
         "hub" => {
             let cfg = Config::load()?;
@@ -456,6 +550,7 @@ pub async fn start() -> Result<()> {
                 std::fs::create_dir_all(parent)?
             }
             let h = Hub {
+                memory: crate::memory::Broker::configured()?,
                 store: Arc::new(Store::open(&path)?),
                 config: Arc::new(cfg),
             };
@@ -468,23 +563,27 @@ pub async fn start() -> Result<()> {
                     tokio::time::sleep(Duration::from_secs(5)).await
                 }
             });
-            tokio::spawn(central_runner(h.clone(), client()?));
             let api = Router::new()
                 .route("/api/state", get(state))
                 .route("/api/resources", get(resources).post(save_resource))
+                .route("/api/memory/{template}", get(lessons))
+                .route("/api/memory/{template}/{id}/retire", post(retire))
                 .route("/api/outcomes", get(outcomes))
                 .route("/api/templates", post(import))
-                .route("/api/runs", post(launch))
+                .route("/api/runs", get(history).post(launch))
                 .route("/api/runs/{id}", get(detail))
+                .route("/api/runs/{id}/stop", post(stop_coding))
                 .route("/api/runs/{id}/decision", post(decide))
+                .merge(pilot::routes())
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))
-                .route("/api/worker/{id}/finish", post(finish))
-                .with_state(h);
+                .route("/api/worker/{id}/renew", post(renew))
+                .route("/api/worker/{id}/finish", post(finish));
+            let api=identity::configure(api,&h)?.with_state(h);
             (ui("Central").merge(api), "127.0.0.1:7400")
         }
         "local" => (ui("Local").merge(local::routes()?), "127.0.0.1:7401"),
-        _ => anyhow::bail!("Usage: flywheel hub | flywheel local | flywheel task (see README.md)"),
+        _ => anyhow::bail!("Usage: flywheel hub | flywheel local | flywheel runtime | flywheel task (see README.md)"),
     };
     let addr: SocketAddr = env::var("FLYWHEEL_BIND")
         .unwrap_or_else(|_| default.into())

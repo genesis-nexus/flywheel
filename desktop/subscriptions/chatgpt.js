@@ -1,0 +1,183 @@
+const crypto = require('node:crypto');
+const http = require('node:http');
+const {messageText} = require('./bridge');
+
+const issuer = 'https://auth.openai.com';
+const resource = 'https://api.openai.com/v1';
+const usageScope = 'chatgpt.tokens.use.direct';
+const random = () => crypto.randomBytes(32).toString('base64url');
+
+async function request(url, options = {}) {
+  const response = await fetch(url, {signal:AbortSignal.timeout(30000), ...options, redirect:'error'});
+  if (!response.ok) throw Object.assign(new Error('OpenAI declined the request (' + response.status + ').'), {status:response.status});
+  return response;
+}
+
+function identity(token, keys, client, nonce) {
+  if (typeof token !== 'string' || token.length > 65536) throw new Error('Invalid OpenAI identity');
+  const parts = token.split('.');
+  if (parts.length !== 3) throw new Error('Invalid OpenAI identity');
+  const [header, claims] = parts.slice(0,2).map(s => JSON.parse(Buffer.from(s, 'base64url')));
+  const matching = keys.filter(k => k.kid === header.kid && k.kty === 'RSA' && (!k.use || k.use === 'sig') &&
+    (!k.alg || k.alg === 'RS256') && (!k.key_ops || k.key_ops.includes('verify')));
+  if (!header.kid || header.alg !== 'RS256' || header.crit || matching.length !== 1 ||
+      !crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]),
+        crypto.createPublicKey({key:matching[0], format:'jwk'}), Buffer.from(parts[2],'base64url')))
+    throw new Error('Invalid OpenAI signature');
+  const now = Date.now() / 1000;
+  const aud = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+  if (claims.iss !== issuer || !aud.includes(client) || ((aud.length > 1 || claims.azp) && claims.azp !== client) ||
+      !Number.isFinite(claims.exp) || claims.exp <= now || !Number.isFinite(claims.iat) || claims.iat > now + 5 ||
+      (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > now + 5)) ||
+      claims.nonce !== nonce || typeof claims.sub !== 'string' || !claims.sub)
+    throw new Error('Invalid OpenAI identity claims');
+  return claims.sub;
+}
+
+async function grant(params) {
+  return (await request(issuer + '/api/accounts/oauth/token', {method:'POST',
+    body:new URLSearchParams({...params, resource})})).json();
+}
+
+function credential(data, previous = {}) {
+  const scope = data.scope ?? previous.scope ?? '';
+  if (!scope.split(' ').includes(usageScope) || !scope.split(' ').includes('resource.invoke') ||
+      !data.access_token || data.token_type?.toLowerCase() !== 'bearer' ||
+      !Number.isFinite(data.expires_in) || data.expires_in <= 0)
+    throw new Error('ChatGPT plan usage was not granted. Reconnect and choose an eligible account.');
+  return {...previous, scope, access:data.access_token, refresh:data.refresh_token || previous.refresh,
+    expiry:Date.now() + data.expires_in * 1000};
+}
+
+async function signIn(ctx, openBrowser, existing) {
+  let host = ctx.globalState.get('chatgptHost');
+  if (!host) {
+    host = 'urn:uuid:' + crypto.randomUUID();
+    await ctx.globalState.update('chatgptHost', host);
+  }
+  const state = random(), nonce = random(), verifier = random();
+  let done;
+  const result = new Promise(resolve => { done = resolve; });
+  const server = http.createServer((req,res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (req.method !== 'GET' || url.pathname !== '/auth/callback' || url.searchParams.get('state') !== state) {
+      res.writeHead(400); return res.end('Invalid sign-in request.');
+    }
+    res.writeHead(200, {'Content-Type':'text/plain', 'Cache-Control':'no-store', 'Referrer-Policy':'no-referrer'});
+    res.end('Return to Flywheel in VS Code to check the connection.');
+    done(url.searchParams);
+  });
+  await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
+  const redirect = 'http://127.0.0.1:' + server.address().port + '/auth/callback';
+  const timer = setTimeout(() => done(null), 180000);
+  try {
+    const priorClient = ctx.globalState.get('chatgptRegistration');
+    const params = new URLSearchParams({client_id:priorClient || 'dynamic_agent_client',
+      ext_agent_host_id:host, response_type:'code', redirect_uri:redirect,
+      scope:'openid profile email offline_access resource.invoke ' + usageScope, resource, state, nonce,
+      code_challenge_method:'S256', code_challenge:crypto.createHash('sha256').update(verifier).digest('base64url')});
+    if (!priorClient) params.set('agent_name_hint','Flywheel');
+    if (priorClient && existing?.id && priorClient === existing.client) params.set('id_token_hint',existing.id);
+    if (!await openBrowser(issuer + '/api/accounts/authorize?' + params)) throw new Error('Could not open ChatGPT sign-in.');
+    const callback = await result;
+    if (!callback || callback.has('error') || !callback.get('code')) throw new Error('ChatGPT sign-in expired or was declined.');
+    const client = callback.get('client_id') || priorClient;
+    if (!client || client === 'dynamic_agent_client' || (priorClient && client !== priorClient))
+      throw new Error('ChatGPT returned a different registration.');
+    await ctx.globalState.update('chatgptRegistration', client);
+    const data = await grant({grant_type:'authorization_code', client_id:client,
+      code:callback.get('code'), code_verifier:verifier, redirect_uri:redirect});
+    const jwks = await (await request(issuer + '/.well-known/jwks.json')).json();
+    const subject = identity(data.id_token, jwks.keys, client, nonce);
+    if (existing?.client === client && existing.subject !== subject) throw new Error('ChatGPT account changed.');
+    const saved = {...credential(data), client, subject, id:data.id_token};
+    await ctx.secrets.store('chatgpt', JSON.stringify(saved));
+    return saved;
+  } finally {
+    clearTimeout(timer); server.close(); server.closeAllConnections();
+  }
+}
+
+function responsesInput(body) {
+  const input = [];
+  const instructions = [];
+  const tools = (body.tools || []).map(({function:f}) => ({type:'function', name:f.name,
+    description:f.description || f.name, parameters:f.parameters || {type:'object'}, strict:false}));
+  if (tools.length) input.push({type:'additional_tools', role:'developer', tools});
+  for (const m of body.messages) {
+    const content = messageText(m.content);
+    if (m.role === 'system' || m.role === 'developer') instructions.push(content);
+    else if (m.role === 'tool') input.push({type:'function_call_output',call_id:m.tool_call_id,output:content});
+    else {
+      if (content) input.push({role:m.role,content});
+      for (const call of m.tool_calls || []) input.push({type:'function_call',call_id:call.id,
+        name:call.function.name, arguments:call.function.arguments});
+    }
+  }
+  return {model:body.model, store:false, stream:true, instructions:instructions.join('\n\n'), input};
+}
+
+async function completed(body) {
+  let tail = '';
+  const decoder = new TextDecoder();
+  for await (const bytes of body) {
+    tail += decoder.decode(bytes, {stream:true});
+    if (tail.length > 8 * 1024 * 1024) throw new Error('Provider response exceeded limit');
+    let newline;
+    while ((newline = tail.indexOf('\n')) !== -1) {
+      const line = tail.slice(0, newline).trimEnd();
+      tail = tail.slice(newline + 1);
+      if (!line.startsWith('data:')) continue;
+      const payload = line.slice(5).trim();
+      if (payload === '[DONE]') break;
+      const event = JSON.parse(payload);
+      if (['response.failed','response.incomplete','error'].includes(event.type)) throw new Error('Inference failed');
+      if (event.type !== 'response.completed') continue;
+      const content = [], calls = [];
+      for (const item of event.response.output) {
+        if (item.type === 'message')
+          for (const part of item.content) if (part.type === 'output_text' || part.type === 'refusal') content.push(part.text || part.refusal);
+        if (item.type === 'function_call') calls.push({id:item.call_id, type:'function',
+          function:{name:item.name, arguments:item.arguments}});
+      }
+      if (!content.length && !calls.length) throw new Error('Empty ChatGPT response');
+      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls})};
+    }
+  }
+  throw new Error('ChatGPT stream ended before completion');
+}
+
+async function connect(ctx, openBrowser) {
+  let saved = JSON.parse(await ctx.secrets.get('chatgpt') || 'null');
+  if (!saved || (saved.expiry <= Date.now() && !saved.refresh)) saved = await signIn(ctx, openBrowser, saved);
+  let refreshing;
+  async function token() {
+    if (saved.expiry > Date.now() + 30000) return saved.access;
+    if (!refreshing) refreshing = (async () => {
+      const data = await grant({grant_type:'refresh_token', client_id:saved.client, refresh_token:saved.refresh});
+      const updated = credential(data,saved);
+      await ctx.secrets.store('chatgpt', JSON.stringify(updated));
+      saved = updated;
+      return saved.access;
+    })().finally(() => { refreshing = undefined; });
+    return refreshing;
+  }
+  const headers = async () => ({Authorization:'Bearer ' + await token()});
+  async function models() {
+    const res = await request(resource + '/models', {headers:await headers()});
+    return (await res.json()).models.filter(m => m.visibility === 'list').map(m => ({label:m.display_name, id:m.slug}));
+  }
+  let catalog;
+  try { catalog = await models(); }
+  catch (err) {
+    if (![400,401,403].includes(err.status)) throw err;
+    saved = await signIn(ctx, openBrowser, saved);
+    catalog = await models();
+  }
+  return {models:catalog, complete:async (body,signal) => {
+    const res = await request(resource + '/responses', {method:'POST', headers:{...await headers(), 'Content-Type':'application/json'},
+      signal, body:JSON.stringify(responsesInput(body))});
+    return completed(res.body);
+  }};
+}
+module.exports = {connect, identity, responsesInput, completed, credential};

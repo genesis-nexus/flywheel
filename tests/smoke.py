@@ -1,10 +1,12 @@
 """Black-box test of the built binary. No dependency beyond Python's standard library."""
 
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -71,10 +73,17 @@ class Model(BaseHTTPRequestHandler):
             assert payload["model"] == "hermes-agent"
             instruction = payload["messages"][0]["content"]
             body = {"choices": [{"message": {"content": "Hermes test runtime\\n" + instruction}}]}
+        elif self.path == "/coding":
+            brief = payload["job"]["brief"]
+            artifact = {"label": "Independent check", "body": brief, "url": None}
+            if brief != "omit result":
+                artifact["tests_passed"] = brief == "good patch"
+            body = {"artifact": artifact}
         elif self.path in ("/pi", "/opencode"):
             runtime = self.path[1:]
             job = payload["job"]
             assert payload["protocol"] == "flywheel.agent.v1" and job["adapter"] == runtime
+            assert "lease_id" not in job and "run_id" not in job
             body = {"artifact": {"label": runtime + " runtime evidence", "body": job["instruction"], "url": None}}
         elif self.path == "/v1/chat/completions":
             assert (
@@ -165,6 +174,9 @@ def main():
                 "stranger",
                 "worker",
                 "cloud",
+                "central",
+                "other-worker",
+                "admin-worker",
                 "admin",
             )
         }
@@ -188,8 +200,23 @@ def main():
             },
         }
         adapters["hermes"] = dict(adapters["model"], endpoint=origin + "/hermes/v1", model="hermes-agent", charge_cents=0)
+        adapters["hermes-coding"] = dict(adapters["custom"], type="hermes_coding",
+                                        endpoint=origin + "/coding", charge_cents=0)
         for runtime in ("pi", "opencode"):
             adapters[runtime] = dict(adapters["custom"], endpoint=origin + "/" + runtime, charge_cents=0)
+        sandbox = json.loads((ROOT / "runtime/adapters.json").read_text())["sandbox-model"]
+        adapters["sandbox-model"] = dict(sandbox, module=str(ROOT/"runtime/text-agent.wasm"),
+                                          endpoint=origin+"/v1", model="test-model",
+                                          key_env="TEST_MODEL_KEY", charge_cents=0)
+        # A valid module with an unbounded prepare phase exercises the supervisor's wall deadline.
+        spin = root / "spin.wasm"
+        reference = (ROOT / "runtime/text-agent.wasm").read_bytes()
+        straight = bytes.fromhex("0a0b02040020000b040020000b")
+        forever = bytes.fromhex("0a1002090003400c000b20000b040020000b")
+        assert reference.endswith(straight)
+        spin.write_bytes(reference[:-len(straight)] + forever)
+        adapters["deadline"] = dict(adapters["sandbox-model"], module=str(spin),
+                                    sha256=hashlib.sha256(spin.read_bytes()).hexdigest())
         users = [
             {"id": k, "role": role, "token": tokens[k], "budget_cents": 7}
             for k, role in [
@@ -200,8 +227,11 @@ def main():
                 ("admin", "admin"),
             ]
         ]
-        users[0].update(worker_token=tokens["worker"], cloud_token=tokens["cloud"])
+        users[0].update(worker_token=tokens["worker"], cloud_token=tokens["cloud"], central_token=tokens["central"])
+        users[0]["max_active_steps"] = 1
+        users[3]["central_token"] = tokens["other-worker"]
         users[2]["read_owners"] = ["editor"]
+        users[4].update(budget_cents=100, central_token=tokens["admin-worker"])
         (root / "config.json").write_text(
             json.dumps({"users": users, "adapters": adapters})
         )
@@ -213,6 +243,7 @@ def main():
             FLYWHEEL_CENTRAL_URL=hub,
             FLYWHEEL_LOCAL_ADAPTERS=str(root / "registry.json"),
             TEST_MODEL_KEY="fixture-secret",
+            FLYWHEEL_NODE=shutil.which("node") or "node",
         )
         procs = []
 
@@ -232,6 +263,8 @@ def main():
         def at(r, s):
             def check():
                 value = get(r)
+                if value["status"] in ("failed", "budget_blocked") and value["status"] != s:
+                    raise AssertionError((value["workflow"]["steps"][0]["adapter"], value["events"][-1]["message"]))
                 return value if value["status"] == s else None
 
             return wait(check)
@@ -268,17 +301,38 @@ def main():
             start(
                 "local",
                 FLYWHEEL_BIND=f"127.0.0.1:{local_port}",
-                FLYWHEEL_WORKER_TOKEN=tokens["worker"],
             )
             wait(lambda: api(local, "/mode", ""))
             wait(lambda: api(hub, "/mode", ""))
             api(hub, "/api/state", "invalid", status=401)
             api(hub, "/api/worker/claim", tokens["editor"], {"adapters": ["demo"]}, 401)
-            r = at(launch("delivery", "local"), "review")
+            queued = launch("delivery")
+            sibling = launch("delivery", "local")
+            cap = {"adapters": ["demo"], "run_id": queued["id"]}
+            assert api(hub, "/api/worker/demand", tokens["other-worker"]) == []
+            assert api(hub, "/api/worker/claim", tokens["other-worker"], cap) is None
+            lease = api(hub, "/api/worker/claim", tokens["central"], cap)
+            assert lease["run_id"] == queued["id"]
+            assert api(hub, "/api/worker/demand", tokens["worker"]) == []
+            assert api(hub, "/api/worker/claim", tokens["worker"], dict(cap, run_id=sibling["id"])) is None
+            receipt = {"lease_id": lease["lease_id"], "result": {"Err": "Fixture finished"}}
+            path = "/api/worker/" + queued["id"] + "/finish"
+            api(hub, path, tokens["other-worker"], receipt, 404)
+            api(hub, path, tokens["central"], receipt)
+            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["worker"])
+            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["central"])
+            r = at(sibling, "review")
             api(hub, "/api/runs/" + r["id"], tokens["stranger"], status=404)
-            assert (
-                api(hub, "/api/runs/" + r["id"], tokens["viewer"])["owner"] == "editor"
-            )
+            for base in (local, hub):
+                for user in ("viewer", "admin", "reviewer", "stranger"):
+                    api(base, "/api/runs/" + r["id"], tokens[user], status=404)
+                    assert api(base, "/api/runs", tokens[user])["runs"] == []
+                    state = api(base, "/api/state", tokens[user])
+                    assert state["runs"] == []
+                    assert bool(state["approvals"]) == (user == "reviewer")
+            assert api(hub, "/api/worker/demand", tokens["other-worker"]) == []
+            assert api(hub, "/api/worker/claim", tokens["other-worker"],
+                       {"adapters":["demo"], "run_id":r["id"]}) is None
             api(
                 hub,
                 "/api/runs/" + r["id"] + "/decision",
@@ -304,13 +358,19 @@ def main():
             api(hub, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"1":"demo"}), 400)
             api(hub, "/api/runs", tokens["editor"], launch_args, 400)
             api(hub, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":"custom"}), 400)
-            for runtime in ("hermes", "pi", "opencode"):
+            for runtime in ("hermes", "pi", "opencode", "sandbox-model"):
                 changed = api(local, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":runtime}))
                 recorded = at(changed, "review")
                 evidence = recorded["artifacts"][0]["artifact"]["body"]
-                assert draft["body"] in evidence and replacement["body"] not in evidence
-                assert "Identify anything that still needs verification." in evidence
+                if runtime == "sandbox-model":
+                    assert "Test evidence for reviewer" in evidence
+                else:
+                    assert draft["body"] in evidence and replacement["body"] not in evidence
+                    assert "Identify anything that still needs verification." in evidence
                 assert recorded["workflow"]["steps"][0]["adapter"] == runtime
+            expired = api(local, "/api/runs", tokens["editor"], dict(launch_args, runtimes={"0":"deadline"}))
+            failure = at(expired, "failed")
+            assert "deadline" in failure["events"][-1]["message"].lower()
             w["steps"][0]["skills"] = ["prompt-evidence-v1"]
             api(hub, "/api/templates", tokens["editor"], w, 400)
             review(r, "revise", "Include release evidence")
@@ -337,7 +397,7 @@ def main():
                     assert result["artifacts"][0]["artifact"]["url"].endswith("/pull/7")
             filters = "/api/outcomes?repo=Example%2FWidgets&kind=pr&pr=7"
             for base in (local, hub):
-                outcomes = api(base, filters, tokens["reviewer"])
+                outcomes = api(base, filters, tokens["editor"])
                 assert outcomes["total"] == 1
                 row = outcomes["items"][0]
                 assert (row["repository"], row["pr"], row["run_id"]) == ("example/widgets", 7, result["id"])
@@ -399,6 +459,25 @@ def main():
                         return e.code
 
                 assert sorted(pool.map(race, range(2))) == [200, 409]
+            start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["admin-worker"])
+            coding = dict(template_id="hermes-coding", target="central", reviewer="reviewer")
+            api(hub, "/api/runs", tokens["admin"], dict(coding,brief="override",runtimes={"0":"demo"}), 400)
+            for brief, expected in (("good patch","review"),("failed check","failed"),("omit result","failed")):
+                run = api(local, "/api/runs", tokens["admin"], dict(coding,brief=brief))
+                def final_coding_state():
+                    state = api(hub, "/api/runs/"+run["id"], tokens["admin"])
+                    return state if state["status"] == expected else None
+                state = wait(final_coding_state)
+                if brief == "omit result":
+                    assert not state["artifacts"]
+                else:
+                    assert state["artifacts"][0]["artifact"]["tests_passed"] == (brief == "good patch")
+                if brief == "good patch":
+                    api(local, "/api/runs/"+run["id"]+"/stop", tokens["stranger"], {"attempt":1}, 404)
+                    assert review(state, "approve", base=local)["status"] == "completed"
+                    api(hub, "/api/runs/"+run["id"]+"/stop", tokens["admin"], {"attempt":1}, 409)
+            stopped = api(local, "/api/runs", tokens["admin"], dict(coding,brief="good patch"))
+            assert api(local, "/api/runs/"+stopped["id"]+"/stop", tokens["admin"], {"attempt":1})["status"] == "cancelled"
             if os.environ.get("FLYWHEEL_BROWSER_TEST") == "1":
                 from browser import verify
 

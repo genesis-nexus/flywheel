@@ -74,6 +74,7 @@ pub fn index(tx: &Transaction<'_>, run: &Run, from: usize) -> Result<()> {
 
 pub fn migrate(db: &mut Connection) -> Result<()> {
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch(include_str!("pr_checks/schema.sql"))?;
     let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version == 0 {
         {
@@ -90,26 +91,19 @@ pub fn migrate(db: &mut Connection) -> Result<()> {
 }
 
 const VISIBLE: &str = " FROM outcomes o JOIN runs r ON r.id=o.run_id
- WHERE (?1 OR r.owner=?2 OR r.reviewer=?2 OR r.owner IN (SELECT value FROM json_each(?3)))";
-const FILTER: &str = " AND (?4 IS NULL OR o.repository=?4) AND (?5=0 OR o.pr_number IS NOT NULL)
- AND (?6 IS NULL OR o.pr_number=?6)";
+ WHERE r.owner=?1";
+const FILTER: &str = " AND (?2 IS NULL OR o.repository=?2) AND (?3=0 OR o.pr_number IS NOT NULL)
+ AND (?4 IS NULL OR o.pr_number=?4)";
 const PAGE_SIZE: u32 = 30;
 
-pub fn query(
-    tx: &Transaction<'_>,
-    user: &str,
-    admin: bool,
-    owners: &[String],
-    f: &Filter,
-) -> Result<Value> {
-    let grants = serde_json::to_string(owners)?;
+pub fn query(tx: &Transaction<'_>, user: &str, f: &Filter) -> Result<Value> {
     let groups = format!(
         "SELECT o.repository, COUNT(*), COUNT(o.pr_number){VISIBLE}
          GROUP BY o.repository ORDER BY o.repository"
     );
     let mut stmt = tx.prepare(&groups)?;
     let repositories = stmt
-        .query_map(params![admin, user, grants], |r| {
+        .query_map(params![user], |r| {
             Ok(json!({
                 "repository": r.get::<_, String>(0)?,
                 "outcomes": r.get::<_, u64>(1)?,
@@ -127,28 +121,25 @@ pub fn query(
     let prs = f.kind.as_deref() == Some("pr");
     let total: u64 = tx.query_row(
         &format!("SELECT COUNT(*){VISIBLE}{FILTER}"),
-        params![admin, user, grants, repo, prs, f.pr],
+        params![user, repo, prs, f.pr],
         |r| r.get(0),
     )?;
     let rows = format!(
         "SELECT o.run_id, o.ordinal, o.repository, o.pr_number, o.label, o.url,
          o.workflow, o.step, o.attempt, o.produced_at{VISIBLE}{FILTER}
-         ORDER BY o.produced_at DESC, o.id DESC LIMIT ?7 OFFSET ?8"
+         ORDER BY o.produced_at DESC, o.id DESC LIMIT ?5 OFFSET ?6"
     );
     let mut stmt = tx.prepare(&rows)?;
     let items = stmt
-        .query_map(
-            params![admin, user, grants, repo, prs, f.pr, PAGE_SIZE, f.offset],
-            |r| {
-                Ok(json!({
-                    "run_id": r.get::<_, String>(0)?, "ordinal": r.get::<_, usize>(1)?,
-                    "repository": r.get::<_, String>(2)?, "pr": r.get::<_, Option<u32>>(3)?,
-                    "label": r.get::<_, String>(4)?, "url": r.get::<_, Option<String>>(5)?,
-                    "workflow": r.get::<_, String>(6)?, "step": r.get::<_, String>(7)?,
-                    "attempt": r.get::<_, u8>(8)?, "produced_at": r.get::<_, u64>(9)?
-                }))
-            },
-        )?
+        .query_map(params![user, repo, prs, f.pr, PAGE_SIZE, f.offset], |r| {
+            Ok(json!({
+                "run_id": r.get::<_, String>(0)?, "ordinal": r.get::<_, usize>(1)?,
+                "repository": r.get::<_, String>(2)?, "pr": r.get::<_, Option<u32>>(3)?,
+                "label": r.get::<_, String>(4)?, "url": r.get::<_, Option<String>>(5)?,
+                "workflow": r.get::<_, String>(6)?, "step": r.get::<_, String>(7)?,
+                "attempt": r.get::<_, u8>(8)?, "produced_at": r.get::<_, u64>(9)?
+            }))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(json!({
         "items": items, "repositories": repositories, "total": total,
@@ -179,6 +170,8 @@ mod tests {
             step: 0,
             attempt: 1,
             artifact: Artifact {
+                verification_id: None,
+                tests_passed: None,
                 repository: None,
                 label: "PR".into(),
                 body: "Evidence".into(),
@@ -212,11 +205,11 @@ mod tests {
             pr: Some(7),
             ..Default::default()
         };
-        let shared = query(&tx, "viewer", false, &["owner".into()], &filter)?;
+        let shared = query(&tx, "owner", &filter)?;
         assert_eq!(shared["items"][0]["pr"], 7);
         assert_eq!(shared["items"][0]["run_id"], "run-0");
         assert_eq!(shared["total"], 1);
-        let hidden = query(&tx, "other", false, &[], &filter)?;
+        let hidden = query(&tx, "reviewer", &filter)?;
         assert_eq!(hidden["total"], 0);
         assert_eq!(hidden["repositories"], json!([]));
         Ok(())

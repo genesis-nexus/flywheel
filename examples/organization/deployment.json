@@ -1,0 +1,27 @@
+{
+  "state_dir": "state",
+  "identity": "identity.json",
+  "policy": "standard.json",
+  "users": [
+    {
+      "id": "developer",
+      "role": "editor",
+      "budget_cents": 300
+    },
+    {
+      "id": "reviewer",
+      "role": "reviewer",
+      "budget_cents": 300
+    },
+    {
+      "id": "compliance",
+      "role": "reviewer",
+      "budget_cents": 300
+    },
+    {
+      "id": "operator",
+      "role": "admin",
+      "budget_cents": 300
+    }
+  ]
+}

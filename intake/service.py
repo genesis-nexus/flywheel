@@ -3,7 +3,9 @@ import base64
 import hmac
 import json
 import re
+import os
 import threading
+from contextlib import nullcontext
 import time
 import uuid
 from pathlib import Path
@@ -16,30 +18,64 @@ from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
 class Intake:
-    def __init__(self, path, config, profiles, hub):
+    def __init__(self, path, config, profiles, hub, issue_repository=None):
+        self.issue_repository = issue_repository
         self.path, self.users, self.profiles, self.hub = path, config["users"], profiles, hub
         self.lock = threading.RLock()
         with db(path) as c:
             c.executescript(SCHEMA)
 
     def user(self, token, read_board=False):
+        if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:
+            request = Request(self.hub + "/api/state", headers={"Authorization":"Bearer " + token})
+            try:
+                with urlopen(request, timeout=10) as response:
+                    user = json.load(response)["user"]
+            except OSError:
+                raise PermissionError("Sign in with a valid credential") from None
+            if read_board or user["role"] in ("admin","editor"):
+                return user
+            raise PermissionError("Sign in as an editor or administrator")
         for u in self.users:
             if hmac.compare_digest(u["token"].encode(),token.encode()) and (read_board or u["role"] in ("admin","editor")):
                 return u
         raise PermissionError("Sign in as an editor or administrator")
 
     def audience(self, spec, owner):
-        return {owner,spec["reviewer"]} | {u["id"] for u in self.users if
-                u["role"]=="admin" or owner in u.get("read_owners",[])}
+        return {owner, spec["reviewer"]}
 
-    def connection(self, source):
+    def connection(self, source, transaction=None):
         s = json.loads(source["spec"])
+        if s.get("recipe") in ("issue-to-pr","pr-review") and s["repository"].lower() != (self.issue_repository or "").lower():
+            raise PermissionError("Restore the coding and publisher profiles for this repository")
+        from enterprise.policy import connector
+        with (nullcontext(transaction) if transaction is not None else db(self.path,write=False)) as conn:
+            connector(conn,s)
         c = self.profiles.get(s["connection"],{})
+        if s.get("recipe") in ("issue-to-pr","pr-review") and (c.get("provider") != "github" or
+                s["selector"] not in c.get("resources", [])):
+            raise PermissionError("The GitHub connection no longer includes this repository")
         if source["owner"] not in c.get("owners",[]) or not self.audience(s,source["owner"])<=set(c.get("audience",[])):
             raise PermissionError("Connection access does not cover this workflow audience")
         return c
 
     def create(self, owner, s, preview):
+        review_recipe = s.get("kind") == "pr_review"
+        issue_recipe = s.get("kind") == "issue_to_pr" or review_recipe
+        if issue_recipe:
+            if not self.issue_repository:
+                raise ValueError("Configure the Hermes worker and GitHub App publisher first")
+            if s.get("target", "central") not in ("central", "local"):
+                raise ValueError("Select a launcher-managed Hermes worker")
+            label = s.get("ready", "flywheel-ready")
+            if not isinstance(label, str) or not 1 <= len(label.strip()) <= 50:
+                raise ValueError("Choose a ready label of 1 to 50 characters")
+            s = {**s, "kind":"pulls" if review_recipe else "issues",
+                 "template":"hermes-pr-review" if review_recipe else "hermes-coding",
+                 "family":"github-pr-review" if review_recipe else "github-issue-to-pr",
+                 "repository":self.issue_repository, "selector":self.issue_repository, "ready":label.strip(),
+                 "target":s.get("target","central"), "on_change":False,
+                 "cap":s.get("cap",1), "automatic":s.get("automatic",True)}
         required = ("kind","template","reviewer","target","repository")
         if any(not isinstance(s.get(k),str) or not s[k].strip() for k in required):
             raise ValueError("Choose a source, workflow, reviewer, runner and repository")
@@ -47,6 +83,8 @@ class Intake:
              "criteria_field","status_field","project_fields","filters","minutes","cap","automatic","on_change","daily","timezone"}}
         for k in ("family","selector","ready","connection"):
             s.setdefault(k,"")
+        if issue_recipe:
+            s["recipe"] = "pr-review" if review_recipe else "issue-to-pr"
         s["family"] = s["family"] or s["template"]
         s["minutes"] = int(s.get("minutes",15))
         s["cap"] = int(s.get("cap",10))
@@ -57,11 +95,11 @@ class Intake:
         if s.get("daily") and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",s["daily"]):
             raise ValueError("Use HH:MM for the daily pull")
         next_due(s,int(time.time()))
-        kinds = {"upload","issues","projects","dependabot","scanning","qmetry","jira"}
+        kinds = {"upload","issues","pulls","projects","dependabot","scanning","qmetry","jira"}
         if s["kind"] not in kinds or s["target"] not in ("central","local","fargate"):
             raise ValueError("Unknown feed or runner")
         u = next(x for x in self.users if x["id"]==owner)
-        if s["target"]!="central" and not u.get({"local":"worker_token","fargate":"cloud_token"}[s["target"]]):
+        if not u.get({"central":"central_token","local":"worker_token","fargate":"cloud_token"}[s["target"]]):
             raise ValueError("Runner unavailable")
         if not any(x["id"]==s["reviewer"] and x["role"]!="viewer" for x in self.users):
             raise ValueError("Reviewer unavailable")
@@ -70,7 +108,11 @@ class Intake:
                 raise ValueError("Workflow unavailable")
             for old, in c.execute("SELECT spec FROM intake_sources WHERE owner=?",(owner,)):
                 old = json.loads(old)
-                if old["family"]==s["family"] and any(old.get(k)!=s.get(k) for k in ("on_change","repository","target","reviewer","criteria_field")):
+                if old["family"] != s["family"]:
+                    continue
+                fields = ("on_change","repository","target","reviewer")
+                criteria_changed = (old.get("criteria_field") or "description") != (s.get("criteria_field") or "description")
+                if criteria_changed or any(old.get(k)!=s.get(k) for k in fields):
                     raise ValueError("Align build mappings for this workflow family or choose a separate family")
         id_ = str(uuid.uuid4())
         src = dict(id=id_,owner=owner,spec=json.dumps(s),initialized=0)
@@ -95,16 +137,39 @@ class Intake:
             raise PermissionError("Source unavailable")
         return row
 
+    def wake_issues(self, delivery, repository, labels, recipe="issue-to-pr"):
+        """Schedule an authoritative read. The webhook supplies no launch brief or credentials."""
+        with db(self.path) as c:
+            sources = c.execute("""SELECT id FROM intake_sources WHERE enabled
+                AND json_extract(spec,'$.recipe')=?
+                AND lower(json_extract(spec,'$.selector'))=lower(?)
+                AND json_extract(spec,'$.ready') IN (SELECT value FROM json_each(?))""",
+                (recipe,repository, json.dumps(labels))).fetchall()
+            if not sources:
+                return {"accepted":False}
+            inserted = c.execute("INSERT OR IGNORE INTO intake_issue_deliveries VALUES(?,?)",
+                                 (delivery, int(time.time()))).rowcount
+            if inserted:
+                c.executemany("""INSERT INTO intake_issue_wakes(source,delivery) VALUES(?,?)
+                    ON CONFLICT(source) DO UPDATE SET delivery=excluded.delivery""",
+                    [(row["id"], delivery) for row in sources])
+        return {"accepted":True}
+
     def pull(self, owner, id_):
         with self.lock:
             with db(self.path) as c:
                 src = self.source(c,owner,id_)
+                if not src["enabled"] and json.loads(src["spec"]).get("recipe") == "issue-to-pr":
+                    raise ValueError("Resume this source before pulling")
+                wake = c.execute("SELECT delivery FROM intake_issue_wakes WHERE source=?", (id_,)).fetchone()
             if json.loads(src["spec"])["kind"]=="upload":
                 raise ValueError("Select a file to import")
             try:
                 rows = collect(self.connection(src),json.loads(src["spec"]))
                 with db(self.path) as c:
                     observe(c,src,rows)
+                    if wake:
+                        c.execute("DELETE FROM intake_issue_wakes WHERE source=? AND delivery=?", (id_,wake[0]))
             except Exception as e:
                 invalid = isinstance(e,RemoteError) and e.status==401
                 delay = max(getattr(e,"retry",0),min(3600,60*2**min(6,src["failures"])))
@@ -143,8 +208,15 @@ class Intake:
                         continue
                     body = {k:d[k] for k in ("reviewer","brief")}
                     body.update(template_id=d["template"],target=s["target"])
+                    token = u["token"]
+                    if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:
+                        # Operator-provisioned, rotating issuer token for this service subject.
+                        token = (Path(os.environ["FLYWHEEL_INTAKE_TOKENS"]) / u["id"]).read_text().strip()
+                        with urlopen(Request(self.hub+"/api/state",headers={"Authorization":"Bearer "+token}), timeout=10) as identity:
+                            if json.load(identity)["user"]["id"] != d["owner"]:
+                                raise PermissionError("Source identity unavailable")
                     req = Request(self.hub+"/api/runs",json.dumps(body).encode(),headers={
-                        "Content-Type":"application/json","Authorization":"Bearer "+u["token"]})
+                        "Content-Type":"application/json","Authorization":"Bearer "+token})
                     with urlopen(req,timeout=10) as r:
                         r.read()
                 except (HTTPError,PermissionError,StopIteration) as e:
@@ -158,7 +230,8 @@ class Intake:
         while not stop.wait(1):
             try:
                 with db(self.path) as c:
-                    due = c.execute("""SELECT owner,id FROM intake_sources WHERE enabled AND due<=?
+                    due = c.execute("""SELECT owner,id FROM intake_sources WHERE enabled AND (due<=? OR
+                        (failures=0 AND id IN (SELECT source FROM intake_issue_wakes)))
                         AND json_extract(spec,'$.kind')!='upload' ORDER BY due LIMIT 10""",(int(time.time()),)).fetchall()
                 for src in due:
                     try:
@@ -185,7 +258,7 @@ class Intake:
                 items.append(dict(id=x["id"],source=x["source"],title=r["title"],state=x["state"],revision=digest_snapshot(x["snapshot"]),
                              brief=brief(s,r),evidence=r["evidence"],key=r["key"],hold=held.get(identity(owner,s,r))))
             runs = [dict(x) for x in c.execute("SELECT id,item,canonical,run,error,actor,brief,snapshot FROM intake_dispatch WHERE owner=? ORDER BY rowid DESC",(owner,))]
-        return {"sources":sources,"items":items,"runs":runs,"connections":[{"name":k,"provider":v["provider"]}
+        return {"issue_repository":self.issue_repository,"sources":sources,"items":items,"runs":runs,"connections":[{"name":k,"provider":v["provider"]}
                 for k,v in self.profiles.items() if owner in v.get("owners",[])]}
 
     def action(self, owner, action, data):
@@ -278,7 +351,7 @@ class Intake:
                     if not src["enabled"]:
                         raise ValueError("Resume this source before launching")
                     if s["kind"]!="upload":
-                        self.connection(src)
+                        self.connection(src,c)
                     captured = json.loads(row["snapshot"])
                     if (not captured["valid"] or not captured["body"].strip()) and data["brief"].strip()==brief(s,captured).strip():
                         raise ValueError("Add the missing criteria or build context to the brief before launch")

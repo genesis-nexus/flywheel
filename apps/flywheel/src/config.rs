@@ -29,14 +29,39 @@ pub struct User {
     #[serde(default)]
     pub read_owners: Vec<String>,
     pub worker_token: Option<String>,
+    pub central_token: Option<String>,
     pub cloud_token: Option<String>,
     pub budget_cents: u32,
+    #[serde(default = "default_active_steps")]
+    pub max_active_steps: u32,
+}
+fn default_active_steps() -> u32 {
+    4
 }
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub users: Vec<User>,
-    pub adapters: Registry,
+    pub adapters: std::collections::BTreeMap<String, CatalogEntry>,
+}
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CatalogEntry {
+    Legacy(Adapter),
+    Price(Price),
+}
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    charge_cents: u32,
+}
+impl CatalogEntry {
+    pub fn charge(&self) -> u32 {
+        match self {
+            Self::Price(p) => p.charge_cents,
+            Self::Legacy(a) => a.charge(),
+        }
+    }
 }
 pub fn matches_token(secret: &str, token: &str) -> bool {
     bool::from(secret.as_bytes().ct_eq(token.as_bytes()))
@@ -44,8 +69,36 @@ pub fn matches_token(secret: &str, token: &str) -> bool {
 pub fn registry_valid(reg: &Registry) -> Result<()> {
     for (id, a) in reg {
         ensure!(!id.trim().is_empty(), "Empty adapter name");
+        if id == "hermes-coding" {
+            ensure!(
+                matches!(a, Adapter::HermesCoding { .. }),
+                "Register the Hermes coding runtime with its verifier"
+            );
+        }
         match a {
             Adapter::Demo => {}
+            Adapter::Sandbox {
+                endpoint: e,
+                module,
+                sha256,
+                ..
+            } => {
+                endpoint(e)?;
+                ensure!(
+                    !module.is_empty()
+                        && sha256.len() == 64
+                        && sha256.bytes().all(|v| v.is_ascii_hexdigit()),
+                    "Configure a pinned sandbox module"
+                );
+            }
+            Adapter::HermesCoding {
+                endpoint: e,
+                key_env,
+                ..
+            } => {
+                ensure!(key_env.is_some(), "Coding adapter requires a credential");
+                endpoint(e)?;
+            }
             Adapter::Http { endpoint: e, .. } | Adapter::Openai { endpoint: e, .. } => {
                 endpoint(e)?;
             }
@@ -74,6 +127,7 @@ impl Config {
             for t in std::iter::once(&u.token)
                 .chain(u.worker_token.iter())
                 .chain(u.cloud_token.iter())
+                .chain(u.central_token.iter())
             {
                 ensure!(
                     t.len() >= 24 && tokens.insert(t),
@@ -88,7 +142,10 @@ impl Config {
                 .all(|owner| ids.contains(owner)),
             "Read grants must name a configured user"
         );
-        registry_valid(&c.adapters)?;
+        ensure!(
+            c.adapters.keys().all(|k| !k.trim().is_empty()),
+            "Empty adapter name"
+        );
         Ok(c)
     }
 }

@@ -1,0 +1,18 @@
+diff --git a/test_weekend.py b/test_weekend.py
+new file mode 100644
+--- /dev/null
++++ b/test_weekend.py
+@@ -0,0 +1,13 @@
++from datetime import date
++import unittest
++
++from business_days import business_days
++
++
++class WeekendRegression(unittest.TestCase):
++    def test_friday_through_monday(self):
++        self.assertEqual(business_days(date(2024, 1, 5), date(2024, 1, 8)), 1, "Weekend days are excluded")
++
++
++if __name__ == "__main__":
++    unittest.main()

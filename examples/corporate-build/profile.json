@@ -1,0 +1,44 @@
+{
+  "enabled": false,
+  "connection": "corporate-jira",
+  "principal": "pilot-owner",
+  "target": "central",
+  "repository": "YOUR-ORG/YOUR-TEST-REPO",
+  "repository_id": 0,
+  "bot_login": "YOUR-APP[bot]",
+  "github_api_url": "https://github.example.invalid/api/v3",
+  "github_git_url": "https://github.example.invalid",
+  "github_api_version": "2022-11-28",
+  "publication_audience": "private_repository",
+  "base_ref": "refs/heads/main",
+  "base_sha": "REPLACE_WITH_40_CHARACTER_BASE_SHA",
+  "image": "sha256:REPLACE_WITH_LOCAL_IMAGE_ID",
+  "mirror": "/srv/flywheel/mirrors/source.git",
+  "object_store": "/srv/flywheel/publisher/objects.git",
+  "private_dir": "/srv/flywheel/worker/private",
+  "database": "/srv/flywheel/worker/execution.sqlite",
+  "publisher_db": "/srv/flywheel/publisher/publication.sqlite",
+  "candidate_dir": "/srv/flywheel/exchange/packs",
+  "publisher_socket": "/run/flywheel/publisher/service.sock",
+  "budget_cents": 0,
+  "timeout_seconds": 120,
+  "argv": ["/opt/pilot/build-candidate"],
+  "criteria": [
+    {
+      "profile": "pilot-regression",
+      "assertion": "Replace with the exact acceptance criterion from Jira",
+      "test_inputs_digest": "sha256:REPLACE_WITH_REGRESSION_PATCH_DIGEST"
+    }
+  ],
+  "profiles": {
+    "pilot-regression": {
+      "argv": ["python3", "-B", "test_regression.py"],
+      "patch": "/srv/flywheel/validation/regression.patch",
+      "digest": "sha256:REPLACE_WITH_REGRESSION_PATCH_DIGEST",
+      "assertion": "Replace with the exact acceptance criterion from Jira",
+      "failure_exit": 1,
+      "failure_line": "REPLACE_WITH_EXACT_EXPECTED_BASE_FAILURE_LINE",
+      "pass_line": "REPLACE_WITH_EXACT_EXPECTED_PASS_LINE"
+    }
+  }
+}

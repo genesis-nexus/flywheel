@@ -13,19 +13,70 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Verify adaptive agent tools and pilot accounting
+        if: runner.os == 'Linux'
+        run: python tests/repository_context_agent.py -v
+      - name: Verify embedded HelixDB and SQLite parity
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --only-binary=:all: -r benchmarks/repository_context/helix-requirements.txt
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$HOME" "$(command -v python)" tests/repository_context_helix.py -v
+      - name: Run the paired repository-context benchmark
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install --only-binary=:all: tiktoken==0.12.0
+          python -m benchmarks.repository_context.paired prepare-tokenizer "$RUNNER_TEMP/context-vocab"
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            env HOME="$HOME" FLYWHEEL_TEST_TOKENIZER_CACHE="$RUNNER_TEMP/context-vocab" \
+            "$(command -v python)" tests/repository_context_paired.py -v
+      - name: Exercise the isolated repository build backend
+        if: runner.os == 'Linux'
+        run: python tests/build_backend.py
+      - name: Verify independent regression evidence
+        if: runner.os == 'Linux'
+        run: python tests/build_validation.py
       - run: rustup toolchain install 1.90.0 --profile minimal --component rustfmt,clippy
       - run: cargo +1.90.0 fmt --all -- --check
       - run: cargo +1.90.0 clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +1.90.0 test --locked --workspace
       - run: cargo +1.90.0 build --locked
+      - name: Exercise repository build contracts, fixtures and the offline pilot
+        if: runner.os == 'Linux'
+        env:
+          FLYWHEEL_TEST_TRACE: repository-build-trace.json
+        run: |
+          python -m pip install cryptography
+          python tests/build_identity.py
+          python tests/build_corporate.py
+          python tests/build_contract.py
+          python tests/build_capacity.py
+          python tests/build_fixture.py
+          python tests/repository_context_benchmark.py
+          python tests/repository_context_retrieval.py
+          python tests/build_delivery.py
+          python tests/build_pilot.py
+          python tests/build_followups.py
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: repository-build-trace
+          path: repository-build-trace.json
       - name: Install Chromium for browser checks
         if: runner.os == 'Linux'
         run: |
           python -m pip install playwright==1.56.0
           python -m playwright install --with-deps chromium
+          python tests/build_cards.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: python tests/sandbox.py
       - run: python tests/smoke.py
         env:
           FLYWHEEL_BROWSER_TEST: ${{ runner.os == 'Linux' && '1' || '0' }}
@@ -37,8 +88,84 @@ jobs:
         with:
           name: Flywheel-Preview
           path: Flywheel-Preview.html
+      - run: python -m pip install -r enterprise/requirements.txt
+      - run: node --test tests/subscriptions.js
+      - run: python tests/subscriptions.py -v
+      - run: python tests/roadmap_workflows.py -v
+      - run: python tests/organization.py -v
       - run: python tests/intake_smoke.py
+      - run: python tests/issue_to_pr.py -v
+        env:
+          FLYWHEEL_TEST_ISSUE_UI: ${{ runner.os == 'Linux' && '1' || '' }}
+      - run: python tests/coding_phase2.py -v
+        env:
+          FLYWHEEL_TEST_CODING_UI: ${{ runner.os == 'Linux' && '1' || '' }}
       - if: runner.os == 'Linux'
         run: python -m pip install -r intake/requirements.txt
       - if: runner.os == 'Linux'
         run: python tests/intake_sources.py
+      - if: runner.os == 'Linux'
+        run: python tests/hermes_coding.py -v
+        env:
+          FLYWHEEL_TEST_CODING_DOCKER: "1"
+      - name: Issue to reviewed draft on Docker
+        if: runner.os == 'Linux'
+        run: python tests/issue_to_pr.py IssueWorkflow.test_scheduler_dispatches_to_real_hub_and_reviewer_publishes -v
+        env:
+          FLYWHEEL_TEST_ISSUE_ENGINE: docker
+      - name: Exercise Hermes checkout and verifier on Podman
+        if: runner.os == 'Linux'
+        run: python tests/hermes_coding.py -v
+        env:
+          FLYWHEEL_TEST_CODING_DOCKER: "1"
+          FLYWHEEL_TEST_ENGINE: podman
+      - name: Issue to reviewed draft on Podman
+        if: runner.os == 'Linux'
+        run: python tests/issue_to_pr.py IssueWorkflow.test_scheduler_dispatches_to_real_hub_and_reviewer_publishes -v
+        env:
+          FLYWHEEL_TEST_ISSUE_ENGINE: podman
+      - name: Personal model connection through offline Docker and Podman containers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for engine in docker podman; do
+            FLYWHEEL_SUBSCRIPTION_ENGINE="$engine" python tests/subscriptions.py SubscriptionTests.test_real_host_guest_model_roundtrip_and_missing_connection -v
+          done
+      - name: Exercise the restricted runtime image with a fixture provider
+        if: runner.os == 'Linux'
+        run: |
+          docker build -f infra/fargate/Dockerfile -t flywheel-runtime:check .
+          python tests/container_runtime.py
+      - name: Exercise shared PostgreSQL failover
+        if: runner.os == 'Linux'
+        run: |
+          python -m pip install 'psycopg[binary]>=3.2,<4'
+          docker run -d --name failover-pg -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55432:5432 postgres:17
+          for i in {1..30}; do docker exec failover-pg pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          docker exec failover-pg pg_isready -h 127.0.0.1 -U postgres
+          FLYWHEEL_TEST_PG_DSN=postgresql://postgres@127.0.0.1:55432/postgres python tests/central_failover.py
+  workflow-memory:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_DB: memory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: rustup toolchain install 1.90.0 --profile minimal
+      - run: cargo +1.90.0 build --locked
+      - run: python -m pip install -r memory/requirements.txt
+      - run: |
+          python tests/workflow_memory.py
+          python tests/build_memory.py
+        env:
+          FLYWHEEL_MEMORY_DSN: postgresql://postgres:fixture@127.0.0.1:5432/memory_test

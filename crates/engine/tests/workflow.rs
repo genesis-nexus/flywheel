@@ -2,6 +2,7 @@ use flywheel_engine::*;
 
 fn workflow() -> Workflow {
     Workflow {
+        memory: false,
         name: "Review".into(),
         description: String::new(),
         steps: vec![
@@ -43,6 +44,8 @@ fn receipt(body: &str) -> Receipt {
     Receipt {
         cost_cents: 2,
         artifact: Artifact {
+            verification_id: None,
+            tests_passed: None,
             repository: None,
             label: "Draft".into(),
             body: body.into(),
@@ -124,4 +127,45 @@ fn invalid_rework_graph_is_rejected() {
     w.rework_from = 0;
     w.max_attempts = 0;
     assert!(w.validate().is_err());
+}
+
+#[test]
+fn renewed_job_preserves_failing_test_evidence_after_original_expiry() {
+    let mut r = run();
+    let job = r.claim(10, 3).unwrap();
+    assert!(r.renew(90, "other").is_err());
+    r.renew(90, &job.lease_id).unwrap();
+    let mut failed = receipt("The independent verifier returned exit 1");
+    failed.artifact.tests_passed = Some(false);
+    r.complete(140, &job.lease_id, Ok(failed)).unwrap();
+    assert_eq!(r.status, Status::Failed);
+    assert_eq!(r.artifacts[0].artifact.tests_passed, Some(false));
+    assert_eq!(r.spent_cents, 2);
+    assert!(r.review_due.is_none());
+    assert!(r.renew(141, &job.lease_id).is_err());
+}
+
+#[test]
+fn expired_lease_cannot_be_resurrected() {
+    let mut r = run();
+    let job = r.claim(10, 3).unwrap();
+    assert!(r.renew(130, &job.lease_id).is_err());
+}
+
+#[test]
+fn cancelled_coding_attempt_is_terminal_and_rejects_a_late_receipt() {
+    let mut r = run();
+    r.template_id = Some("hermes-coding".into());
+    let job = r.claim(10, 3).unwrap();
+    assert!(r.stop_coding(11, "outsider", 1).is_err());
+    assert!(r.stop_coding(11, "dev", 2).is_err());
+    r.stop_coding(12, "dev", 1).unwrap();
+    r.stop_coding(13, "dev", 1).unwrap();
+    assert_eq!(r.status, Status::Cancelled);
+    assert_eq!(r.spent_cents, 3);
+    assert!(r
+        .complete(14, &job.lease_id, Ok(receipt("evidence")))
+        .is_err());
+    assert!(r.renew(14, &job.lease_id).is_err());
+    assert!(r.artifacts.is_empty());
 }

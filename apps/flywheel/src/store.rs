@@ -1,3 +1,7 @@
+#[path = "build_store.rs"]
+pub mod builds;
+
+use crate::config::User;
 use anyhow::{anyhow, Result};
 use flywheel_engine::{Decision, Job, Receipt, Run, Workflow};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -12,7 +16,9 @@ pub struct Review {
     pub note: String,
 }
 
-pub struct Store(Mutex<Connection>);
+#[path = "central_store/mod.rs"]
+mod central_store;
+pub struct Store(Option<Mutex<Connection>>);
 #[derive(Serialize)]
 pub struct Template {
     pub id: String,
@@ -21,29 +27,57 @@ pub struct Template {
 fn decode(raw: String) -> Result<Run> {
     Ok(serde_json::from_str(&raw)?)
 }
-fn write(tx: &Transaction<'_>, run: &Run) -> Result<()> {
+pub(crate) fn write(tx: &Transaction<'_>, run: &Run) -> Result<()> {
     let reserved = run.lease.as_ref().map(|l| l.reserved_cents).unwrap_or(0);
     tx.execute("INSERT INTO runs(id,owner,reviewer,target,status,created,committed,snapshot) VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET status=excluded.status,committed=excluded.committed,snapshot=excluded.snapshot",
         params![run.id,run.owner,run.reviewer,run.target,serde_json::to_value(run.status)?.as_str(),run.created_at,run.spent_cents+reserved,serde_json::to_string(run)?])?;
     Ok(())
 }
-fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
+pub(crate) fn load(tx: &Transaction<'_>, id: &str) -> Result<Run> {
     let s = tx
         .query_row("SELECT snapshot FROM runs WHERE id=?", [id], |r| r.get(0))
         .optional()?
         .ok_or_else(|| anyhow!("Run unavailable"))?;
     decode(s)
 }
+fn available_slots(tx: &Transaction<'_>, user: &User) -> Result<u32> {
+    let active: u32 = tx.query_row(
+        "SELECT (SELECT count(*) FROM runs WHERE owner=?1 AND status='running')
+              + (SELECT count(*) FROM build_assignments WHERE owner=?1 AND
+                 coalesce(json_extract(state,'$.outcome'),'awaiting_reconciliation')='awaiting_reconciliation')",
+        [&user.id],
+        |row| row.get(0),
+    )?;
+    Ok(user.max_active_steps.saturating_sub(active))
+}
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
+        let shared = std::env::var_os("FLYWHEEL_ORCHESTRATION_DSN").is_some();
+        if shared {
+            central_store::transaction(Self::initialize)?;
+            return Ok(Self(None));
+        }
         let mut db = Connection::open(path)?;
+        Self::initialize(&mut db)?;
+        Ok(Self(Some(Mutex::new(db))))
+    }
+    fn initialize(db: &mut Connection) -> Result<()> {
         db.execute_batch(include_str!("../../../db/schema.sql"))?;
-        crate::outcomes::migrate(&mut db)?;
+        crate::outcomes::migrate(db)?;
+        builds::migrate(db)?;
         for (id, src) in [
             ("delivery", include_str!("../../../templates/delivery.json")),
             ("research", include_str!("../../../templates/research.json")),
             ("browser", include_str!("../../../templates/browser.json")),
+            (
+                "hermes-coding",
+                include_str!("../../../templates/hermes-coding.json"),
+            ),
+            (
+                "hermes-pr-review",
+                include_str!("../../../templates/hermes-pr-review.json"),
+            ),
             (
                 "assisted",
                 include_str!("../../../templates/assisted-review.json"),
@@ -56,17 +90,29 @@ impl Store {
                 params![id, src],
             )?;
         }
-        Ok(Self(Mutex::new(db)))
+        db.execute_batch("CREATE TABLE IF NOT EXISTS build_decisions(operation TEXT PRIMARY KEY,head TEXT NOT NULL,decision TEXT NOT NULL,observed TEXT NOT NULL)")?;
+        if std::env::var_os("FLYWHEEL_BUILD_PROFILE").is_some() {
+            db.execute(
+                "INSERT OR IGNORE INTO templates(id,definition) VALUES('repository-build',?)",
+                [include_str!("../../../templates/repository-build.json")],
+            )?;
+        }
+        Ok(())
     }
     pub(crate) fn tx<T>(&self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
-        let mut db = self
-            .0
+        let run = |db: &mut Connection| {
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let value = f(&tx)?;
+            tx.commit()?;
+            Ok(value)
+        };
+        let Some(local) = &self.0 else {
+            return central_store::transaction(run);
+        };
+        let mut db = local
             .lock()
             .map_err(|_| anyhow!("Database lock unavailable"))?;
-        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let value = f(&tx)?;
-        tx.commit()?;
-        Ok(value)
+        run(&mut db)
     }
     pub fn templates(&self) -> Result<Vec<Template>> {
         self.tx(|tx| {
@@ -103,35 +149,86 @@ impl Store {
     pub fn get(&self, id: &str) -> Result<Run> {
         self.tx(|tx| load(tx, id))
     }
-    pub fn list(&self, user: &str, admin: bool, read_owners: &[String]) -> Result<Vec<Run>> {
-        let query = "WITH recent AS (
-            SELECT id FROM runs WHERE ?1 OR owner=?2 OR reviewer=?2
-                OR owner IN (SELECT value FROM json_each(?3))
-            ORDER BY created DESC, rowid DESC LIMIT 100)
-            SELECT snapshot FROM runs WHERE id IN recent
-                OR (status='review' AND reviewer=?2)
-            ORDER BY created DESC, rowid DESC";
+    pub fn history(&self, owner: &str, before: Option<i64>) -> Result<serde_json::Value> {
         self.tx(|tx| {
-            let mut stmt = tx.prepare(query)?;
-            let rows = stmt.query_map(
-                params![admin, user, serde_json::to_string(read_owners)?],
-                |row| row.get(0),
+            let mut stmt = tx.prepare(
+                "SELECT rowid,snapshot FROM runs WHERE owner=?1 AND rowid<?2
+                 ORDER BY rowid DESC LIMIT 51",
             )?;
-            rows.map(|row| decode(row?)).collect()
+            let mut rows = stmt.query(params![owner, before.unwrap_or(i64::MAX)])?;
+            let mut runs = Vec::new();
+            let mut last = None;
+            let mut next = None;
+            while let Some(row) = rows.next()? {
+                if runs.len() == 50 {
+                    next = last;
+                    break;
+                }
+                last = Some(row.get::<_, i64>(0)?);
+                runs.push(decode(row.get(1)?)?);
+            }
+            Ok(serde_json::json!({"runs": runs, "before": next}))
+        })
+    }
+    pub fn approvals(&self, reviewer: &str) -> Result<Vec<serde_json::Value>> {
+        self.tx(|tx| {
+            let mut stmt = tx.prepare(
+                "SELECT snapshot FROM runs WHERE reviewer=? AND status='review' ORDER BY rowid",
+            )?;
+            let rows = stmt.query_map([reviewer], |row| row.get(0))?;
+            let mut result=Vec::new();
+            for row in rows {
+                let r=decode(row?)?;
+                if tx.query_row("SELECT EXISTS(SELECT 1 FROM build_assignments WHERE run_id=?)",[&r.id],|row|row.get::<_,bool>(0))? {
+                    if let Some(build)=crate::server::pilot::projection(tx,reviewer,&r.id)? {
+                        if build["decision"]["state"]=="pending" {
+                            result.push(serde_json::json!({"id":r.id,"workflow":{"name":r.workflow.name},
+                                "brief":"Review verified draft","attempt":r.attempt,"cursor":r.cursor,"review_due":r.review_due,"build":build}));
+                        }
+                    }
+                    continue;
+                }
+                result.push(serde_json::json!({
+                    "id":r.id, "template_id":r.template_id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
+                    "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
+                    "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),
+                    "grade":r.grades.last().filter(|g| g.attempt == r.attempt)
+                }));
+            }
+            Ok(result)
         })
     }
     pub fn outcomes(
         &self,
         user: &str,
-        admin: bool,
-        owners: &[String],
         filter: &crate::outcomes::Filter,
     ) -> Result<serde_json::Value> {
-        self.tx(|tx| crate::outcomes::query(tx, user, admin, owners, filter))
+        self.tx(|tx| {
+            let mut result = crate::outcomes::query(tx, user, filter)?;
+            for item in result["items"].as_array_mut().into_iter().flatten() {
+                if let Some(view) = crate::server::pilot::projection(
+                    tx,
+                    user,
+                    item["run_id"].as_str().unwrap_or(""),
+                )? {
+                    item["build"] = view;
+                }
+            }
+            Ok(result)
+        })
+    }
+    pub fn stop_coding(&self, id: &str, now: u64, actor: &str, attempt: u8) -> Result<Run> {
+        self.tx(|tx| {
+            let mut run = load(tx, id)?;
+            run.stop_coding(now, actor, attempt)?;
+            write(tx, &run)?;
+            Ok(run)
+        })
     }
     pub fn decide(&self, id: &str, now: u64, actor: &str, review: Review) -> Result<Run> {
         self.tx(|tx| {
             let mut r = load(tx, id)?;
+            crate::memory::review(tx, &r, review.decision, &review.note, now)?;
             r.decide(
                 now,
                 actor,
@@ -140,6 +237,28 @@ impl Store {
                 review.decision,
                 review.note,
             )?;
+            crate::memory::transition(tx, &r, now)?;
+            if r.template_id.as_deref() == Some("hermes-coding")
+                && r.status == flywheel_engine::Status::Completed
+                && matches!(review.decision, Decision::Approve)
+            {
+                let (ordinal, evidence) = r
+                    .artifacts
+                    .iter()
+                    .enumerate()
+                    .next_back()
+                    .ok_or_else(|| anyhow!("No candidate"))?;
+                tx.execute(
+                    "INSERT INTO coding_signoffs(run,attempt,ordinal,reviewer,evidence_id) VALUES(?,?,?,?,?)",
+                    params![
+                        r.id,
+                        r.attempt,
+                        ordinal,
+                        actor,
+                        evidence.artifact.verification_id
+                    ],
+                )?;
+            }
             write(tx, &r)?;
             Ok(r)
         })
@@ -147,16 +266,22 @@ impl Store {
     pub fn claim(
         &self,
         target: &str,
+        user: &User,
         run_id: Option<&str>,
         now: u64,
-        budget: impl Fn(&str) -> u64,
         available: impl Fn(&str) -> bool,
     ) -> Result<Option<Job>> {
         let query = "SELECT snapshot FROM runs WHERE target=?1 AND status='queued'
-                     AND (?2 IS NULL OR id=?2) ORDER BY created,rowid";
+                     AND owner=?3 AND (?2 IS NULL OR id=?2) AND NOT EXISTS
+                     (SELECT 1 FROM build_assignments b WHERE b.run_id=runs.id
+                      AND b.cursor=json_extract(runs.snapshot,'$.cursor')
+                      AND b.run_attempt=json_extract(runs.snapshot,'$.attempt')) ORDER BY created,rowid";
         self.tx(|tx| {
+            if available_slots(tx, user)? == 0 {
+                return Ok(None);
+            }
             let mut stmt = tx.prepare(query)?;
-            let queued = stmt.query_map(params![target, run_id], |row| row.get(0))?;
+            let queued = stmt.query_map(params![target, run_id, user.id], |row| row.get(0))?;
             for entry in queued {
                 let mut run = decode(entry?)?;
                 let Some(flywheel_engine::Step::Agent { adapter, .. }) =
@@ -167,16 +292,14 @@ impl Store {
                 if !available(adapter) {
                     continue;
                 }
-                let used: u64 = tx.query_row(
-                    "SELECT COALESCE(SUM(committed),0) FROM runs WHERE owner=?",
-                    [&run.owner],
-                    |row| row.get(0),
-                )?;
-                let available_cents = budget(&run.owner).saturating_sub(used);
+                let available_cents = builds::available_budget(tx, user, &run)?;
                 let mut next = run.claim(now, available_cents);
                 if let Some(job) = &mut next {
                     job.instruction =
                         crate::resources::instructions(tx, &run.workflow.steps[run.cursor])?;
+                }
+                if run.status == flywheel_engine::Status::BudgetBlocked {
+                    crate::memory::transition(tx, &run, now)?;
                 }
                 write(tx, &run)?;
                 if next.is_some() {
@@ -184,6 +307,28 @@ impl Store {
                 }
             }
             Ok(None)
+        })
+    }
+    pub fn record_recall(&self, job: &Job, ids: &[String], now: u64) -> Result<()> {
+        self.tx(|tx| {
+            let mut run = load(tx, &job.run_id)?;
+            let lease = run.lease.as_ref().ok_or_else(|| anyhow!("Missing lease"))?;
+            let active = lease.id == job.lease_id && lease.expires_at > now;
+            anyhow::ensure!(active, "Inactive memory lease");
+            run.events.push(flywheel_engine::Event {
+                at: now,
+                actor: "memory".into(),
+                message: format!("Recalled workflow lessons {}", ids.join(", ")),
+            });
+            write(tx, &run)
+        })
+    }
+    pub fn renew(&self, id: &str, target: &str, now: u64, lease: &str) -> Result<()> {
+        self.tx(|tx| {
+            let mut r = load(tx, id)?;
+            anyhow::ensure!(r.target == target, "Runner target mismatch");
+            r.renew(now, lease)?;
+            write(tx, &r)
         })
     }
     pub fn finish(
@@ -200,17 +345,22 @@ impl Store {
             let previous = r.artifacts.len();
             r.complete(now, lease, out)?;
             crate::outcomes::index(tx, &r, previous)?;
+            crate::memory::transition(tx, &r, now)?;
             write(tx, &r)
         })
     }
-    pub fn demand(&self, target: &str) -> Result<Vec<serde_json::Value>> {
-        let query = "SELECT snapshot FROM runs WHERE target=? AND status='queued' ORDER BY created,rowid LIMIT 50";
+    pub fn demand(&self, target: &str, user: &User) -> Result<Vec<serde_json::Value>> {
+        let query = "SELECT snapshot FROM runs WHERE target=? AND owner=? AND status='queued'
+                     AND NOT EXISTS (SELECT 1 FROM build_assignments b WHERE b.run_id=runs.id
+                     AND b.cursor=json_extract(runs.snapshot,'$.cursor')
+                     AND b.run_attempt=json_extract(runs.snapshot,'$.attempt')) ORDER BY created,rowid LIMIT ?";
         self.tx(|tx| {
             let mut stmt = tx.prepare(query)?;
-            let rows = stmt.query_map([target], |row| row.get(0))?;
+            let limit = available_slots(tx, user)?.min(50);
+            let rows = stmt.query_map(params![target, user.id, limit], |row| row.get(0))?;
             rows.map(|row| {
                 let run = decode(row?)?;
-                Ok(serde_json::json!({"id":run.id, "attempt":run.attempt, "cursor":run.cursor}))
+                Ok(serde_json::json!({"id":run.id, "attempt":run.attempt, "cursor":run.cursor,"owner":run.owner,"created_at":run.created_at}))
             })
             .collect()
         })
@@ -226,10 +376,45 @@ impl Store {
                         now,
                         "Lease expired; reservation retained for reconciliation",
                     );
+                    crate::memory::transition(tx, &r, now)?;
                     write(tx, &r)?;
                 }
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_pages_stay_with_the_owner_when_new_runs_arrive() -> Result<()> {
+        let store = Store::open(Path::new(":memory:"))?;
+        let template = store.templates()?.remove(0).workflow;
+        let mut run = Run::new(
+            template,
+            "a".into(),
+            "reviewer".into(),
+            "central".into(),
+            "History paging".into(),
+            1,
+        )?;
+        for i in 0..53 {
+            run.id = i.to_string();
+            run.owner = if i == 1 { "b" } else { "a" }.into();
+            store.insert(&run)?;
+        }
+        let page = store.history("a", None)?;
+        assert_eq!(page["runs"].as_array().unwrap().len(), 50);
+        run.id = "new".into();
+        store.insert(&run)?;
+        let rest = store.history("a", page["before"].as_i64())?;
+        assert_eq!(rest["runs"][0]["id"], "2");
+        assert_eq!(rest["runs"][1]["id"], "0");
+        assert!(rest["before"].is_null());
+        assert_eq!(store.history("b", None)?["runs"][0]["id"], "1");
+        Ok(())
     }
 }

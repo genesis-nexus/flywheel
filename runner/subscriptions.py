@@ -1,0 +1,59 @@
+"""Connect a leased personal worker to its owner's desktop model connection."""
+import json
+from pathlib import Path
+import re
+import sys
+import time
+
+from intake.store import db
+from .sessions import lease_matches
+
+
+PROVIDERS = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot"}
+
+
+def configure(profile):
+    sub = profile.get("subscription")
+    if not isinstance(sub, dict) or set(sub) != {"provider", "owner"}:
+        raise ValueError("A subscription needs a provider and a Flywheel owner")
+    if sub["provider"] not in PROVIDERS:
+        raise ValueError("Choose chatgpt or copilot. Use Claude Code interactively for a personal Claude plan.")
+    if not isinstance(sub["owner"], str) or not re.fullmatch(r"[\w.@-]{1,128}", sub["owner"]):
+        raise ValueError("Choose the local Flywheel worker owner")
+    if any(k in profile for k in ("key_env", "base_url")) or profile.get("network", "none") != "none":
+        raise ValueError("A personal subscription uses only its desktop connection and the offline network")
+    profile.update(network="none", base_url="subscription://" + sub["provider"])
+
+
+def authorize(path, profile, job, route):
+    sub = profile.get("subscription")
+    if not sub:
+        return
+    if not path:
+        raise ValueError("A subscription worker requires its authoritative run database")
+    with db(path, write=False) as conn:
+        row = conn.execute("SELECT snapshot FROM runs WHERE id=?", (job["run_id"],)).fetchone()
+    run = json.loads(row[0]) if row else {}
+    lease = run.get("lease") or {}
+    if (run.get("owner") != sub["owner"] or run.get("target") != "local/" + sub["owner"]
+            or run.get("template_id") != route or job.get("adapter") != route
+            or run.get("status") != "running" or run.get("attempt") != job.get("attempt")
+            or not lease_matches(lease.get("id"), job.get("lease_id"))
+            or lease.get("expires_at", 0) <= time.time()):
+        raise ValueError("This subscription is available only to its owner's active local workflow")
+
+
+def hermes_command(profile, flags):
+    args = ["chat", "--quiet", *flags, "--query-file", "-", "--toolsets", "file",
+            "--provider", "custom", "--model", profile["model"]]
+    if "subscription" in profile:
+        guest = Path(__file__).with_name("subscription_guest.py").read_text(encoding="utf-8")
+        return "python3", ["-I", "-c", guest, *args]
+    return "hermes", [*args, "--base-url", profile["base_url"]]
+
+
+def worker_command(profile, command):
+    if "subscription" not in profile:
+        return command
+    return [sys.executable, str(Path(__file__).with_name("subscription_transport.py")),
+            profile["subscription"]["provider"], profile["model"], *command]

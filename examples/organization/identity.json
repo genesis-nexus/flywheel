@@ -1,0 +1,21 @@
+{
+  "issuer": "https://identity.example.invalid",
+  "audience": "https://flywheel.example.invalid/api",
+  "jwks_uri": "https://identity.example.invalid/.well-known/jwks.json",
+  "algorithm": "RS256",
+  "origins": [
+    "https://flywheel.example.invalid"
+  ],
+  "subjects": {
+    "SUBJECT_ENGINEER": "developer",
+    "SUBJECT_REVIEWER": "reviewer",
+    "SUBJECT_COMPLIANCE": "compliance",
+    "SUBJECT_ADMIN": "operator"
+  },
+  "groups": {
+    "engineering": "editor",
+    "review": "reviewer",
+    "compliance": "reviewer",
+    "platform-admin": "admin"
+  }
+}

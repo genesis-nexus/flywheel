@@ -10,13 +10,31 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
-from intake.providers import collect, github, projects, qmetry
+from intake.providers import collect, github, jira, projects, qmetry
 from intake.files import extract
 from intake.service import Intake
 from intake.store import db
 
 
 class Sources(unittest.TestCase):
+    def test_jira_data_center_pages_and_pat(self):
+        config = dict(site="https://corp.example/jira", deployment="data_center", projects=["PILOT"])
+        spec = dict(selector="key = PILOT-1", ready="Ready", criteria_field="customfield_7")
+        def fetch(url, headers, args):
+            self.assertEqual(url, "https://corp.example/jira/rest/api/2/search")
+            self.assertEqual(headers, {"Authorization":"Bearer fixture"})
+            offset = args["startAt"]
+            row = dict(id=str(offset), key=f"PILOT-{offset}", fields=dict(
+                summary="Bug", description="Details", customfield_7="Criterion", updated="revision",
+                status={"name":"Ready"}, project={"key":"PILOT" if offset == 1 else "OTHER"}))
+            return dict(issues=[row], startAt=offset, total=2)
+        rows = list(jira(config, spec, "fixture", fetch))
+        self.assertEqual([row["link"] for row in rows], ["https://corp.example/jira/browse/PILOT-1"])
+        self.assertIn("Criterion", rows[0]["body"])
+        self.assertTrue(rows[0]["ready"])
+        with self.assertRaises(ValueError):
+            list(jira(config, spec, "fixture", lambda *args: dict(startAt=0, total=1, issues=[])))
+
     def test_repository_and_board_share_identity(self):
         issue={"node_id":"I_12","number":12,"title":"Checkout","body":"Check tax","state":"open",
                "labels":[{"name":"build"}],"html_url":"https://github.com/o/r/issues/12","updated_at":"v1"}
@@ -93,7 +111,7 @@ class Sources(unittest.TestCase):
                 self.assertIn("Verify tax",rows[0]["body"])
 
     def test_board_retains_build_revisions_and_collapses_overlapping_sources(self):
-        owner = {"id":"dev","role":"editor","token":"unused"}
+        owner = {"id":"dev","role":"editor","central_token":"fixture","token":"unused"}
         cfg = {"users":[owner]}
         record = {"key":"github:I_12","title":"Checkout","body":"Verify tax",
                   "ready":True,"valid":True,"evidence":{},"revision":"1","link":"issue/12"}
@@ -135,7 +153,7 @@ class Sources(unittest.TestCase):
             with db(path) as c:
                 c.executescript((ROOT/"db/schema.sql").read_text())
                 c.execute("INSERT INTO templates VALUES('build','{}')")
-            cfg={"users":[{"id":"a","role":"editor","token":"unused"}]}
+            cfg={"users":[{"id":"a","role":"editor","central_token":"fixture","token":"unused"}]}
             profiles={"gh":{"provider":"github","owners":["a"],"audience":["a"]}}
             engine=Intake(path,cfg,profiles,"http://127.0.0.1")
             s=dict(kind="issues",target="central",template="build",reviewer="a",repository="o/r",

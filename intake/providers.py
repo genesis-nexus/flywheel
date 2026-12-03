@@ -72,15 +72,24 @@ def item(key, title, body, ready, link, revision, evidence=None, valid=True):
 
 def jira(c, s, token, get):
     origin = c["site"].rstrip("/")
+    deployment = c.get("deployment", "cloud")
+    if deployment not in ("cloud", "data_center"):
+        raise ValueError("Unknown Jira deployment")
+    dc = deployment == "data_center"
+    if dc and c.get("cloud_id"):
+        raise ValueError("cloud_id applies only to Jira Cloud")
     base = ("https://api.atlassian.com/ex/jira/" + quote(c["cloud_id"], safe="")
             if c.get("cloud_id") else origin)
-    login = base64.b64encode(f'{c["email"]}:{token}'.encode()).decode()
+    auth = "Bearer " + token if dc else "Basic " + base64.b64encode(f'{c["email"]}:{token}'.encode()).decode()
     criteria = s.get("criteria_field") or "description"
     args = {"jql": s["selector"], "maxResults": 100,
             "fields": list(dict.fromkeys(["summary","description","updated","status","project",criteria]))}
+    path = "/rest/api/2/search" if dc else "/rest/api/3/search/jql"
+    if dc:
+        args["startAt"] = 0
     seen = set()
     while True:
-        page = get(base + "/rest/api/3/search/jql", {"Authorization":"Basic " + login}, args)
+        page = get(base + path, {"Authorization": auth}, args)
         for row in page["issues"]:
             f = row["fields"]
             if c.get("projects") and f["project"]["key"] not in c["projects"]:
@@ -92,6 +101,17 @@ def jira(c, s, token, get):
             yield item(f'jira:{origin}:{row["id"]}', f["summary"], body,
                        f["status"]["name"] == s["ready"], origin + "/browse/" + row["key"],
                        f["updated"], {"issue":row["key"],"status":f["status"]["name"]}, ac.strip())
+        if dc:
+            start = args["startAt"]
+            if page["startAt"] != start or type(page["total"]) is not int or page["total"] < 0:
+                raise ValueError("Invalid Jira pagination")
+            end = start + len(page["issues"])
+            if end >= page["total"]:
+                return
+            if end == start or end >= MAX_ITEMS:
+                raise ValueError("Incomplete or oversized Jira collection")
+            args["startAt"] = end
+            continue
         nxt = page.get("nextPageToken")
         if not nxt:
             if page.get("isLast") is False:
@@ -112,6 +132,10 @@ def github(c, s, token, get):
     if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or ".." in repo.split("/"):
         raise ValueError("Use owner/repository")
     base = "https://api.github.com/repos/" + repo
+    if s["kind"]=="pulls":
+        from .pull_requests import pull_requests
+        yield from pull_requests(base,repo,s,headers,get)
+        return
     repo_id = get(base,headers)["id"]
     kind = s["kind"]
     segment = {"issues":"issues","dependabot":"dependabot/alerts","scanning":"code-scanning/alerts"}[kind]
@@ -125,9 +149,12 @@ def github(c, s, token, get):
                 if "pull_request" in a:
                     continue
                 labels = [v["name"] for v in a["labels"]]
+                evidence = {"labels":labels}
+                if s.get("recipe") == "issue-to-pr":
+                    evidence["issue_number"] = a["number"]
                 yield item("github:"+a["node_id"],a["title"],a["body"],
                            a["state"]=="open" and (not s["ready"] or s["ready"] in labels),
-                           a["html_url"],a["updated_at"],{"labels":labels},bool(a["body"]))
+                           a["html_url"],a["updated_at"],evidence,bool(a["body"]))
                 continue
             if kind == "dependabot":
                 vuln = a["security_vulnerability"]

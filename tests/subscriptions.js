@@ -1,0 +1,159 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const {listen} = require('../desktop/subscriptions/bridge');
+const {connect, completed, identity, credential, responsesInput} = require('../desktop/subscriptions/chatgpt');
+const {copilotComplete} = require('../desktop/subscriptions/copilot');
+
+const tool = {type:'function',function:{name:'read_file',description:'Read file',parameters:{type:'object'}}};
+const call = {id:'call_1',type:'function',function:{name:'read_file',arguments:'{"path":"x"}'}};
+const body = {model:'fixture',messages:[{role:'system',content:'You are Hermes'},{role:'user',content:'Read x'},
+  {role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:'call_1',content:'value'}],tools:[tool]};
+
+test('ChatGPT replays Hermes instructions, function calls, and tool results using public Responses', async () => {
+  const input = responsesInput({...body,temperature:1});
+  assert.deepEqual(input.input[0], {type:'additional_tools',role:'developer',tools:[{...tool.function,type:'function',strict:false}]});
+  assert.equal(input.instructions,'You are Hermes');
+  assert.equal(input.input[2].name,'read_file');
+  assert.deepEqual(input.input.at(-1),{type:'function_call_output',call_id:'call_1',output:'value'});
+  assert.equal(input.store,false);
+  assert.equal(input.temperature,undefined);
+  const frame = 'data: '+JSON.stringify({type:'response.completed',response:{output:[
+    {type:'function_call',call_id:call.id,...call.function}]}})+'\r\n\r\n';
+  assert.deepEqual((await completed([Buffer.from(frame.slice(0,7)),Buffer.from(frame.slice(7))])).tool_calls,[call]);
+  await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
+});
+
+test('Copilot passes tool definitions and results through the public language-model API', async () => {
+  class Text { constructor(value) { this.value = value; } }
+  class Call { constructor(callId,name,input) { Object.assign(this,{callId,name,input}); } }
+  class Result { constructor(id,parts) { Object.assign(this,{id,parts}); } }
+  class Cancel { constructor() { this.token = {}; } cancel() {} dispose() {} }
+  const api = {LanguageModelChatMessage:{User:content=>({role:'user',content}),Assistant:content=>({role:'assistant',content})},
+    LanguageModelTextPart:Text,LanguageModelToolCallPart:Call,LanguageModelToolResultPart:Result,CancellationTokenSource:Cancel};
+  const model = {sendRequest:async (messages,options) => {
+    assert.equal(messages[2].content[0].name,'read_file');
+    assert.equal(messages[3].content[0].id,call.id);
+    assert.equal(options.tools[0].name,tool.function.name);
+    return {stream:[new Text('Reading.'),new Call(call.id,call.function.name,{path:'x'})]};
+  }};
+  const answer = await copilotComplete(api,model)(body,new AbortController().signal);
+  assert.deepEqual(answer,{role:'assistant',content:'Reading.',tool_calls:[call]});
+});
+
+test('loopback bridge requires its session token, pins the model, and stops on disconnect', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'fw-model-'));
+  let server;
+  try {
+    let calls = 0;
+    server = await listen(dir,'copilot','fixture',async () => { calls++; return {role:'assistant',content:null,tool_calls:[call]}; });
+    const record = JSON.parse(await fs.readFile(path.join(dir,'copilot.json')));
+    const url = 'http://127.0.0.1:'+record.port+'/copilot/v1/chat/completions';
+    const post = (token,request,headers={}) => fetch(url,{method:'POST',
+      headers:{Authorization:'Bearer '+token,...headers},body:JSON.stringify(request)});
+    assert.equal((await post('other',body)).status,401);
+    assert.equal((await post(record.token,body,{Origin:'https://wrong.invalid'})).status,401);
+    assert.equal((await post(record.token,{...body,model:'other'})).status,400);
+    assert.equal(calls,0);
+    const regular = await post(record.token,body);
+    assert.deepEqual((await regular.json()).choices[0].message.tool_calls,[call]);
+    const streaming = await post(record.token,{...body,stream:true});
+    const sse = await streaming.text();
+    assert.match(sse,/"finish_reason":"tool_calls"/);
+    assert.match(sse,/data: \[DONE\]/);
+    assert.equal(calls,2);
+    server.stop(); server = null;
+    await assert.rejects(post(record.token,body));
+  } finally { server?.stop(); await fs.rm(dir,{recursive:true,force:true}); }
+});
+
+test('ChatGPT sign-in exercises PKCE, loopback state, signed identity, consent, and account-specific models', async () => {
+  const native = global.fetch;
+  const {privateKey,publicKey} = crypto.generateKeyPairSync('rsa',{modulusLength:2048});
+  const key = {...publicKey.export({format:'jwk'}),kid:'test'};
+  const store = new Map(), secret = new Map();
+  const ctx = {globalState:{get:k=>store.get(k),update:(k,v)=>store.set(k,v)},
+    secrets:{get:k=>secret.get(k),store:(k,v)=>secret.set(k,v)}};
+  let auth, token, claims;
+  const open = async url => {
+    auth = new URL(url).searchParams;
+    assert.equal(auth.get('client_id'),'dynamic_agent_client');
+    assert.match(auth.get('ext_agent_host_id'),/^urn:uuid:/);
+    const callback = new URL(auth.get('redirect_uri'));
+    callback.search = new URLSearchParams({code:'test-code',state:'wrong',client_id:'issued'}).toString();
+    assert.equal((await native(callback)).status,400);
+    callback.searchParams.set('state',auth.get('state'));
+    assert.equal((await native(callback)).status,200);
+    return true;
+  };
+  global.fetch = async (url,options) => {
+    if (url.endsWith('/oauth/token')) {
+      assert.equal(options.body.get('client_id'),'issued');
+      assert.equal(options.body.get('redirect_uri'),auth.get('redirect_uri'));
+      assert.equal(auth.get('code_challenge'),crypto.createHash('sha256').update(options.body.get('code_verifier')).digest('base64url'));
+      claims = {iss:'https://auth.openai.com',aud:'issued',sub:'alice',iat:Math.floor(Date.now()/1000),
+        exp:Math.floor(Date.now()/1000)+600,nonce:auth.get('nonce')};
+      const signed = [{alg:'RS256',kid:'test'},claims].map(x=>Buffer.from(JSON.stringify(x)).toString('base64url')).join('.');
+      token = signed + '.' + crypto.sign('RSA-SHA256',Buffer.from(signed),privateKey).toString('base64url');
+      return Response.json({access_token:'synthetic-access',refresh_token:'synthetic-refresh',expires_in:3600,
+        token_type:'bearer',scope:'resource.invoke chatgpt.tokens.use.direct',id_token:token});
+    }
+    if (url.endsWith('jwks.json')) return Response.json({keys:[key]});
+    assert.equal(options.headers.Authorization,'Bearer synthetic-access');
+    if (url.endsWith('/models')) return Response.json({models:[{visibility:'list',slug:'fixture',display_name:'Fixture'}]});
+    assert.equal(url,'https://api.openai.com/v1/responses');
+    return new Response('data: '+JSON.stringify({type:'response.completed',response:{output:[
+      {type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n');
+  };
+  try {
+    const result = await connect(ctx,open);
+    assert.equal(result.models[0].id,'fixture');
+    assert.equal((await result.complete(body,new AbortController().signal)).content,'ok');
+    assert.equal(JSON.parse(secret.get('chatgpt')).subject,'alice');
+    assert.throws(()=>identity(token,[key],'issued','wrong'),/claims/);
+    assert.throws(()=>identity(token,[key],'other',claims.nonce),/claims/);
+    assert.throws(()=>identity(token,[{...key,kid:'other'}],'issued',claims.nonce),/signature/);
+    assert.throws(()=>credential({scope:'openid',token_type:'bearer',expires_in:3600,access_token:'identity-only'}),/usage was not granted/);
+  } finally { global.fetch = native; }
+});
+
+test('Claude handoff opens the installed interactive client with only the chosen brief', async () => {
+  const Module = require('node:module');
+  const manifest = require('../desktop/subscriptions/package.json');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'fw-brief-'));
+  const brief = path.join(root,'selected.md');
+  const commands = new Map();
+  let terminal, options, onClose;
+  const mock = {
+    StatusBarAlignment:{Right:2},
+    commands:{registerCommand(id,fn) { commands.set(id,fn); return {dispose(){}}; }},
+    window:{
+      createStatusBarItem:()=>({hide(){}}),
+      showOpenDialog:async () => [{scheme:'file',fsPath:brief}],
+      createTerminal(settings) { options = settings; terminal = {show(){}}; return terminal; },
+      onDidCloseTerminal(fn) { onClose=fn; return {dispose(){}}; },
+      showErrorMessage(msg) { throw new Error(msg); }
+    }
+  };
+  const original = Module._load;
+  try {
+    await fs.writeFile(brief,'Exact evidence\n');
+    Module._load = function(name,...args) { return name === 'vscode' ? mock : original.call(this,name,...args); };
+    const extension = require('../desktop/subscriptions/extension');
+    Module._load = original;
+    extension.activate({subscriptions:[]});
+    for (const {command} of manifest.contributes.commands) assert.ok(commands.has(command));
+    await commands.get('flywheel.claude')();
+    assert.equal(options.shellPath,'claude');
+    assert.ok(!options.shellArgs.includes('-p'));
+    assert.equal(await fs.readFile(path.join(options.cwd,'brief.md'),'utf8'),'Exact evidence\n');
+    assert.deepEqual(await fs.readdir(options.cwd),['brief.md']);
+    onClose(terminal);
+  } finally {
+    Module._load = original;
+    await fs.rm(root,{recursive:true,force:true});
+  }
+});

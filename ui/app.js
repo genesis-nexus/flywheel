@@ -1,6 +1,7 @@
+import { codingAvailable, mountCoding, mountSetup } from "./assets/coding.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
-import { mountOutcomes, readOutcomeRoute } from "./assets/outcomes.js";
+import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
 import {
   branches,
   stack,
@@ -26,8 +27,6 @@ const paths = {
   branch:
     "M6 6v11m0-5c6 0 10 0 10-6 M8.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M18.5 4.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0 M8.5 19.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
   browser: "M3 5h18v14H3z M3 9h18 M6 7h.1 M9 7h.1",
-  assist:
-    "m12 3 1.8 5.3L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.7z M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z",
   check: "m5 12 4 4L19 6",
   review: "M4 4h16v12H9l-5 4z M8 9h8 M8 12h5",
   eval: "M4 19h16 M7 15v-4 M12 15V5 M17 15V8",
@@ -68,13 +67,14 @@ const states = {
   completed: "Completed",
   failed: "Failed",
   rejected: "Rejected",
+  cancelled: "Cancelled",
   budget_blocked: "Budget blocked",
 };
 const catalog = {
   delivery: ["branch", "branches"],
   research: ["layers", "stack"],
   browser: ["browser", "exploded"],
-  assisted: ["assist", "relay"],
+  assisted: ["review", "relay"],
 };
 const figures = { branches, stack, exploded, relay, hub, loupe, plot };
 const figureInstances = new Map();
@@ -104,7 +104,7 @@ let state = null,
 const token = () => sessionStorage.getItem("fw-token") || "";
 const canStart = () => ["admin", "editor"].includes(state.user.role);
 const inbox = () =>
-  state.runs.filter(
+  state.approvals ?? state.runs.filter(
     (r) => r.status === "review" && r.reviewer === state.user.id,
   );
 const styleFor = (id) => catalog[id] || ["layers", "hub"];
@@ -218,18 +218,21 @@ function shell() {
   $("#account").hidden = !state;
   if (state) {
     $("#account").textContent = state.user.id.slice(0, 2).toUpperCase();
-    $("#account").title = `${state.user.id} · ${state.user.role}`;
+    $("#account").title = `${state.user.id} (${state.user.role})`;
   }
-  document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} · Flywheel`;
+  document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} | Flywheel`;
 }
 function login() {
+  olderPage = null;
+  historyCursors.length = 0;
+  historyRequest++;
   if ($("#modal").open) $("#modal").close();
   shell();
   $("#view").replaceChildren($("#login").content.cloneNode(true));
   syncFigures();
 }
 function heading(title, subtitle, action = "") {
-  return `<header class="page-head"><div><h1>${title}</h1><p>${esc(subtitle)}</p></div>${action}</header>`;
+  return `<header class="page-head"><div><h1>${title}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>${action}</header>`;
 }
 function empty(title, copy, glyph) {
   return `<div class="empty">${icon(glyph)}<div><strong>${esc(title)}</strong><p>${esc(copy)}</p></div></div>`;
@@ -245,7 +248,7 @@ function recent(runs) {
       "runs",
     );
   return `<div class="table-scroll"><table class="runs-table"><thead><tr><th>Workflow</th><th>Status</th><th>Owner</th><th>Attempt</th><th>Started</th></tr></thead><tbody>
-    ${runs.map((r) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}<small class="mobile-meta">${esc(r.owner)} · Attempt ${r.attempt}<br>${esc(stamp(r.created_at))}</small></td><td>${pill(r.status)}</td><td>${esc(r.owner)}</td><td class="numeric">${r.attempt}</td><td class="time">${esc(stamp(r.created_at))}</td></tr>`).join("")}
+    ${runs.map((r) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}<small class="mobile-meta"><span>${esc(r.owner)}</span> <span>Attempt ${r.attempt}</span> <span>${esc(stamp(r.created_at))}</span></small></td><td>${pill(r.status)}</td><td>${esc(r.owner)}</td><td class="numeric">${r.attempt}</td><td class="time">${esc(stamp(r.created_at))}</td></tr>`).join("")}
     </tbody></table></div>`;
 }
 function choices(items) {
@@ -254,7 +257,7 @@ function choices(items) {
       .map((t) => {
         const [glyph] = styleFor(t.id);
         return `<button type="button" class="choice" data-template="${esc(t.id)}" aria-pressed="${t.id === selected}">
-      <span class="tile">${icon(glyph)}</span><span class="choice-text"><strong>${esc(t.workflow.name)}</strong><small>${t.workflow.steps.length} steps${canLaunch(t.workflow) ? "" : " · Setup needed"}</small></span>${icon("forward")}</button>`;
+      <span class="tile">${icon(glyph)}</span><span class="choice-text"><strong>${esc(t.workflow.name)}</strong><small class="metadata"><span>${t.workflow.steps.length} steps</span> ${canLaunch(t.workflow) ? "" : "<span>Setup needed</span>"}</small></span>${icon("forward")}</button>`;
       })
       .join("") || '<p class="no-match">No matching templates.</p>'
   );
@@ -289,17 +292,17 @@ function inspector(t) {
     [, fig] = styleFor(t.id),
     needs = missing(w);
   const note = needs.length
-    ? `Register ${needs.join(", ")} or choose an available runtime in Configure run.`
+    ? `Register ${needs.join(", ")}${needs.includes("hermes-coding") ? " with the coding profile" : " or choose an available runtime in Configure run"}.`
     : !canFund(w)
       ? "A runtime exceeds its step ceiling. Select an eligible runtime or customize the ceiling."
       : "";
   return `<div class="inspector-main">
     <div class="inspector-copy"><h2 id="selected-name">${esc(w.name)}</h2><p>${esc(w.description)}</p>
       <dl class="specs"><div><dt>Run ceiling</dt><dd>${money(w.budget_cents)}</dd></div><div><dt>Attempt limit</dt><dd>${w.max_attempts}</dd></div></dl>
-      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}</div>
+      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}${w.memory && state.memory_available ? btn("memory","Workflow memory",t.id,"secondary") : ""}</div>
     </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
     ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
-    <div class="sequence"><h3>Workflow steps <span>${String(w.steps.length).padStart(2, "0")}</span></h3>${flow(w)}</div>`;
+    <div class="sequence"><h3>Workflow steps <span>${w.steps.length}</span></h3>${flow(w)}</div>`;
 }
 function selectTemplate(id) {
   const t = state.templates.find((x) => x.id === id);
@@ -331,14 +334,14 @@ function libraryView() {
   selected = t?.id || "";
   return (
     heading(
-      "Workflow <em>library.</em>",
-      "Choose a workflow, inspect its steps, and launch a run.",
+      "Workflow library",
+      "",
       canStart()
         ? btn("import", icon("plus") + "Create workflow", "", "secondary")
         : "",
     ) +
     `<div class="library-workbench"><section id="picker" data-open="${pickerOpen}" aria-label="Choose a workflow">
-      <div class="picker-heading"><h2>Templates</h2><span class="count">${String(state.templates.length).padStart(2, "0")}</span></div>
+      <div class="picker-heading"><h2>Templates</h2><span class="count">${state.templates.length}</span></div>
       <button id="picker-toggle" type="button" aria-expanded="${pickerOpen}" aria-controls="picker-controls">${icon("layers")}<span id="picker-title">Choose workflow</span>${icon("down")}</button>
       <div id="picker-controls"><label class="search">${icon("search")}<input id="filter" type="search" aria-label="Search templates" placeholder="Search templates" value="${esc(query)}"></label>
       <div class="choice-list">${choices(matching())}</div></div>
@@ -353,7 +356,7 @@ function approvalsView() {
       ? `<div class="review-list">${inbox()
           .map(
             (r) =>
-              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small>Attempt ${r.attempt} · ${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</small></div>${btn("detail", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
+              `<article><span class="review-icon">${icon("review")}</span><div><h2>${esc(r.workflow.name)}</h2><p>${esc(r.brief)}</p><small class="metadata"><span>Attempt ${r.attempt}</span> <span>${r.review_due <= now() ? "Reminder due" : "Nudge at " + esc(stamp(r.review_due))}</span></small></div>${btn("approval", "Review outcome " + icon("right"), r.id, "secondary")}</article>`,
           )
           .join("")}</div>`
       : empty(
@@ -385,7 +388,7 @@ function evaluationsView() {
     sectionHead("Evaluation history") +
     (rows.length
       ? `<div class="table-scroll"><table><thead><tr><th>Workflow</th><th>Attempt</th><th>Rubric score</th><th>Finding</th></tr></thead><tbody>
-      ${rows.map(({ run: r, grade: g }) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}</td><td>${g.attempt}</td><td>${g.passed} / ${g.total}</td><td>${esc(g.misses.join(" · ") || "All checks met")}</td></tr>`).join("")}</tbody></table></div>`
+      ${rows.map(({ run: r, grade: g }) => `<tr><td>${btn("detail", esc(r.workflow.name), r.id, "text-button")}</td><td>${g.attempt}</td><td>${g.passed} / ${g.total}</td><td>${esc(g.misses.join(", ") || "All checks met")}</td></tr>`).join("")}</tbody></table></div>`
       : empty(
           "No evaluation results yet",
           "A finished evaluator adds its checks to this history.",
@@ -394,6 +397,27 @@ function evaluationsView() {
   );
 }
 let designer, refreshOutcomes, historicalRun;
+let olderPage = null;
+const visibleRuns = () => olderPage?.runs ?? state.runs;
+const historyCursors = [];
+let historyRequest = 0;
+
+async function changeHistory(older) {
+  const before = older ? (olderPage ?? state).before : historyCursors.at(-2);
+  const request = ++historyRequest;
+  const session = token();
+  try {
+    const result = before == null ? null : await api("runs?before=" + encodeURIComponent(before));
+    if (request !== historyRequest || token() !== session || page !== "Runs") return;
+    if (older) historyCursors.push(before);
+    else historyCursors.pop();
+    olderPage = result;
+    render();
+  } catch (error) { notice(error.message); }
+}
+function historyControls() {
+  return `<div class="actions">${olderPage ? btn("newer", "Newer runs") : ""}${(olderPage ?? state).before ? btn("older", "Older runs") : ""}</div>`;
+}
 function render(animate = false) {
   if (!state) return;
   const v = $("#view");
@@ -410,7 +434,7 @@ function render(animate = false) {
         ? heading(
             "Runs",
             "Inspect outcomes, costs, and the history of each run.",
-          ) + recent(state.runs)
+          ) + recent(visibleRuns()) + historyControls()
         : page === "Approvals"
           ? approvalsView()
           : page === "Outcomes"
@@ -508,10 +532,34 @@ function modal(title, html, kind = "form") {
   if (!d.open) d.showModal();
   syncFigures();
 }
+async function showMemory(template, lesson = null, before = null) {
+  const current = token();
+  const params = new URLSearchParams();
+  if (lesson) params.set("lesson", lesson);
+  if (before) params.set("before", before);
+  try {
+    const data = await api("memory/" + encodeURIComponent(template) + "?" + params);
+    if (token() !== current) return;
+    const workflow = state.templates.find(t => t.id === template)?.workflow;
+    const rows = data.items.map(item => lesson
+      ? `<article><p>${esc(item.text)}</p><small>Run ${esc(item.run_id)} · Attempt ${item.attempt} · ${esc(item.kind.replaceAll("_"," "))}</small>${item.build ? `<p>Draft ${esc(item.build.repository)}#${esc(item.build.draft_pr)} · <code>${esc(item.build.head_sha)}</code></p>` : ""}</article>`
+      : `<article><h3>${esc(workflow?.steps[item.step]?.name ?? "Agent step")}</h3><p>${esc(item.text)}</p>
+         <div class="actions">${btn("memory-sources",item.observations+" source"+(item.observations===1?"":"s"),item.id)}${btn("memory-retire","Retire lesson",item.id)}</div></article>`);
+    modal(lesson ? "Lesson sources" : "Workflow memory", `<div data-memory-template="${esc(template)}" data-lesson="${lesson ?? ""}">
+      ${rows.join("") || '<p>No lessons recorded yet.</p>'}<div class="actions">${lesson ? btn("memory","All lessons",template) : ""}
+      ${data.before ? btn("memory-next","Older",data.before) : ""}</div></div>`, "memory");
+  } catch (error) { notice(error.message); }
+}
 function launch(id) {
+  if (id==="hermes-pr-review" && codingAvailable() && canStart()) { location.assign("/intake?workflow=hermes-pr-review&source=pr_review"); return; }
   const t = state.templates.find((x) => x.id === id);
   if (!t || !canStart()) return;
   const w = t.workflow;
+  if (w.steps.some(s => s.adapter === "pilot-native")) {
+    modal("Configure repository build",`<p>Choose a Jira defect and confirm its criteria and destination in work intake.</p>
+      <a class="primary" href="/intake?workflow=${encodeURIComponent(id)}">Open work intake</a>`,"launch");
+    return;
+  }
   const reviewers = [...state.reviewers].sort(
     (a, b) => Number(b === state.user.id) - Number(a === state.user.id),
   );
@@ -519,21 +567,30 @@ function launch(id) {
     "Configure run",
     `<div class="form-context">${icon(styleFor(id)[0])}<strong>${esc(w.name)}</strong><span>${w.steps.length} steps</span></div>
     <form id="launch" data-id="${esc(id)}"><label>Run brief<textarea name="brief" maxlength="8000" placeholder="Describe the outcome you need…" required></textarea></label>
-    <div class="grid2"><label>Execution target<select name="target"><option value="central">Central runner</option>${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
+    <div class="grid2"><label>Execution target<select name="target">${state.user.has_central !== false ? '<option value="central">Central runner</option>' : ""}${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
     <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
-      const options=[...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])].map(key=>{
+      const runtimes = ["hermes-coding","hermes-pr-review"].includes(s.adapter)
+        ? [s.adapter]
+        : [...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])];
+      const options=runtimes.map(key=>{
         const registered=Object.hasOwn(state.adapters,key);
         const fits=registered && state.adapters[key]<=s.ceiling_cents;
         const names={hermes:"Hermes",pi:"Pi",opencode:"OpenCode",demo:"Demo"};
-        return `<option value="${esc(key)}" ${key===s.adapter ? "selected" : ""} ${fits ? "" : "disabled"}>${esc(Object.hasOwn(names,key) ? names[key] : key)}${!registered ? " · setup required" : !fits ? " · exceeds ceiling" : ""}</option>`;
+        return `<option value="${esc(key)}" ${key===s.adapter ? "selected" : ""} ${fits ? "" : "disabled"}>${esc(Object.hasOwn(names,key) ? names[key] : key)}${!registered ? " (setup required)" : !fits ? " (exceeds ceiling)" : ""}</option>`;
       }).join("");
       return `<label>${esc(s.name)}<select data-step-runtime="${i}">${options}</select></label>`;
     }).join("")}</fieldset>
+    ${w.memory ? `<p class="hint">${state.memory_available ? "This workflow can use lessons from your completed runs. Reviewer notes and corrected rubric failures can become lessons." : "The memory service is offline. This run can proceed without recalled lessons."}</p>` : ""}
     <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
     <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
   );
+  if (id === "hermes-coding" && codingAvailable()) {
+    const setup = document.createElement("div");
+    $("#launch").prepend(setup);
+    mountSetup(setup,api);
+  }
   $("#launch").onchange = () => {
     $("#launch .primary").disabled = [...$("#launch").querySelectorAll("[data-step-runtime]")].some(el=>el.selectedOptions[0]?.disabled);
   };
@@ -576,11 +633,34 @@ function evidence(r) {
     )
     .join("");
 }
+function reviewForm(r, saved) {
+  return `<form id="decision" data-id="${esc(r.id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`;
+}
+function approval(id) {
+  const a = inbox().find(entry => entry.id === id);
+  if (!a) return;
+  if (!state.approvals) return detail(id, true);
+  if(a.build) {
+    modal(a.workflow.name,buildEvidence(a.build,esc)+`<form id="decision" data-id="${esc(id)}" data-head="${esc(a.build.head_sha)}">
+      ${a.build.memory_enabled ? '<label>Note for future builds<textarea name="build_note" maxlength="2000"></textarea></label>' : ''}<button value="reject">Reject revision</button><button class="primary" value="approve">Approve revision</button></form>`,"approval");
+    return;
+  }
+  const grade = a.grade;
+  modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
+    <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
+    ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
+    ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
+    ${reviewForm(a, "")}</div>`, "approval");
+  if ($("#coding-session")) disposeCoding = mountCoding($("#coding-session"), a, api, refresh);
+}
+let disposeCoding;
 function detail(id, force = false, supplied = null) {
-  const r = supplied || state.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
+  const r = supplied || state.runs.find((v) => v.id === id) || olderPage?.runs.find((v) => v.id === id) || (historicalRun?.id === id ? historicalRun : null);
   if (!r) return;
   const identity = JSON.stringify(r);
   if (!force && runId === id && lastRun === identity) return;
+  const pendingNote = runId === id ? document.querySelector("[data-coding-note]")?.value || "" : "";
+  disposeCoding?.();
   const saved = runId === id ? $("#decision textarea")?.value || "" : "";
   runId = id;
   lastRun = identity;
@@ -593,12 +673,10 @@ function detail(id, force = false, supplied = null) {
         : r.status === "completed"
           ? "stack"
           : "branches";
-  const review = canReview
-    ? `<form id="decision" data-id="${esc(id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`
-    : "";
+  const review = canReview ? reviewForm(r, saved) : "";
   modal(
     r.workflow.name,
-    `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small>Attempt ${r.attempt} / ${r.workflow.max_attempts} · ${esc(r.target)}</small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
+    `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small class="metadata"><span>Attempt ${r.attempt} of ${r.workflow.max_attempts}</span> <span>Target ${esc(r.target)}</span></small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
     <div class="detail-flow">${flow(r.workflow, r.cursor)}</div><dl class="ledger">${[
       ["Owner", r.owner],
       ["Reviewer", r.reviewer],
@@ -608,11 +686,26 @@ function detail(id, force = false, supplied = null) {
     ]
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
-    <section><h3>Outcome evidence</h3>${evidence(r)}</section>
-    <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span>Attempt ${g.attempt} · ${g.passed} / ${g.total} checks met${g.misses.length ? " · " + esc(g.misses.join(" · ")) : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
-    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small>${esc(stamp(e.at))} · ${esc(e.actor)}</small></li>`).join("")}</ol></details></div>`,
+    ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
+    <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
+    <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
+    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
     "run",
   );
+  const exportBrief = $("#export-claude-brief");
+  if (exportBrief) exportBrief.onclick = () => {
+    const last = r.artifacts.at(-1);
+    const brief = [r.workflow.name, "Run " + r.id, "Request", r.brief,
+      ...(last ? ["Evidence from attempt " + last.attempt, last.artifact.body] : [])].join("\n\n");
+    const url = URL.createObjectURL(new Blob([brief], {type:"text/markdown;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "flywheel-review-" + r.id + ".md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const coding = $("#coding-session");
+  if (coding) disposeCoding = mountCoding(coding,r,api,refresh,pendingNote);
 }
 async function refresh() {
   if (!token()) {
@@ -679,6 +772,19 @@ document.addEventListener("click", (e) => {
   if (action === "close") $("#modal").close();
   if (action === "launch") launch(id);
   if (action === "detail") detail(id, true);
+  if (action === "approval") approval(id);
+  if (action === "memory") showMemory(id);
+  const panel = b.closest("[data-memory-template]");
+  if (panel) {
+    const template = panel.dataset.memoryTemplate;
+    if (action === "memory-sources") showMemory(template, id);
+    if (action === "memory-next") showMemory(template, panel.dataset.lesson || null, id);
+    if (action === "memory-retire") {
+      api("memory/" + encodeURIComponent(template) + "/" + id + "/retire", {})
+        .then(() => showMemory(template)).catch(error => notice(error.message));
+    }
+  }
+  if (action === "newer" || action === "older") changeHistory(action === "older");
   if (action === "import" || action === "edit") edit(id);
   if (action === "inbox") navigate("Approvals");
   if (action === "runs") navigate("Runs");
@@ -740,7 +846,8 @@ document.addEventListener("submit", async (e) => {
       created = (await api("templates", designer())).id;
     if (form.id === "decision") {
       next = form.dataset.id;
-      changedRun = await api(`runs/${next}/decision`, {
+      if(form.dataset.head) await api(`builds/${next}/decision`,{head_sha:form.dataset.head,note:form.elements.build_note?.value || "",decision:action==="approve"?"approved":"rejected"});
+      else changedRun = await api(`runs/${next}/decision`, {
         attempt: Number(form.dataset.attempt),
         cursor: Number(form.dataset.cursor),
         decision: action,
@@ -755,7 +862,12 @@ document.addEventListener("submit", async (e) => {
     }
     render();
     if (changedRun && historicalRun?.id === next) historicalRun = changedRun;
-    if (next) detail(next, true, changedRun);
+    if (changedRun?.accepted && changedRun.status === "completed" && $("#coding-session")) {
+      disposeCoding?.();
+      modal("Approved coding run", '<section id="coding-session"></section>', "approval");
+      disposeCoding = mountCoding($("#coding-session"), {id:next,attempt:Number(form.dataset.attempt)}, api, refresh);
+    } else if (changedRun?.accepted) $("#modal").close();
+    else if (next) detail(next, true, changedRun);
     else $("#modal").close();
   } catch (e) {
     $("#modal-error").textContent = e.message;

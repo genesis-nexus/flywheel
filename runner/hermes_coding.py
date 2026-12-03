@@ -1,0 +1,275 @@
+"""Run Hermes against a single operator-approved Git revision in disposable containers."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+from contextlib import closing
+import subprocess
+import tempfile
+import time
+from threading import Thread
+from urllib.parse import urlsplit
+import uuid
+
+
+class CodingError(ValueError):
+    pass
+
+
+class CodingJobs:
+    """Claim one model invocation per lease, including after a shim restart."""
+    def __init__(self, database):
+        self.database = database
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("""CREATE TABLE IF NOT EXISTS coding_jobs
+                (lease TEXT PRIMARY KEY, request TEXT NOT NULL, started INTEGER NOT NULL,
+                 receipt TEXT, error TEXT)""")
+
+    def execute(self, key, job, run):
+        try:
+            lease = key if isinstance(key,str) and re.fullmatch(r"[0-9a-f]{64}",key) else str(uuid.UUID(key))
+        except (ValueError, TypeError, AttributeError) as exc:
+            raise CodingError("A valid lease key is required") from exc
+        if lease != job.get("lease_id"):
+            raise CodingError("Lease and request key disagree")
+        request = hashlib.sha256(json.dumps(job, sort_keys=True).encode()).hexdigest()
+        with closing(sqlite3.connect(self.database)) as db:
+            with db:
+                claimed = db.execute("INSERT OR IGNORE INTO coding_jobs (lease,request,started) "
+                                     "VALUES (?,?,?)", (lease, request, int(time.time()))).rowcount
+            if not claimed:
+                while True:
+                    previous, started, receipt, error = db.execute(
+                        "SELECT request,started,receipt,error FROM coding_jobs WHERE lease=?", (lease,)
+                    ).fetchone()
+                    if previous != request:
+                        raise CodingError("Lease was already used for a different request")
+                    if receipt is not None:
+                        return json.loads(receipt)
+                    if error is not None or time.time() - started >= 1080:
+                        raise CodingError(error or "Previous execution is unresolved; inspect the run")
+                    time.sleep(1)
+            try:
+                artifact = run()
+            except Exception as exc:
+                reason = str(exc) if isinstance(exc, CodingError) else "Coding worker failed"
+                with db:
+                    db.execute("UPDATE coding_jobs SET error=? WHERE lease=?", (reason, lease))
+                raise CodingError(reason) from exc
+            with db:
+                db.execute("UPDATE coding_jobs SET receipt=? WHERE lease=?", (json.dumps(artifact), lease))
+            return artifact
+
+
+def load_profile(path, personal=None):
+    path = Path(path).resolve()
+    p = json.loads(path.read_text(encoding="utf-8"))
+    if personal is not None:
+        provider, owner, model = personal
+        for key in ("network", "key_env", "base_url"):
+            p.pop(key, None)
+        p.update(subscription={"provider":provider, "owner":owner}, model=model)
+    if "subscription" in p:
+        from .subscriptions import configure
+        configure(p)
+    if p.setdefault("container_engine","docker") not in ("docker","podman"):
+        raise CodingError("Choose Docker or Podman for the container engine")
+    for key in ("repository", "checkout", "revision", "hermes_image", "verifier_image",
+                "network", "model", "base_url", "check"):
+        if not isinstance(p.get(key), str) or not p[key].strip():
+            raise CodingError(f"Missing coding profile field: {key}")
+    if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", p["repository"]):
+        raise CodingError("Expected an owner/repository name")
+    if not re.fullmatch(r"[0-9a-f]{40}", p["revision"]):
+        raise CodingError("Pin the coding profile to a full Git commit SHA")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", p["network"]) or p["network"] in ("host", "bridge"):
+        raise CodingError("Choose a dedicated Docker network for the model endpoint")
+    for key in ("hermes_image", "verifier_image"):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_:@-]*", p[key]):
+            raise CodingError(f"Invalid Docker image reference: {key}")
+    url = urlsplit(p["base_url"])
+    if "subscription" not in p and (url.scheme not in ("https", "http") or not url.hostname
+            or url.username or url.password or url.query or url.fragment):
+        raise CodingError("Use a model endpoint URL without embedded credentials")
+    if not p["check"].startswith("/opt/") or ".." in Path(p["check"]).parts:
+        raise CodingError("Install the independent check under /opt in the verifier image")
+    if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
+        raise CodingError("Invalid model key environment variable")
+    p["checkout"] = str((path.parent / p["checkout"]).resolve(strict=True))
+    return p
+
+
+# The Git metadata is private to the helper container. Hermes can only edit /work.
+INDEX = """set -eu
+git init --bare -q /tmp/base.git
+export GIT_DIR=/tmp/base.git GIT_WORK_TREE=/work
+git index-pack --stdin </inputs/base.pack >/dev/null
+git read-tree "$1"
+"""
+CHECKOUT = INDEX + 'git checkout-index -a --prefix=/work/\n'
+DIFF = INDEX + """
+cd /work
+test -z "$(find . -name .git -print -quit)"
+git add -A -- .
+git diff --cached --binary --full-index --no-renames --no-ext-diff --no-textconv "$1" --
+"""
+VERIFY = """set -eu
+mkdir /tmp/candidate
+cd /tmp/candidate
+git init -q
+git index-pack --stdin </inputs/base.pack >/dev/null
+git read-tree --reset -u "$1"
+git apply --index --binary /inputs/candidate.patch
+exec "$2" 2>&1
+"""
+
+
+def coding_artifact(profile, job, session=None):
+    # Each request gets separate storage, even for overlapping attempts on one run.
+    engine = profile.get("container_engine","docker")
+    name = "flywheel-code-" + uuid.uuid4().hex
+    repo = ["git", "-C", profile["checkout"]]
+    base = profile["revision"]
+    commit = subprocess.check_output([*repo, "rev-parse", "--verify", base + "^{commit}"],
+                                     text=True, timeout=15).strip()
+    if commit != base:
+        raise CodingError("The coding profile must pin a commit object")
+    tree = subprocess.check_output([*repo, "rev-parse", "--verify", base + "^{tree}"],
+                                   text=True, timeout=15).strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", tree):
+        raise CodingError("Expected a SHA-1 Git tree")
+    listing = subprocess.check_output([*repo, "ls-tree", "-r", tree], timeout=30)
+    if any(row.startswith(b"160000 ") for row in listing.splitlines()):
+        raise CodingError("The coding runner does not yet support submodules")
+    deadline = time.monotonic() + 960
+    env = dict(os.environ)
+    key = profile.get("key_env")
+    if key:
+        if not env.get(key):
+            raise CodingError("Configured model credential is unavailable")
+        env["OPENAI_API_KEY"] = env[key]
+    with tempfile.TemporaryDirectory(prefix="flywheel-input-") as tmp:
+        inputs = Path(tmp) / "inputs"
+        inputs.mkdir()
+        inputs.chmod(0o755)
+        # Only the offline helper sees this directory. Paths never come from the brief.
+        with (inputs / "base.pack").open("wb") as pack:
+            subprocess.run([*repo, "pack-objects", "--revs", "--stdout"],
+                           input=(tree + "\n").encode(), stdout=pack, check=True, timeout=60)
+        (inputs / "base.pack").chmod(0o644)
+        subprocess.run([engine, "volume", "create", "--label", "io.flywheel.hermes-coding=true", name], stdout=subprocess.DEVNULL,
+                       check=True, timeout=20)
+        try:
+            def container(stage, image, entry, args, *, inputs_mount=False, work=False,
+                          root=False, network="none", extra=(), prompt=None, limit=60,
+                          output_limit=None):
+                if session:
+                    session.check()
+                cname = name + "-" + stage
+                cmd = [engine, "run", "--rm", "--pull=never", "--name", cname,
+                       "--network", network, "--read-only", "--cap-drop=ALL",
+                       "--security-opt=no-new-privileges", "--pids-limit=128",
+                       "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+                       "--user", "0:0" if root else "65532:65532",
+                       "--env", "HOME=/tmp", "--log-driver=none"]
+                if work:
+                    cmd += ["--volume", name + ":/work", "--workdir", "/work"]
+                if inputs_mount:
+                    cmd += ["--volume", str(inputs) + ":/inputs:ro"]
+                if prompt is not None:
+                    cmd.append("-i")
+                cmd += [*extra, "--entrypoint", entry, image, *args]
+                if stage == "agent":
+                    cmd = worker_command(profile, cmd)
+                # Stream only bounded evidence into memory. Agent stdout is not evidence.
+                captured = bytearray()
+                with tempfile.TemporaryFile() as stdin:
+                    if prompt:
+                        stdin.write(prompt)
+                        stdin.seek(0)
+                    with subprocess.Popen(cmd, stdin=stdin, env=env, stderr=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE if output_limit else subprocess.DEVNULL) as proc:
+                        def drain():
+                            with proc.stdout as stream:
+                                for chunk in iter(lambda: stream.read(65536), b""):
+                                    room = output_limit + 1 - len(captured)
+                                    if room:
+                                        captured.extend(chunk[:room])
+                        reader = Thread(target=drain) if output_limit else None
+                        if reader:
+                            reader.start()
+                        try:
+                            end = min(deadline, time.monotonic() + limit)
+                            while True:
+                                remaining = end - time.monotonic()
+                                if remaining <= 0:
+                                    raise subprocess.TimeoutExpired(cmd, limit)
+                                try:
+                                    rc = proc.wait(timeout=min(1, remaining) if session else remaining)
+                                    break
+                                except subprocess.TimeoutExpired:
+                                    if session:
+                                        session.check()
+                        except (subprocess.TimeoutExpired, ValueError) as exc:
+                            proc.kill()
+                            subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
+                            if isinstance(exc, ValueError):
+                                raise CodingError(str(exc)) from exc
+                            raise CodingError(f"{stage} timed out") from exc
+                        finally:
+                            if reader:
+                                reader.join()
+                if rc and stage == "agent" and profile.get("subscription"):
+                    subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
+                    raise CodingError("Hermes subscription run failed. Check the desktop connection, model and allowance.")
+                return rc, bytes(captured)
+
+            verifier = profile["verifier_image"]
+            rc, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
+            if rc:
+                raise CodingError("Could not initialize the coding volume")
+            rc, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
+                              inputs_mount=True, work=True)
+            if rc:
+                raise CodingError("Could not check out the pinned revision")
+            extra = ["--env", "HERMES_HOME=/tmp/hermes"]
+            if key:
+                extra += ["--env", "OPENAI_API_KEY"]
+            from .subscriptions import hermes_command, worker_command
+            entry, args = hermes_command(profile, [])
+            while True:
+                notes, through = session.turn() if session else ([], 0)
+                context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
+                context["followups"] = notes
+                rc, _ = container("agent", profile["hermes_image"], entry, args,
+                                  work=True, network=profile["network"], extra=extra,
+                                  prompt=json.dumps(context,ensure_ascii=False).encode(), limit=600)
+                if rc:
+                    raise CodingError("Hermes did not complete the coding step")
+                if not session or session.freeze(through):
+                    break
+            rc, patch = container("diff", verifier, "sh", ["-c", DIFF, "diff", tree],
+                                  work=True, inputs_mount=True, output_limit=24000)
+            if rc or not patch or len(patch) > 24000:
+                raise CodingError("Expected a nonempty patch up to 24 KB")
+            patch_text = patch.decode("utf-8")
+            (inputs / "candidate.patch").write_bytes(patch)
+            (inputs / "candidate.patch").chmod(0o644)
+            # Reconstruct only the exact submitted patch. Ignored or untracked scratch
+            # files from the agent must never affect the independent check.
+            rc, output = container("verify", verifier, "sh", ["-c", VERIFY, "verify", tree, profile["check"]],
+                                   inputs_mount=True, limit=180, output_limit=2000)
+            result = "passed" if rc == 0 else f"failed (exit {rc})"
+            digest = hashlib.sha256(patch).hexdigest()
+            body = (f"Repository: {profile['repository']}\nBase commit: {base}\nPatch SHA-256: {digest}\n"
+                    f"Independent check: {result}\n{output[:2000].decode('utf-8', 'replace')}\n\nPatch:\n{patch_text}")
+            proof = None
+            if session:
+                proof = session.save(dict(repository=profile["repository"], base=base, digest=digest, patch=patch_text,
+                                  passed=rc == 0, exit_code=rc, output=output[:2000].decode("utf-8", "replace")), body)
+            return {"label": f"Hermes patch · tests {result}", "body": body, "url": None,
+                    "repository": profile["repository"], "tests_passed": rc == 0, "verification_id": proof}
+        finally:
+            subprocess.run([engine, "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)

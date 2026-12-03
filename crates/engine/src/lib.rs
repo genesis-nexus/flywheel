@@ -1,11 +1,13 @@
 //! Deterministic workflow transitions. All timestamps are supplied by the caller.
-use anyhow::{bail, ensure, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
+    #[serde(default)]
+    pub memory: bool,
     pub name: String,
     pub description: String,
     pub steps: Vec<Step>,
@@ -133,9 +135,14 @@ pub enum Status {
     Failed,
     BudgetBlocked,
     Rejected,
+    Cancelled,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests_passed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub label: String,
@@ -164,6 +171,8 @@ pub struct Event {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lease {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renew_until: Option<u64>,
     pub id: String,
     pub expires_at: u64,
     pub reserved_cents: u32,
@@ -191,7 +200,16 @@ pub struct Run {
     pub events: Vec<Event>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MemoryHint {
+    pub id: i64,
+    pub text: String,
+    pub source_run: String,
+    pub observations: u32,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Job {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub memory: Vec<MemoryHint>,
     pub run_id: String,
     pub lease_id: String,
     pub adapter: String,
@@ -350,6 +368,7 @@ impl Run {
         }
         let lease_id = Uuid::new_v4().to_string();
         let job = Job {
+            memory: Vec::new(),
             run_id: self.id.clone(),
             lease_id: lease_id.clone(),
             adapter: adapter.clone(),
@@ -361,6 +380,7 @@ impl Run {
             ceiling_cents: *ceiling_cents,
         };
         self.lease = Some(Lease {
+            renew_until: Some(now + 1200),
             id: lease_id,
             expires_at: now + 120,
             reserved_cents: *ceiling_cents,
@@ -368,6 +388,17 @@ impl Run {
         self.status = Status::Running;
         self.event(now, "runner", "Claimed agent step");
         Some(job)
+    }
+    pub fn renew(&mut self, now: u64, lease_id: &str) -> Result<()> {
+        let lease = self.lease.as_mut().context("No active lease")?;
+        ensure!(
+            self.status == Status::Running && lease.id == lease_id && now < lease.expires_at,
+            "Stale worker heartbeat"
+        );
+        let limit = lease.renew_until.context("Lease is not renewable")?;
+        ensure!(now < limit, "Step time limit reached");
+        lease.expires_at = (now + 120).min(limit);
+        Ok(())
     }
     pub fn fail_lease(&mut self, now: u64, reason: &str) {
         if let Some(lease) = self.lease.take() {
@@ -403,18 +434,48 @@ impl Run {
                 );
                 self.spent_cents += out.cost_cents;
                 self.lease = None;
+                let checks_failed = out.artifact.tests_passed == Some(false);
                 self.artifacts.push(Evidence {
                     attempt: self.attempt,
                     step: self.cursor,
                     artifact: out.artifact,
                 });
                 self.event(now, "runner", "Recorded step outcome");
+                if checks_failed {
+                    self.status = Status::Failed;
+                    self.event(now, "verifier", "Candidate failed independent verification");
+                    return Ok(());
+                }
                 self.cursor += 1;
                 self.status = Status::Queued;
                 self.advance(now);
             }
             Err(reason) => self.fail_lease(now, &reason),
         }
+        Ok(())
+    }
+    pub fn stop_coding(&mut self, now: u64, actor: &str, attempt: u8) -> Result<()> {
+        ensure!(
+            self.template_id.as_deref() == Some("hermes-coding") && self.owner == actor,
+            "Only the owner can stop this coding run"
+        );
+        ensure!(self.attempt == attempt, "Run attempt changed");
+        if self.status == Status::Cancelled {
+            return Ok(());
+        }
+        ensure!(
+            matches!(
+                self.status,
+                Status::Queued | Status::Running | Status::Review
+            ),
+            "Run already ended"
+        );
+        if let Some(lease) = self.lease.take() {
+            self.spent_cents += lease.reserved_cents;
+        }
+        self.status = Status::Cancelled;
+        self.review_due = None;
+        self.event(now, actor, "Stopped coding run");
         Ok(())
     }
     pub fn decide(
