@@ -69,6 +69,8 @@ def main():
     )
     parser.add_argument("--hermes-coding", type=Path, metavar="PROFILE",
                         help="Enable the sandboxed Hermes coding workflow for one pinned repository")
+    parser.add_argument("--subscription", choices=["chatgpt", "copilot"],
+                        help="Use the model connected in VS Code on the owner's local coding worker")
     parser.add_argument("--github-publisher", type=Path, metavar="PROFILE",
                         help="Enable draft publication using a scoped GitHub App")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
@@ -89,7 +91,9 @@ def main():
             parser.error("Choose a dedicated corporate state directory outside the code checkout")
     if args.github_publisher and not args.hermes_coding:
         parser.error("--github-publisher requires --hermes-coding")
-    coding_profile = None
+    if args.subscription and not args.hermes_coding:
+        parser.error("--subscription requires --hermes-coding PROFILE")
+    coding_profile = personal = None
     runtimes = list(dict.fromkeys(args.runtime))
     overrides = json.loads(args.adapters.read_text()) if args.adapters else {}
     try:
@@ -162,7 +166,20 @@ def main():
         }
     if args.hermes_coding:
         from runner.hermes_coding import load_profile
-        coding_profile = load_profile(args.hermes_coding)
+        local_owner = deployment.get("local_worker_owner") if deployment else "developer"
+        if args.subscription:
+            from http.client import HTTPException
+            from runner.subscription_transport import selected_model
+            if not local_owner:
+                parser.error("Configure a local worker owner before connecting their subscription")
+            try:
+                personal = (args.subscription, local_owner, selected_model(args.subscription))
+            except (OSError, ValueError, HTTPException):
+                parser.error("Connect the selected plan with Flywheel: Connect a model subscription in VS Code")
+        coding_profile = load_profile(args.hermes_coding, personal)
+        sub = coding_profile.get("subscription")
+        if sub and sub["owner"] != local_owner:
+            parser.error("The subscription owner must match this workspace's local worker")
         if not shutil.which(coding_profile["container_engine"]):
             parser.error("Install the configured Hermes container engine")
         registry["hermes-coding"] = {
@@ -255,6 +272,8 @@ def main():
             if args.hermes_coding:
                 command.extend(["--coding-profile", str(args.hermes_coding.resolve()),
                                 "--session-db", str(STATE/"hub.sqlite"), "--receipt-db", str(STATE/"hermes-coding.sqlite")])
+                if personal:
+                    command.extend(["--subscription-profile", *personal])
                 if coding.publisher:
                     command.extend(["--publication-base", coding.publisher.cfg["base_branch"]])
             if args.hermes_model:

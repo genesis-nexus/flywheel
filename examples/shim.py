@@ -89,6 +89,11 @@ class Handler(BaseHTTPRequestHandler):
                 from runner.hermes_coding import CodingError, coding_artifact
                 try:
                     def work():
+                        from runner.subscriptions import authorize
+                        try:
+                            authorize(self.server.session_db, self.server.coding_profile, job, route)
+                        except ValueError as exc:
+                            raise CodingError(str(exc)) from exc
                         if self.server.session_db:
                             from enterprise.policy import authorize_worker
                             authorize_worker(self.server.session_db,job["run_id"],self.server.coding_profile)
@@ -123,6 +128,8 @@ if __name__ == "__main__":
     parser.add_argument("--publication-base", help="Configured GitHub App target branch")
     parser.add_argument("--receipt-db",type=Path,help="Private worker receipt database")
     parser.add_argument("--session-db", type=Path, help="Launcher hub database for live controls")
+    parser.add_argument("--subscription-profile", nargs=3, metavar=("PROVIDER","OWNER","MODEL"),
+                        help="Personal model selection pinned by the local launcher")
     parser.add_argument("--coding-profile", type=Path, help="Operator-owned Hermes coding configuration")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
@@ -146,7 +153,7 @@ if __name__ == "__main__":
         server.publication_base = args.publication_base
         server.session_db = args.session_db
         server.coding_jobs = CodingJobs(args.receipt_db or state / "hermes-coding.sqlite")
-        server.coding_profile = load_profile(args.coding_profile)
+        server.coding_profile = load_profile(args.coding_profile, args.subscription_profile)
     server.hermes_model = args.hermes_model
     server.token = token
     server.routes = set(args.enable)

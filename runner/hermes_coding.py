@@ -63,9 +63,17 @@ class CodingJobs:
             return artifact
 
 
-def load_profile(path):
+def load_profile(path, personal=None):
     path = Path(path).resolve()
     p = json.loads(path.read_text(encoding="utf-8"))
+    if personal is not None:
+        provider, owner, model = personal
+        for key in ("network", "key_env", "base_url"):
+            p.pop(key, None)
+        p.update(subscription={"provider":provider, "owner":owner}, model=model)
+    if "subscription" in p:
+        from .subscriptions import configure
+        configure(p)
     if p.setdefault("container_engine","docker") not in ("docker","podman"):
         raise CodingError("Choose Docker or Podman for the container engine")
     for key in ("repository", "checkout", "revision", "hermes_image", "verifier_image",
@@ -82,7 +90,8 @@ def load_profile(path):
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_:@-]*", p[key]):
             raise CodingError(f"Invalid Docker image reference: {key}")
     url = urlsplit(p["base_url"])
-    if url.scheme not in ("https", "http") or not url.hostname or url.username or url.password or url.query or url.fragment:
+    if "subscription" not in p and (url.scheme not in ("https", "http") or not url.hostname
+            or url.username or url.password or url.query or url.fragment):
         raise CodingError("Use a model endpoint URL without embedded credentials")
     if not p["check"].startswith("/opt/") or ".." in Path(p["check"]).parts:
         raise CodingError("Install the independent check under /opt in the verifier image")
@@ -172,6 +181,8 @@ def coding_artifact(profile, job, session=None):
                 if prompt is not None:
                     cmd.append("-i")
                 cmd += [*extra, "--entrypoint", entry, image, *args]
+                if stage == "agent":
+                    cmd = worker_command(profile, cmd)
                 # Stream only bounded evidence into memory. Agent stdout is not evidence.
                 captured = bytearray()
                 with tempfile.TemporaryFile() as stdin:
@@ -210,6 +221,9 @@ def coding_artifact(profile, job, session=None):
                         finally:
                             if reader:
                                 reader.join()
+                if rc and stage == "agent" and profile.get("subscription"):
+                    subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
+                    raise CodingError("Hermes subscription run failed. Check the desktop connection, model and allowance.")
                 return rc, bytes(captured)
 
             verifier = profile["verifier_image"]
@@ -223,14 +237,13 @@ def coding_artifact(profile, job, session=None):
             extra = ["--env", "HERMES_HOME=/tmp/hermes"]
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
+            from .subscriptions import hermes_command, worker_command
+            entry, args = hermes_command(profile, [])
             while True:
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
                 context["followups"] = notes
-                rc, _ = container("agent", profile["hermes_image"], "hermes",
-                                  ["chat", "--quiet", "--query-file", "-", "--toolsets", "file",
-                                   "--provider", "custom", "--model", profile["model"],
-                                   "--base-url", profile["base_url"]],
+                rc, _ = container("agent", profile["hermes_image"], entry, args,
                                   work=True, network=profile["network"], extra=extra,
                                   prompt=json.dumps(context,ensure_ascii=False).encode(), limit=600)
                 if rc:

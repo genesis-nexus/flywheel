@@ -623,11 +623,23 @@ function detail(id, force = false, supplied = null) {
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
-    <section><h3>Outcome evidence</h3>${evidence(r)}</section>
+    <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span>Attempt ${g.attempt} · ${g.passed} / ${g.total} checks met${g.misses.length ? " · " + esc(g.misses.join(" · ")) : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small>${esc(stamp(e.at))} · ${esc(e.actor)}</small></li>`).join("")}</ol></details></div>`,
     "run",
   );
+  const exportBrief = $("#export-claude-brief");
+  if (exportBrief) exportBrief.onclick = () => {
+    const last = r.artifacts.at(-1);
+    const brief = [r.workflow.name, "Run " + r.id, "Request", r.brief,
+      ...(last ? ["Evidence from attempt " + last.attempt, last.artifact.body] : [])].join("\n\n");
+    const url = URL.createObjectURL(new Blob([brief], {type:"text/markdown;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "flywheel-review-" + r.id + ".md";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const coding = $("#coding-session");
   if (coding) disposeCoding = mountCoding(coding,r,api,refresh,pendingNote);
 }

@@ -1,5 +1,6 @@
 """Authenticated endpoints for the launcher's two consoles."""
 import os
+import http.client
 import re
 import shutil
 import subprocess
@@ -37,7 +38,19 @@ class CodingConsole:
                 except (OSError,subprocess.TimeoutExpired):
                     ready=False
                 checks.append(dict(label=label,ready=ready,detail=hint))
-            checks.append(dict(label="Model configuration",ready=not p.get("key_env") or bool(os.getenv(p["key_env"])),
+            if "subscription" in p:
+                from .subscriptions import PROVIDERS
+                from .subscription_transport import check_connection
+                sub = p["subscription"]
+                try:
+                    check_connection(sub["provider"], p["model"])
+                    connected = True
+                except (ValueError, OSError, http.client.HTTPException):
+                    connected = False
+                checks.append(dict(label=PROVIDERS[sub["provider"]], ready=connected,
+                                   detail=f"Local worker for {sub['owner']} · {p['model']} · connect in VS Code"))
+            else:
+                checks.append(dict(label="Model configuration",ready=not p.get("key_env") or bool(os.getenv(p["key_env"])),
                                detail=f"{p['model']} · connectivity is checked on the first run"))
         checks.append(dict(label="GitHub App publisher",ready=bool(self.publisher and shutil.which("openssl")),
                            detail=("Draft PRs target "+self.publisher.cfg["base_branch"] if self.publisher else

@@ -1,0 +1,124 @@
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const path = require('node:path');
+const {randomUUID, randomBytes, timingSafeEqual} = require('node:crypto');
+
+const LIMIT = 2 * 1024 * 1024;
+
+function messageText(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.every(p => p.type === 'text' && typeof p.text === 'string'))
+    return value.map(p => p.text).join('\n');
+  throw new Error('This worker accepts text and file-tool messages');
+}
+
+function validate(body, model) {
+  if (body.model !== model || !Array.isArray(body.messages) || !body.messages.length)
+    throw new Error('Select the connected model');
+  if (body.tools && (!Array.isArray(body.tools) || body.tools.some(t =>
+    t.type !== 'function' || typeof t.function?.name !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(t.function.name))))
+    throw new Error('Unsupported tool');
+  for (const msg of body.messages) {
+    if (!['system','developer','user','assistant','tool'].includes(msg.role)) throw new Error('Unsupported role');
+    messageText(msg.content);
+    if (msg.tool_calls && (!Array.isArray(msg.tool_calls) || msg.role !== 'assistant' ||
+        msg.tool_calls.some(call => call.type !== 'function' || !call.id || !call.function?.name ||
+          typeof call.function.arguments !== 'string'))) throw new Error('Invalid tool history');
+    if (msg.role === 'tool' && !msg.tool_call_id) throw new Error('Missing tool call ID');
+  }
+}
+
+function respond(res, model, stream, message) {
+  const common = {id:'chatcmpl-' + randomUUID(), model, created:Math.floor(Date.now()/1000)};
+  const finish = message.tool_calls?.length ? 'tool_calls' : 'stop';
+  if (!stream) {
+    res.writeHead(200, {'Content-Type':'application/json'});
+    return res.end(JSON.stringify({...common, object:'chat.completion', choices:[{index:0, message, finish_reason:finish}]}));
+  }
+  // Each tool call needs a stable index in the Hermes streaming protocol.
+  const delta = {...message};
+  if (delta.tool_calls) delta.tool_calls = delta.tool_calls.map((call,index) => ({...call,index}));
+  res.writeHead(200, {'Content-Type':'text/event-stream', 'Cache-Control':'no-store'});
+  for (const [part, reason] of [[delta, null], [{}, finish]]) {
+    const chunk = {...common,object:'chat.completion.chunk',choices:[{index:0,delta:part,finish_reason:reason}]};
+    res.write('data: ' + JSON.stringify(chunk) + '\n\n');
+  }
+  res.end('data: [DONE]\n\n');
+}
+
+async function listen(directory, provider, model, complete) {
+  await fs.mkdir(directory, {recursive:true,mode:0o700});
+  const info = await fs.lstat(directory);
+  if (!info.isDirectory() || (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077))))
+    throw new Error('The desktop connection directory must be private to your OS user.');
+  const token = randomBytes(32).toString('hex');
+  const auth = Buffer.from('Bearer ' + token);
+  const active = new Set();
+  let finishClosing;
+  const server = http.createServer(async (req, res) => {
+    const reply = (status, message) => {
+      if (res.destroyed) return;
+      res.writeHead(status, {'Content-Type':'application/json'});
+      res.end(JSON.stringify({error:{message}}));
+    };
+    const supplied = Buffer.from(req.headers.authorization || '');
+    if (req.headers.origin || supplied.length !== auth.length || !timingSafeEqual(supplied,auth))
+      return reply(401,'The desktop connection is private');
+    if (req.method === 'GET' && req.url === '/' + provider + '/status') {
+      res.writeHead(200, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
+      return res.end(JSON.stringify({model}));
+    }
+    if (req.method !== 'POST' || req.url !== '/' + provider + '/v1/chat/completions')
+      return reply(404, 'Unknown subscription route');
+    if (active.size >= 4) return reply(429, 'This desktop connection is busy');
+    const controller = new AbortController();
+    active.add(controller);
+    const timer = setTimeout(() => controller.abort(), 150000);
+    res.on('close', () => controller.abort());
+    try {
+      let size = 0;
+      const chunks = [];
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > LIMIT) return reply(413, 'Request is too large');
+        chunks.push(chunk);
+      }
+      let body;
+      try {
+        body = JSON.parse(Buffer.concat(chunks));
+        validate(body, model);
+      } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
+      const message = await complete(body, controller.signal);
+      if (!res.destroyed) respond(res, model, body.stream === true, message);
+    } catch (err) {
+      const code = [401,403,429].includes(err?.status) ? err.status : 502;
+      reply(code, 'Subscription request failed. Check sign-in, selected model and plan allowance.');
+    } finally {
+      clearTimeout(timer);
+      active.delete(controller);
+      if (!active.size && finishClosing) finishClosing();
+    }
+  });
+  await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
+  const stop = () => {
+    for (const c of active) c.abort();
+    server.close();
+    server.closeAllConnections();
+    return active.size ? new Promise(resolve => { finishClosing = resolve; }) : Promise.resolve();
+  };
+  // Replace the descriptor atomically. A concurrent run keeps its original
+  // ephemeral port and token and cannot be switched to another session.
+  const filename = path.join(directory, provider + '.json');
+  const temporary = path.join(directory, randomUUID() + '.tmp');
+  try {
+    await fs.writeFile(temporary, JSON.stringify({port:server.address().port,token}), {mode:0o600,flag:'wx'});
+    await fs.rename(temporary,filename);
+  } catch (err) {
+    stop();
+    await fs.rm(temporary,{force:true});
+    throw err;
+  }
+  return {stop};
+}
+module.exports = {listen, messageText, validate};

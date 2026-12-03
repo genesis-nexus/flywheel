@@ -50,6 +50,8 @@ with `python3 scripts/dev.py --hermes-coding /path/to/profile.json`. Open the
 result and send a passing candidate for review.
 [Configure the coding worker](docs/Integrations.md#hermes-coding-worker).
 
+A local worker can use its owner’s eligible ChatGPT or GitHub Copilot plan for coding and PR review. Claude Code users can open a run’s review brief in their signed-in client. [Connect a personal subscription](desktop/subscriptions/README.md).
+
 ## Agent runtimes, prompts and skills
 
 Open **Agent Hub** in either console to create, revise, archive or restore a shared prompt or skill. Editors and admins can publish revisions. Other signed-in users can browse them and inspect their history. A skill contains reusable Markdown or plain-text instructions. Workflow authors can attach one prompt and up to eight skills per agent step. Previously saved templates keep their pinned versions.

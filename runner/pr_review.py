@@ -59,9 +59,10 @@ def infer(profile, evidence, feedback):
     if profile.get("key_env"):
         env["OPENAI_API_KEY"] = os.environ[profile["key_env"]]
         cmd += ["--env","OPENAI_API_KEY"]
-    cmd += ["--entrypoint","hermes",profile["hermes_image"],"chat","--quiet","--max-turns","1",
-            "--query-file","-","--toolsets","file","--provider","custom","--model",profile["model"],
-            "--base-url",profile["base_url"]]
+    from .subscriptions import hermes_command, worker_command
+    entry, args = hermes_command(profile, ["--max-turns", "1"])
+    cmd += ["--entrypoint", entry, profile["hermes_image"], *args]
+    cmd = worker_command(profile, cmd)
     with tempfile.TemporaryFile() as query:
         query.write(json.dumps(prompt).encode())
         query.seek(0)
