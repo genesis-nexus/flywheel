@@ -248,7 +248,7 @@ class IssueWorkflow(unittest.TestCase):
             def log_message(self,*args): pass
             def do_GET(self):
                 if self.path == "/api/state":
-                    data = dict(user=suite.users[0], reviewers=["reviewer"],
+                    data = dict(user={"id":"developer","role":"editor","has_central":True}, reviewers=["reviewer"],
                                 templates=[{"id":"hermes-coding","workflow":suite.template}])
                     body, mime = json.dumps(data).encode(), "application/json"
                 elif self.path == "/assets/outcomes.js":
