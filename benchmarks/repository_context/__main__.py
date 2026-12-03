@@ -58,7 +58,7 @@ def regression(repo, sha, directory, patch=""):
                           cwd=directory, capture_output=True, text=True, timeout=10)
 
 
-def run_fixture(output, mode="A-reference", ranking=None):
+def run_fixture(output, mode="A-reference", ranking=None, *, count_message_tokens=None):
     if ranking is None and mode in ("C", "D"):
         ranking = parity.RANKING
     if ranking and not (mode == "C" or (mode == "D" and ranking == parity.RANKING)):
@@ -118,9 +118,15 @@ def run_fixture(output, mode="A-reference", ranking=None):
                         {"role": "system", "content": "Return a unified patch."},
                         {"role": "user", "content": task + "\n" + content}
                     ]}, separators=(",", ":"), sort_keys=True).encode()
+                def log_usage(event):
+                    if event["kind"] == "request" and count_message_tokens is not None:
+                        messages = json.loads(body)["messages"]
+                        event["local_content_tokens"] = sum(count_message_tokens(m["content"]) for m in messages)
+                    append_event(usage_path, event)
+
                 response = metered_send(
                     body, lambda raw: recording_provider(raw, fix if supply_fix else ""),
-                    lambda event: append_event(usage_path, event), trial_id=trial_id, attempt=attempt)
+                    log_usage, trial_id=trial_id, attempt=attempt)
                 patch = response["choices"][0]["message"]["content"]
                 candidate = regression(repo, sha, work / f"{trial_id}-{attempt}", patch)
                 verified = candidate.returncode == 0 and "Ran 1 test" in candidate.stderr

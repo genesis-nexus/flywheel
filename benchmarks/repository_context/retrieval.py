@@ -1,5 +1,5 @@
 """Offline scoped retrieval and immutable SQLite generations for an admitted snapshot."""
-from contextlib import closing
+from contextlib import closing, contextmanager, ExitStack
 from hashlib import sha256
 import heapq
 import os
@@ -188,35 +188,43 @@ def render(snapshot, candidates, cap, count_tokens):
     return canonical(packet), citations, truncated
 
 
-def retrieve(snapshot, mode, query, *, symbol=None, index=None, cap=2000, count_tokens=None):
-    if type(cap) is not int or not 1 <= cap <= 2000:
-        raise ValueError("Context budget must be between 1 and 2000")
+@contextmanager
+def open_retriever(snapshot, mode, *, index=None):
+    """Retain one scoped reader for a sequence of queries on the same thread."""
     if mode not in ("B", "C", "D"):
         raise ValueError("Expected retrieval mode B, C or D")
-    # Conservative for byte-level tokenizers; callers can pass their model tokenizer.
-    units = "utf8_bytes" if count_tokens is None else "model_tokens"
-    if count_tokens is None:
-        count_tokens = lambda s: len(s.encode("utf-8"))
-    terms = words(query)
-    fallback = None
-    ranking = None
-    if mode == "D" and index is not None and Path(index).exists():
-        from .helix import helix_reader
-        with helix_reader(snapshot, index) as reader:
-            hits = reader.candidates(parity.query_tokens(query), symbol)
-        ranking = parity.RANKING
-    elif mode == "C" and index is not None and Path(index).is_file():
-        with closing(readonly(index)) as db:
+    with ExitStack() as stack:
+        ranking = fallback = None
+        if mode == "D" and index is not None and Path(index).exists():
+            from .helix import helix_reader
+            reader = stack.enter_context(helix_reader(snapshot, index))
+            ranking = parity.RANKING
+            def candidates(query, symbol):
+                return reader.candidates(parity.query_tokens(query), symbol)
+        elif mode == "C" and index is not None and Path(index).is_file():
+            db = stack.enter_context(closing(readonly(index)))
             ranking = check_generation(db, snapshot)
-            if ranking == parity.RANKING:
-                terms = parity.query_tokens(query)
-            hits = sql_hits(db, terms, symbol, ranking)
-    else:
-        if mode in ("C", "D"):
-            fallback = "missing_index"
-        hits = text_hits(snapshot, terms)
-    content, citations, truncated = render(snapshot, hits, cap, count_tokens)
-    return {"ranking": ranking, "requested": mode, "used": "B" if fallback else mode, "fallback": fallback,
-            "generation": snapshot.key, "packet_sha256": sha256(content.encode()).hexdigest(),
-            "budget_units": count_tokens(content), "budget_unit_type": units, "truncated": truncated,
-            "citations": citations, "content": content}
+            tokenize = parity.query_tokens if ranking == parity.RANKING else words
+            def candidates(query, symbol):
+                return sql_hits(db, tokenize(query), symbol, ranking)
+        else:
+            fallback = "missing_index" if mode != "B" else None
+            def candidates(query, symbol):
+                return text_hits(snapshot, words(query))
+
+        def lookup(query, *, symbol=None, cap=2000, count_tokens=None):
+            if type(cap) is not int or not 1 <= cap <= 2000:
+                raise ValueError("Context budget must be between 1 and 2000")
+            units = "utf8_bytes" if count_tokens is None else "model_tokens"
+            counter = count_tokens or (lambda s: len(s.encode("utf-8")))
+            content, citations, truncated = render(snapshot, candidates(query, symbol), cap, counter)
+            return {"ranking": ranking, "requested": mode, "used": "B" if fallback else mode, "fallback": fallback,
+                    "generation": snapshot.key, "packet_sha256": sha256(content.encode()).hexdigest(),
+                    "budget_units": counter(content), "budget_unit_type": units, "truncated": truncated,
+                    "citations": citations, "content": content}
+        yield lookup
+
+
+def retrieve(snapshot, mode, query, *, symbol=None, index=None, cap=2000, count_tokens=None):
+    with open_retriever(snapshot, mode, index=index) as lookup:
+        return lookup(query, symbol=symbol, cap=cap, count_tokens=count_tokens)
