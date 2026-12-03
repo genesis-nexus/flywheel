@@ -324,6 +324,7 @@ def main():
                     fixture_env[name] = os.environ[name]
             else:
                 fixture_env = {k:v for k,v in os.environ.items() if k not in control_env and not k.startswith(("FLYWHEEL_MEMORY_", "FLYWHEEL_EMBEDDINGS_", "FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
+            fixture_env.pop("FLYWHEEL_EXTENSION_GITHUB_TOKEN",None)
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
             if coding.publisher:

@@ -122,6 +122,10 @@ fn worker_target(u: &User, headers: &HeaderMap) -> String {
 }
 async fn ui_asset(Path(name): Path<String>) -> Response {
     let (kind, bytes): (&str, &[u8]) = match name.as_str() {
+        "extensions.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/assets/extensions.js"),
+        ),
         "hub.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/assets/hub.js"),

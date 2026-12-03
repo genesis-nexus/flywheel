@@ -1,6 +1,7 @@
 """Loopback console gateway. Existing routes are served by their original Rust server."""
 import http.client
 import json
+import re
 import subprocess
 from urllib.request import Request, urlopen
 import threading
@@ -62,6 +63,21 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     if not coding.publisher:
                         return self.send(404,b"{}","application/json")
                     result=coding.publisher.webhook(self.headers,body or b"",coding.secret,intake.wake_issues)
+                    return self.send(200,json.dumps(result).encode(),"application/json")
+                activity_match = re.fullmatch(r"/api/runs/([\w-]+)/activity",path)
+                if activity_match or path in ("/api/extensions","/api/extensions/import","/api/extensions/select"):
+                    from runner.activity import activity
+                    from runner.extensions import catalog
+                    user = intake.user(auth.removeprefix("Bearer "),read_board=True)
+                    if activity_match and self.command=="GET":
+                        result = activity(intake.path,activity_match[1],user)
+                    elif activity_match:
+                        raise ValueError("Read run activity with GET")
+                    else:
+                        if self.command=="POST" and self.headers.get_content_type()!="application/json":
+                            raise ValueError("Expected a JSON command")
+                        result = catalog(intake.path,self.command,path.removeprefix("/api/extensions").strip("/"),
+                                         json.loads(body or b"{}"),user)
                     return self.send(200,json.dumps(result).encode(),"application/json")
                 if coding and path.startswith("/api/coding/"):
                     user=intake.user(auth[7:] if auth.startswith("Bearer ") else "",read_board=True)
@@ -132,6 +148,7 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     payload = response.read()
                     mime = response.getheader("Content-Type","application/octet-stream")
                     if path=="/" and response.status==200:
+                        payload=payload.replace(b"</head>",b'<meta name="flywheel-extensions" content="1"></head>',1)
                         if identity:
                             payload=payload.replace(b"<head>",b'<head><script src="/organization.js"></script>',1)
                             payload=payload.replace(b'<div class="session">',b'<div class="session"><a href="/organization">Organization</a>',1)

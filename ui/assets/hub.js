@@ -1,4 +1,4 @@
-export function mountHub(root, {api, esc, icon, modal, editable}) {
+export function mountHub(root, {api, esc, icon, modal, editable, admin, extensionCatalog}) {
   let revisions = [], kind = "prompt", showArchived = false, pending = 0;
   const label = () => kind === "prompt" ? "prompt" : "skill";
   function groups() {
@@ -20,10 +20,16 @@ export function mountHub(root, {api, esc, icon, modal, editable}) {
         ${editable ? `<button class="subtle" data-edit="${esc(current.revision)}">${current.archived ? "Restore" : "Edit"}</button>` : ""}</div>
         <details><summary>Revision history (${rows.length})</summary>${rows.map(r=>`<section><strong>${esc(r.name)} (v${r.version})</strong><small class="metadata"><span>${esc(r.author)}</span> ${r.archived ? "<span>Archived</span>" : ""}</small><p>${esc(r.body)}</p></section>`).join("")}</details></article>`;
     }).join("");
-    root.innerHTML=`<div class="hub-toolbar"><div class="segments"><button data-kind="prompt" aria-pressed="${kind==="prompt"}">Prompts</button><button data-kind="skill" aria-pressed="${kind==="skill"}">Skills</button></div>
+    root.innerHTML=`<div class="hub-toolbar"><div class="segments"><button data-kind="prompt" aria-pressed="${kind==="prompt"}">Prompts</button><button data-kind="skill" aria-pressed="${kind==="skill"}">Skills</button>${document.querySelector('meta[name="flywheel-extensions"]') ? `<button data-kind="extensions" aria-pressed="${kind==="extensions"}">GitHub extensions</button>` : ""}</div>
       <div class="hub-actions"><button class="subtle" data-archived aria-pressed="${showArchived}">${showArchived ? "Show active" : "Show archived"}</button><button class="subtle" data-refresh>Refresh</button>
       ${editable ? `<button class="primary" data-new>${icon("plus")}New ${label()}</button>` : ""}</div></div>
       <div class="hub-grid">${cards || `<p class="muted">No ${showArchived ? "archived " : ""}${label()}s.</p>`}</div>`;
+    if(kind==="extensions") {
+      root.querySelector(".hub-actions").remove();
+      const body=root.querySelector(".hub-grid");
+      body.className="extension-catalog";
+      extensionCatalog(body,{api,esc,editable,admin});
+    }
   }
   async function reload() {
     const request=++pending;

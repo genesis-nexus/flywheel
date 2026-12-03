@@ -141,7 +141,10 @@ async function completed(body) {
           function:{name:item.name, arguments:item.arguments}});
       }
       if (!content.length && !calls.length) throw new Error('Empty ChatGPT response');
-      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls})};
+      const u = event.response.usage;
+      const usage = u && {prompt_tokens:u.input_tokens, completion_tokens:u.output_tokens, total_tokens:u.total_tokens,
+        prompt_tokens_details:u.input_tokens_details, completion_tokens_details:u.output_tokens_details};
+      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls}), ...(usage && {usage})};
     }
   }
   throw new Error('ChatGPT stream ended before completion');

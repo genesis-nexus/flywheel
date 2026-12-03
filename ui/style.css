@@ -1703,6 +1703,14 @@ dialog[data-kind="designer"] { width: min(1040px, calc(100% - 28px)); }
 .hub-toolbar, .hub-card-foot {justify-content:space-between;flex-wrap:wrap;}
 .hub-toolbar {margin:0 0 20px;}
 .hub-actions {flex-wrap:wrap;}
+.extension-catalog form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;align-items:end;margin:0 0 16px;}
+.extension-catalog .hub-card-head {grid-column:1/-1;}
+.extension-catalog label {margin:0;}
+.extension-catalog [hidden] {display:none;}
+.extension-catalog .hub-card a {overflow-wrap:anywhere;}
+.extension-catalog .hub-card button {display:block;margin-top:10px;}
+.usage-coverage {width:100%;height:10px;margin-bottom:12px;accent-color:var(--accent);}
+[data-run-activity] li {overflow-wrap:anywhere;}
 .hub-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;}
 .hub-card {min-width:0;border:1px solid var(--border);border-radius:10px;background:var(--raised);padding:20px;}
 .hub-card-head h3 {overflow-wrap:anywhere;}

@@ -270,6 +270,9 @@ def retention(path,apply=False,now=None,job_store=None):
                 c.execute("UPDATE runs SET snapshot=? WHERE id=?",(encode(snapshot),rid))
                 for table in ("coding_events","coding_attempts","organization_endorsements"):
                     c.execute(f"DELETE FROM {table} WHERE run=?",(rid,))
+                for table in ("hermes_activity","hermes_run_extensions"):
+                    if c.execute("SELECT 1 FROM sqlite_schema WHERE name=?",(table,)).fetchone():
+                        c.execute(f"DELETE FROM {table} WHERE run=?",(rid,))
                 for receipt in c.execute("SELECT id,item,snapshot FROM intake_dispatch WHERE run=?", (rid,)).fetchall():
                     before=receipt["snapshot"]
                     record=json.loads(before)
