@@ -2,7 +2,9 @@
 
 Run an agent workflow, inspect the evidence it produced, and give a named reviewer the final say. Flywheel’s local and central consoles share one run history, so a reviewer can request a change and see exactly what happened on the next attempt.
 
-![Flywheel workflow library showing the three stages of a delivery review, its zero-dollar ceiling and the Configure run button](docs/images/workflow-library.png)
+![Workflow library with Delivery review selected. The template list includes Hermes coding and Hermes pull request review. The selected workflow shows its budget, attempt limit and three steps.](docs/images/workflow-library.png)
+
+On a phone, **Choose workflow** opens the template picker. Select a template marked **Setup needed** to see which runtime it requires.
 
 ## Run Flywheel
 
@@ -23,10 +25,20 @@ Install **Python 3.9+**. From the extracted Flywheel package or the root of a so
 The built-in demo runs locally and needs no AI account or cloud credentials.
 
 1. Open the private **Local developer** and **Central reviewer** links printed in the terminal.
-2. In the local console, select **Delivery review → Configure run**, enter a brief, assign **reviewer**, and start the run.
-3. In the central console, open **Approvals → Review outcome**. Request a change, compare the next attempt, then approve it.
+2. In the local **Workflow library**, select **Delivery review**. The panel shows the run ceiling, attempt limit and workflow steps. Choose **Configure run**, enter a **Run brief**, select `reviewer` under **Assigned reviewer**, and choose **Start run**.
+3. In the central console, open **Approvals → Review outcome**. Enter a **Reviewer note** and choose **Request changes**. Open the next attempt to inspect the revised evidence, then **Approve**.
 
 Press **Ctrl+C** to stop. Restart from the same folder to resume with your credentials and run history in `.flywheel/`. Use `./run.sh --help` or `.\run.cmd --help` for ports, adapters and other launch options.
+
+## Work with a repository
+
+**Hermes coding** prepares a patch against a pinned commit. A separate verifier checks it before review. The run owner can steer or stop an attempt. With a GitHub publisher configured, the assigned reviewer can publish the verified patch as a draft PR. To enable the workflow, pass `--hermes-coding /path/to/profile.json` to the launcher, then open **Hermes coding → Check coding setup** to check the repository, container engine and images. Docker and Podman are supported. [Worker setup](docs/Integrations.md#hermes-coding-worker) · [Run controls and publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft)
+
+| Starting point | What to open |
+| --- | --- |
+| A labeled GitHub issue | **Hermes coding → Connect GitHub issues**. Track the issue, test result and draft PR on the **Work intake** board. [Issue-to-PR setup](docs/Integrations.md#start-hermes-from-a-github-issue) |
+| An incoming pull request | **Hermes pull request review → Connect pull requests**. The reviewer sees findings attached to changed lines in the captured revision. [PR review setup](docs/Integrations.md#review-an-incoming-pull-request) |
+| A personal model subscription | In local VS Code, run **Flywheel: Connect a model subscription** to use an eligible ChatGPT or GitHub Copilot plan. Claude Code users can open the review brief in their signed-in client. [Subscription setup](desktop/subscriptions/README.md) |
 
 ## Go further
 
@@ -34,32 +46,9 @@ Press **Ctrl+C** to stop. Restart from the same folder to resume with your crede
 | --- | --- |
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
-| Bring in work from Jira, GitHub, or uploaded files | [Work intake](docs/Work-Intake-Setup.md) |
+| Track work from Jira, GitHub or uploaded files by workflow or repository | [Work intake board and sources](docs/Work-Intake-Setup.md) |
 | Take a corporate Jira defect through to a reviewed draft PR | [Corporate pilot](examples/corporate-build/README.md) |
+| Configure federated sign-in, repository policy and independent approvals for Hermes | [Private organization setup](docs/Integrations.md#corporate-pilot-on-a-private-worker) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
-
-## Run a coding task with Hermes
-
-Register a pinned repository, a Docker-hosted Hermes CLI and a separate verifier
-with `python3 scripts/dev.py --hermes-coding /path/to/profile.json`. Open the
-**Hermes coding** workflow to prepare a patch, inspect the independent test
-result and send a passing candidate for review.
-[Configure the coding worker](docs/Integrations.md#hermes-coding-worker).
-
-A local worker can use its owner’s eligible ChatGPT or GitHub Copilot plan for coding and PR review. Claude Code users can open a run’s review brief in their signed-in client. [Connect a personal subscription](desktop/subscriptions/README.md).
-
-For the Hermes coding workflow, the run owner can steer or stop an active
-attempt. The assigned reviewer can publish its verified patch as a draft PR
-when the GitHub App publisher is configured.
-[Set up live controls and reviewed publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft).
-
-With a GitHub intake connection, choose **Hermes coding → Connect GitHub issues**
-to turn a labeled issue into a reviewed draft PR. The task board shows the
-issue, independent test result, and published PR.
-[Set up the issue-to-PR workflow](docs/Integrations.md#start-hermes-from-a-github-issue).
-
-Use **Hermes pull request review** for line-specific functional review of
-incoming PRs. Teams can run Hermes on Docker or Podman. The corporate launcher
-supports federated sign-in, versioned repository policy, independent approval,
-audit export and evidence retention on a single-organization private host.
-[Workflow, benchmark and pilot setup](docs/Integrations.md#review-an-incoming-pull-request).
+| Give an agent scoped file search and optional SQLite relationship lookup at a pinned commit | [Agent tools](docs/plans/repository-context/handoffs/RC05.md) · [Offline benchmark](docs/plans/repository-context/README.md) · [Supervised issue trial](scripts/issue21_trial.py) |
+| Set Fargate task limits and reconcile reported usage | [Capacity and accounting](infra/fargate/Capacity.md) |
