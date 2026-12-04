@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 from intake.gateway import gateway
 from intake.service import Intake
 from intake.store import db
-from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, coding_artifact, load_profile
+from runner.hermes_coding import CHECKOUT, DIFF, REVIEW_DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, coding_artifact, load_profile
 from runner.console_service import CodingConsole, DEFAULT_HERMES_IMAGE, DEFAULT_MODEL_NETWORK, WORKER_KEY_ENV
 
 
@@ -278,6 +278,13 @@ class CodingTests(unittest.TestCase):
         self.assertNotEqual(helper(VERIFY, "missing", str(self.root / "absent"), check=False).returncode, 0)
         result = helper(VERIFY_PATCH, "patch-check")
         self.assertIn(b"passes Git whitespace and conflict-marker checks", result.stdout)
+        (inputs / "reviewed.patch").write_bytes(patch)
+        self.assertEqual(helper(REVIEW_DIFF, "identical").stdout, b"")
+        (work / "added").write_text("corrected\n")
+        (inputs / "candidate.patch").write_bytes(helper(DIFF, "second-patch").stdout)
+        delta = helper(REVIEW_DIFF, "compare").stdout
+        self.assertIn(b"-new\n+corrected\n", delta)
+        self.assertNotIn(b"diff --git a/value", delta)
         (work / "added").write_text("trailing whitespace \n")
         (inputs / "candidate.patch").write_bytes(helper(DIFF, "whitespace-diff").stdout)
         result = helper(VERIFY_PATCH, "whitespace-check", check=False)

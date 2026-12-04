@@ -188,7 +188,15 @@ impl Store {
                     }
                     continue;
                 }
+                let previous_review = r.revision_request.as_ref()
+                    .filter(|v| v.cursor == r.cursor && v.attempt < r.attempt)
+                    .map(|v| serde_json::json!({
+                        "attempt":v.attempt, "note":v.note,
+                        "evidence":r.artifacts.iter().filter(|e| e.attempt == v.attempt).collect::<Vec<_>>(),
+                        "grade":r.grades.iter().rev().find(|g| g.attempt == v.attempt)
+                    }));
                 result.push(serde_json::json!({
+                    "previous_review":previous_review,
                     "id":r.id, "template_id":r.template_id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
                     "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
                     "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),

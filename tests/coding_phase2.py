@@ -125,6 +125,22 @@ class PhaseTwo(unittest.TestCase):
     def publish(self):
         return self.publisher.publish(self.rid,self.reviewer,1,self.digest)
 
+    def test_review_baseline_uses_the_recorded_human_request_and_proof(self):
+        self.prepare()
+        self.run.update(attempt=3, status="running",
+                        lease={"id": self.lease, "expires_at": int(time.time()) + 120})
+        self.write()
+        worker = sessions.WorkerSession(self.path, {"run_id": self.rid, "attempt": 3,
+                                                    "lease_id": self.lease})
+        self.assertIsNone(worker.reviewed_candidate())
+        self.run["revision_request"] = {"attempt": 1, "cursor": 2, "note": "Correct the test"}
+        self.write()
+        attempt, candidate = worker.reviewed_candidate()
+        self.assertEqual((attempt, candidate["digest"]), (1, self.digest))
+        self.run["artifacts"][0]["artifact"]["verification_id"] = "unrelated-proof"
+        self.write()
+        self.assertIsNone(worker.reviewed_candidate())
+
     def test_followup_delivery_and_freeze(self):
         self.assertEqual(self.worker.turn(),([],0))
         sessions.followup(self.path,self.rid,self.owner,1,"Please update the tests")

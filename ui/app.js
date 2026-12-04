@@ -646,6 +646,61 @@ function evidence(r) {
     )
     .join("");
 }
+function reviewComparison(previous, attempt, evidence, grade) {
+  if (!previous || previous.attempt >= attempt) return "";
+  const before = new Map(previous.evidence.map(e => [e.step, e.artifact]));
+  const after = new Map(evidence.map(e => [e.step, e.artifact]));
+  const steps = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => a - b);
+  const changes = steps.map(step => {
+    const old = before.get(step), current = after.get(step);
+    const label = esc((current || old).label);
+    const removed = old ? old.body.split("\n") : [];
+    const added = current ? current.body.split("\n") : [];
+    let start = 0, left = removed.length, right = added.length;
+    while (start < left && start < right && removed[start] === added[start]) start++;
+    while (start < left && start < right && removed[left - 1] === added[right - 1]) {
+      left--; right--;
+    }
+    const lines = [
+      ...removed.slice(start, left).map(line => "− " + line),
+      ...added.slice(start, right).map(line => "+ " + line),
+    ];
+    const check = artifact => typeof artifact?.tests_passed !== "boolean" ? "Unreported"
+      : artifact.tests_passed ? "Passed" : "Failed";
+    const metadata = [];
+    if (check(old) !== check(current)) metadata.push("Independent check: " + check(old) + " → " + check(current));
+    if ((old?.url || null) !== (current?.url || null)) metadata.push("Linked outcome changed");
+    if (old?.repository !== current?.repository) metadata.push("Repository changed");
+    if (old?.verification_id !== current?.verification_id) metadata.push("Verification evidence changed");
+    if (old && current && old.label !== current.label) metadata.push("Previously: " + old.label);
+    const status = !old ? "Added" : !current ? "Removed" : lines.length || metadata.length ? "Changed" : "Unchanged";
+    return `<details class="artifact"><summary>${label}<small>${status}</small></summary>
+      ${metadata.map(text => `<p>${esc(text)}</p>`).join("")}
+      ${lines.length ? `<pre>${esc(lines.join("\n"))}</pre>` : "<p>Evidence text is unchanged.</p>"}</details>`;
+  }).join("");
+  const score = g => g ? g.passed + " / " + g.total : "Unreported";
+  const grades = grade || previous.grade
+    ? `<p>Evaluation at review: ${esc(score(previous.grade))} → ${esc(score(grade))} checks met.</p>` : "";
+  const checkChanges = [];
+  if (grade && previous.grade && grade.step === previous.grade.step) {
+    const oldMisses = new Set(previous.grade.misses);
+    const newMisses = new Set(grade.misses);
+    for (const miss of oldMisses) if (!newMisses.has(miss)) checkChanges.push("Resolved: " + miss);
+    for (const miss of newMisses) if (!oldMisses.has(miss)) checkChanges.push("New failure: " + miss);
+  }
+  return `<section class="review-comparison"><h3>What changed since the last review?</h3>
+    <p>Attempt ${previous.attempt} → ${attempt}</p><h4>Requested changes</h4>
+    <pre>${esc(previous.note)}</pre>${grades}
+    ${checkChanges.map(text => `<p>${esc(text)}</p>`).join("")}${changes}</section>`;
+}
+function ownerReviewComparison(r) {
+  const request = r.revision_request;
+  if (!request || request.cursor !== r.cursor || r.status !== "review") return "";
+  const artifacts = attempt => r.artifacts.filter(e => e.attempt === attempt);
+  const grade = attempt => r.grades.filter(g => g.attempt === attempt).at(-1);
+  return reviewComparison({...request, evidence:artifacts(request.attempt), grade:grade(request.attempt)},
+    r.attempt, artifacts(r.attempt), grade(r.attempt));
+}
 function reviewForm(r, saved) {
   return `<form id="decision" data-id="${esc(r.id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`;
 }
@@ -660,9 +715,10 @@ function approval(id) {
   }
   const grade = a.grade;
   modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
+    ${reviewComparison(a.previous_review, a.attempt, a.evidence, grade)}
+    ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
-    ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     ${reviewForm(a, "")}</div>`, "approval");
   if ($("#coding-session")) disposeCoding = mountCoding($("#coding-session"), a, api, refresh);
 }
@@ -700,6 +756,7 @@ function detail(id, force = false, supplied = null) {
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
+    ${ownerReviewComparison(r)}
     <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,

@@ -178,7 +178,15 @@ pub struct Lease {
     pub reserved_cents: u32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevisionRequest {
+    pub attempt: u8,
+    pub cursor: usize,
+    pub note: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_request: Option<RevisionRequest>,
     #[serde(default)]
     pub template_id: Option<String>,
     pub id: String,
@@ -248,6 +256,7 @@ impl Run {
             "Supply a brief of 1–8000 bytes"
         );
         let mut run = Self {
+            revision_request: None,
             template_id: None,
             id: Uuid::new_v4().to_string(),
             workflow,
@@ -509,7 +518,14 @@ impl Run {
                 self.advance(now);
             }
             Decision::Reject => self.status = Status::Rejected,
-            Decision::Revise => self.revise(now, note),
+            Decision::Revise => {
+                self.revision_request = Some(RevisionRequest {
+                    attempt,
+                    cursor,
+                    note: note.clone(),
+                });
+                self.revise(now, note);
+            }
         }
         Ok(())
     }

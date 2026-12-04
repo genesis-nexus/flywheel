@@ -79,6 +79,7 @@ class WorkerSession:
         if (run.get("status") != "running" or not lease_matches(lease.get("id"), self.lease)
                 or run["attempt"] != self.attempt or lease["expires_at"] <= time.time()):
             raise Conflict("Coding run stopped or its lease expired")
+        return run
 
     def check(self):
         with db(self.path, write=False) as c:
@@ -103,6 +104,25 @@ class WorkerSession:
             c.execute("UPDATE coding_attempts SET phase='verify' WHERE run=? AND attempt=?", (self.rid,self.attempt))
             event(c,self.rid,self.attempt,"phase","Collecting the patch and running the independent check")
             return True
+
+    def reviewed_candidate(self):
+        """Find the proof attached to the last human request for changes."""
+        with db(self.path, write=False) as c:
+            run = self.active(c)
+            request = run.get("revision_request")
+            if not request or request["attempt"] >= self.attempt:
+                return None
+            prior = request["attempt"]
+            row = c.execute("SELECT candidate FROM coding_attempts WHERE run=? AND attempt=?",
+                            (self.rid, prior)).fetchone()
+            if not row or not row["candidate"]:
+                return None
+            candidate = json.loads(row["candidate"])
+            proof = evidence_id(candidate)
+            if any(e["attempt"] == prior and e["artifact"].get("verification_id") == proof
+                   for e in run["artifacts"]):
+                return prior, candidate
+            return None
 
     def save(self, candidate, body):
         candidate = dict(candidate, base_branch=self.publication_base)
@@ -142,7 +162,7 @@ def view(path,rid,user,publishing):
         events = [dict(x) for x in c.execute("SELECT attempt,kind,message,at FROM coding_events WHERE run=? ORDER BY id",(rid,))]
         candidate = json.loads(stage["candidate"]) if stage and stage["candidate"] else None
         last = c.execute("SELECT action,head,at FROM coding_deliveries WHERE run=? ORDER BY rowid DESC LIMIT 1",(rid,)).fetchone()
-        return dict(events=events, phase=stage["phase"] if stage else None, candidate=candidate,
+        return dict(attempt=attempt, events=events, phase=stage["phase"] if stage else None, candidate=candidate,
                     receipt=dict(receipt) if receipt and receipt["number"] else None, webhook=dict(last) if last else None,
                     can_publish=bool(publishing and signoff and signoff[0]==user["id"] and candidate and candidate["passed"]
                                      and candidate.get("base_branch") and run["status"]=="completed" and not (receipt and receipt["number"])),

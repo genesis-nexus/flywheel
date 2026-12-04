@@ -390,6 +390,13 @@ export function mountCoding(root, run, api, refresh, initialNote = "") {
   buttons.forEach(b => { b.type = "button"; b.hidden = true; });
   label.hidden = true;
   function show(data) {
+    if (data.attempt != null && data.attempt !== run.attempt) {
+      activity.replaceChildren();
+      evidence.replaceChildren();
+      label.hidden = send.hidden = stop.hidden = publish.hidden = true;
+      status.textContent = "This run has a newer attempt. Reopen it to see the current evidence.";
+      return;
+    }
     state = data;
     activity.replaceChildren(...data.events.map(e =>
       node("li", "Attempt " + e.attempt + " · " + new Date(e.at * 1000).toLocaleTimeString() + " · " +
@@ -398,6 +405,18 @@ export function mountCoding(root, run, api, refresh, initialNote = "") {
     evidence.replaceChildren();
     const candidate = data.candidate;
     if (candidate) {
+      const previous = candidate.review_comparison;
+      if (previous) {
+        const check = (snapshot) => (snapshot.verification === "patch" ? "Patch check" : "Project check")
+          + (snapshot.passed ? " passed" : " failed") + " (exit " + snapshot.exit_code + ")";
+        evidence.append(node("h4", "Code changes since attempt " + previous.attempt),
+          node("p", check(previous) + " → " + check(candidate)));
+        if (previous.unavailable) evidence.append(node("p", previous.unavailable));
+        else {
+          evidence.append(node("pre", previous.diff || "The two candidate trees are identical."));
+          if (previous.truncated) evidence.append(node("p", "Showing the first 64,000 bytes of the diff."));
+        }
+      }
       evidence.append(node("h4", candidate.verification==="patch" ? "Independent patch check" : "Independent check"),
         node("p", (candidate.passed ? "Passed" : "Failed") + " · exit " + candidate.exit_code),
         node("pre", candidate.output || "No output captured."),

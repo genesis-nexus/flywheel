@@ -137,6 +137,19 @@ git index-pack --stdin </inputs/base.pack >/dev/null
 git read-tree --reset -u "$1"
 git apply --index --binary /inputs/candidate.patch
 """
+# Compare the two independently reconstructed trees against the same pinned base.
+REVIEW_DIFF = """set -eu
+git init --bare -q /tmp/compare.git
+export GIT_DIR=/tmp/compare.git
+git index-pack --stdin </inputs/base.pack >/dev/null
+git read-tree "$1"
+git apply --cached --binary /inputs/reviewed.patch
+previous=$(git write-tree)
+git read-tree "$1"
+git apply --cached --binary /inputs/candidate.patch
+current=$(git write-tree)
+git diff --no-color --no-renames --no-ext-diff --no-textconv "$previous" "$current" --
+"""
 VERIFY = RECONSTRUCT + """
 exec "$2" 2>&1
 """
@@ -294,6 +307,30 @@ def coding_artifact(profile, job, session=None):
                                  passed=rc == 0, exit_code=rc, output=output[:2000].decode("utf-8", "replace"))
                 if checking_patch:
                     candidate["verification"] = "patch"
+                reviewed = session.reviewed_candidate()
+                if reviewed:
+                    prior_attempt, prior = reviewed
+                    comparison = {"attempt": prior_attempt, "digest": prior["digest"],
+                                  "passed": prior["passed"], "exit_code": prior["exit_code"],
+                                  "verification": prior.get("verification", "custom")}
+                    if (prior["repository"], prior["base"]) != (candidate["repository"], base):
+                        comparison["unavailable"] = "The repository or base revision changed."
+                    else:
+                        prior_path = inputs / "reviewed.patch"
+                        prior_path.write_bytes(prior["patch"].encode())
+                        prior_path.chmod(0o644)
+                        try:
+                            diff_rc, delta = container("compare", verifier, "sh",
+                                                       ["-c", REVIEW_DIFF, "compare", tree],
+                                                       inputs_mount=True, output_limit=64000)
+                        except CodingError:
+                            diff_rc, delta = 1, b""
+                        if diff_rc:
+                            comparison["unavailable"] = "Git could not compare the verified patches."
+                        else:
+                            comparison["diff"] = delta[:64000].decode("utf-8", "replace")
+                            comparison["truncated"] = len(delta) > 64000
+                    candidate["review_comparison"] = comparison
                 proof = session.save(candidate, body)
             result_name = "patch check" if checking_patch else "tests"
             return {"label": f"Hermes patch · {result_name} {result}", "body": body, "url": None,

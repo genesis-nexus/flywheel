@@ -108,6 +108,7 @@ async function fetch(path,options={}) {
   if(parts[3]==="decision"&&data) {
     if(r.status!=="review"||r.attempt!==data.attempt||r.cursor!==data.cursor)return reply({error:"Review already decided"},409);
     r.events.push({actor:"preview",at:clock(),message:data.decision+(data.note?" · "+data.note:"")});
+    if(data.decision==="revise")r.revision_request={attempt:r.attempt,cursor:r.cursor,note:data.note};
     if(data.decision==="reject")r.status="rejected";
     else if(data.decision==="revise"&&r.attempt>=r.workflow.max_attempts)r.status="failed";
     else {

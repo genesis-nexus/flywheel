@@ -379,6 +379,15 @@ def main():
                 len(v["artifacts"]) == 2
                 and "Include release evidence" in v["artifacts"][1]["artifact"]["body"]
             )
+            for base in (local, hub):
+                state = api(base, "/api/state", tokens["reviewer"])
+                approval = next(a for a in state["approvals"] if a["id"] == r["id"])
+                previous = approval["previous_review"]
+                assert (previous["attempt"], previous["note"]) == (1, "Include release evidence")
+                assert previous["evidence"] == r["artifacts"]
+                assert previous["grade"] == r["grades"][-1]
+                assert all(e["attempt"] == 2 for e in approval["evidence"])
+                assert api(base, "/api/state", tokens["stranger"])["approvals"] == []
             review(r, "approve", status=409)
             assert review(v, "approve", base=local)["status"] == "completed"
             central.terminate()
