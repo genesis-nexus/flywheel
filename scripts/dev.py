@@ -49,38 +49,37 @@ def resolve_hermes(runtimes, mode, model, overrides):
 @contextmanager
 def copilot_cli(preferred):
     directory = ROOT / "desktop" / "copilot-cli"
-    executable = shutil.which("copilot")
-    if not executable:
-        raise SystemExit("Install GitHub Copilot CLI, run copilot login, then start Flywheel with --copilot-cli")
     node = shutil.which("node")
     if not node:
         raise SystemExit("Install Node.js 22.12 or newer to use --copilot-cli")
-    if not (directory / "node_modules" / "@microsoft" / "copilot-sdk" / "package.json").exists():
-        npm = shutil.which("npm")
-        if not npm:
-            raise SystemExit("Install npm to set up the Copilot CLI connection")
-        # Stdio uses the installed CLI. The SDK's optional native runtime and FFI build are unnecessary.
-        subprocess.run([npm, "ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"],
-                       cwd=directory, check=True)
     env = {k:v for k,v in os.environ.items() if k in ("PATH", "HOME", "USERPROFILE", "USER", "LOGNAME",
            "APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "COPILOT_HOME",
            "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
            "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")}
-    process = subprocess.Popen([node, str(directory / "connect.mjs"), executable, preferred], cwd=directory,
-                               env=env, stdout=subprocess.PIPE, text=True)
-    try:
-        if process.stdout.readline().strip() != "ready":
-            raise SystemExit("Flywheel could not connect to Copilot CLI. See the connection message above.")
-        yield
-    finally:
-        process.stdout.close()
-        if process.poll() is None:
-            process.terminate()
+    for attempt in range(2):
+        with subprocess.Popen([node, str(directory / "connect.mjs"), preferred], cwd=directory,
+                              env=env, stdout=subprocess.PIPE, text=True) as process:
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+                status = process.stdout.readline().strip()
+                if status == "ready":
+                    yield
+                    return
+                if status != "install-runtime":
+                    raise SystemExit("Flywheel could not connect to Copilot CLI. See the connection message above.")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+        if attempt:
+            raise SystemExit("npm did not install the Copilot runtime for this platform. Check npm registry access and available disk space.")
+        npm = shutil.which("npm")
+        if not npm:
+            raise SystemExit("Install npm to set up the Copilot CLI connection")
+        print("Installing Flywheel's matching Copilot SDK and runtime…", file=sys.stderr, flush=True)
+        subprocess.run([npm, "ci", "--include=optional", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=directory, check=True)
 
 
 def main():

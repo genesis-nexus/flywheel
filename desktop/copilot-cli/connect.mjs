@@ -1,5 +1,4 @@
-import {CopilotClient, RuntimeConnection} from '@microsoft/copilot-sdk';
-import {mkdtemp, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {homedir, tmpdir} from 'node:os';
 import path from 'node:path';
 import {createInterface} from 'node:readline/promises';
@@ -25,9 +24,21 @@ async function selectModel(models, preferred) {
 }
 
 async function main() {
+  // Earlier launcher versions installed the SDK without its platform runtime.
+  const manifest = JSON.parse(await readFile(new URL('./package.json', import.meta.url), 'utf8'));
+  let installed;
+  try {
+    installed = JSON.parse(await readFile(new URL('./node_modules/@microsoft/copilot-sdk/package.json', import.meta.url), 'utf8'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (installed?.version !== manifest.dependencies['@microsoft/copilot-sdk']) {
+    return 'install-runtime';
+  }
+  const {CopilotClient, RuntimeConnection} = await import('@microsoft/copilot-sdk');
   const directory = await mkdtemp(path.join(tmpdir(), 'flywheel-copilot-'));
   const client = new CopilotClient({mode:'empty', github:{useLoggedInUser:true},
-    runtime:RuntimeConnection.forSpawnedStdio({path:process.argv[2], workingDirectory:directory,
+    runtime:RuntimeConnection.forSpawnedStdio({workingDirectory:directory,
       baseDirectory:process.env.COPILOT_HOME || path.join(homedir(), '.copilot')})});
   let connection;
   const stopped = new Promise(resolve => {
@@ -35,11 +46,16 @@ async function main() {
     process.once('SIGTERM', resolve);
   });
   try {
-    await client.start();
+    try {
+      await client.start();
+    } catch (error) {
+      if (!/Could not resolve @microsoft\/copilot-sdk-|is missing required Copilot CLI runtime files/.test(error.message)) throw error;
+      return 'install-runtime';
+    }
     const auth = await client.getAuthStatus();
     if (!auth.isAuthenticated) throw new Error('Run copilot login, then start Flywheel again with --copilot-cli.');
     const models = (await client.listModels()).filter(m=>m.provider?.kind==='copilot' && m.policy?.state!=='disabled');
-    const model = await selectModel(models, process.argv[3]);
+    const model = await selectModel(models, process.argv[2]);
     connection = await desktop.listen(path.join(homedir(), '.flywheel-subscriptions'), 'copilot-cli', model,
       (body, signal) => complete(client, model, directory, body, signal));
     console.error('Copilot CLI connected · ' + model);
@@ -51,4 +67,5 @@ async function main() {
   }
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+main().then(status => { if (status) process.stdout.write(status + '\n'); })
+  .catch(error => { console.error(error.message); process.exitCode = 1; });
