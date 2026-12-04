@@ -1,10 +1,14 @@
 import { createBoard } from "/intake-board.js";
 const $ = (q, root = document) => root.querySelector(q);
 const form = $("#source");
+const connectionForm = $("#connection-editor");
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const options = rows => rows.map(([v,label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
 const labels = {jira:["JQL","Ready status"],qmetry:["Configured collection","Ready status or ID"],issues:["Owner/repository","Ready label (optional)"],pr_review:["Pinned GitHub repository","Ready label"],issue_to_pr:["Pinned GitHub repository","Ready label"],dependabot:["Owner/repository","Severity (optional)"],scanning:["Owner/repository","Git ref (optional)"],projects:["Project node ID","Ready option"]};
+const providerFor = kind => ["jira","qmetry","upload"].includes(kind) ? kind : "github";
+const providerNames = {github:"GitHub", jira:"Jira Cloud", qmetry:"QMetry"};
 let state, hub;
+let editingConnection, connectionTrigger;
 async function api(path, body) {
   const headers = {Authorization:"Bearer "+(sessionStorage.getItem("fw-token") || "")};
   const config = {headers};
@@ -20,6 +24,7 @@ async function api(path, body) {
 const intake = (action, body) => api("/api/intake/"+action, body);
 function kindChanged() {
   const k = form.elements.kind.value;
+  const remote = k !== "upload";
   const issueRecipe = ["issue_to_pr","pr_review"].includes(k);
   for (const name of ["repository","selector"]) form.elements[name].readOnly = issueRecipe;
   for (const name of ["template","family","on_change"]) form.elements[name].disabled = issueRecipe;
@@ -33,31 +38,186 @@ function kindChanged() {
     form.elements.family.value = k==="pr_review"?"github-pr-review":"github-issue-to-pr";
   }
   $("#issue-setup").hidden = !issueRecipe || Boolean(state.issue_repository);
-  $("#remote").hidden = k==="upload";
-  $("#remote").disabled = k==="upload";
+  $("#upload-guidance").hidden = remote;
+  for (const id of ["remote","poll-settings"]) {
+    const fields = $("#"+id);
+    fields.hidden = fields.disabled = !remote;
+  }
+  $("#source-connection-field").hidden = !remote;
+  form.elements.connection.disabled = !remote;
+  $("#launch-mode").hidden = !remote;
+  form.elements.automatic.disabled = !remote;
   $("#extra").hidden = k!=="projects";
   $("#ecosystem").hidden = k!=="dependabot";
   $("#tool").hidden = $("#rule").hidden = k!=="scanning";
   $("#status").hidden = k!=="projects";
   $("#criteria").hidden = k!=="jira";
-  if (!labels[k]) return;
+  form.elements.selector.required = remote && !issueRecipe;
+  form.elements.ready.required = k==="jira" || issueRecipe;
+  if (!labels[k]) {
+    $("#connection-needed").hidden = true;
+    return;
+  }
   [$("#selector-label").textContent,$("#ready-label").textContent] = labels[k];
-  const p = ["jira","qmetry"].includes(k)?k:"github";
-  $("#connection-note").hidden=state.connections.some(x=>x.provider===p);
-  form.elements.connection.innerHTML = options(state.connections.filter(x=>x.provider===p).map(x=>[x.name,x.name]));
+  form.elements.selector.placeholder = k==="jira" ? "issuetype = Story" : ["issues","dependabot","scanning"].includes(k) ? "owner/repository" : "";
+  form.elements.ready.placeholder = k==="jira" ? "Ready for development" : "";
+  const provider = providerFor(k);
+  const connections = state.connections.filter(x=>x.provider===provider);
+  const canAdd = state.manage_connections && ["github","jira"].includes(provider);
+  $("#connection-needed").hidden = connections.length > 0;
+  $("#connection-note").textContent = canAdd ? `Connect ${providerNames[provider]} to read from this source.`
+    : "Ask your workspace operator to add a matching connection profile.";
+  const add = $("#add-source-connection");
+  add.hidden = !canAdd || connections.length > 0;
+  add.textContent = `Add ${providerNames[provider]} connection`;
+  const select = form.elements.connection;
+  const selected = select.value;
+  select.innerHTML = options(connections.length ? connections.map(x=>[x.name,x.label || x.name]) : [["","No connection available"]]);
+  if (connections.some(x=>x.name===selected)) select.value = selected;
 }
+function renderConnections() {
+  $("#add-connection").hidden = !state.manage_connections;
+  $("#connections-panel").hidden = !state.manage_connections && !state.connections.length;
+  $("#connection-empty").hidden = state.connections.length > 0;
+  $("#connection-list").innerHTML = state.connections.map(connection=>{
+    const scope = connection.resources?.join(", ") || connection.projects?.join(", ") || "Launcher profile";
+    return `<li><div><strong>${esc(connection.label || connection.name)}</strong>
+      <small>${esc(providerNames[connection.provider] || connection.provider)} · ${esc(scope)}</small></div>
+      ${connection.label ? `<button type="button" class="secondary" data-edit-connection="${esc(connection.name)}" aria-label="Edit ${esc(connection.label)}">Edit</button>` : ""}</li>`;
+  }).join("");
+}
+function connectionProviderChanged() {
+  const github = connectionForm.elements.provider.value==="github";
+  for (const [id, active] of [["github-connection-fields",github],["jira-connection-fields",!github]]) {
+    const fields = $("#"+id);
+    fields.hidden = fields.disabled = !active;
+  }
+  $("#connection-token-label").textContent = github ? "Personal access token" : "API token";
+  $("#connection-token-help").textContent = editingConnection
+    ? "Leave blank to keep the saved token."
+    : github ? "Use a repository-scoped token with read access to issues and metadata."
+      : "Use an API token for this Atlassian account.";
+}
+function openConnection(trigger, provider, connection) {
+  if ($("#save-connection").disabled) return;
+  if (!connectionForm.hidden) {
+    $("#connection-form-title").focus();
+    return;
+  }
+  connectionTrigger = trigger;
+  editingConnection = connection?.name;
+  connectionForm.reset();
+  const controls = connectionForm.elements;
+  controls.provider.value = provider;
+  $("#connection-providers").disabled = Boolean(connection);
+  controls.name.value = connection?.label || "";
+  controls.token.required = !connection;
+  controls.repositories.value = connection?.resources?.join(", ") || "";
+  controls.site.value = connection?.site || "";
+  controls.email.value = connection?.email || "";
+  controls.projects.value = connection?.projects?.join(", ") || "";
+  controls.cloud_id.value = connection?.cloud_id || "";
+  $("#connection-audience").innerHTML = hub.reviewers.filter(id=>id!==hub.user.id).map(id=>
+    `<label><input type="checkbox" name="audience" value="${esc(id)}"${connection?.audience.includes(id) ? " checked" : ""}> ${esc(id)}</label>`
+  ).join("");
+  $("#connection-reviewers").hidden = !$("#connection-audience").childElementCount;
+  $("#connection-form-title").textContent = connection ? "Edit connection" : "Add connection";
+  $("#connection-error").textContent = "";
+  $("#connection-status").textContent = "";
+  connectionProviderChanged();
+  $("#editor").hidden = true;
+  connectionForm.hidden = false;
+  $("#add-connection").setAttribute("aria-expanded", "true");
+  (connection ? controls.name : connectionForm.querySelector("[name=provider]:checked")).focus();
+}
+function closeConnection() {
+  connectionForm.reset();
+  connectionForm.hidden = true;
+  $("#editor").hidden = false;
+  $("#add-connection").setAttribute("aria-expanded", "false");
+}
+$("#add-connection").onclick = e=>openConnection(e.currentTarget, "github");
+$("#add-source-connection").onclick = e=>openConnection(e.currentTarget, providerFor(form.elements.kind.value));
+$("#connection-list").onclick = e=>{
+  const button = e.target.closest("[data-edit-connection]");
+  if (!button) return;
+  const connection = state.connections.find(x=>x.name===button.dataset.editConnection);
+  openConnection(button, connection.provider, connection);
+};
+$("#cancel-connection").onclick = ()=>{
+  closeConnection();
+  (connectionTrigger?.isConnected && !connectionTrigger.hidden ? connectionTrigger : $("#add-connection")).focus();
+};
+$("#connection-providers").onchange = ()=>{
+  connectionForm.elements.token.value = "";
+  $("#connection-error").textContent = "";
+  connectionProviderChanged();
+};
+connectionForm.onsubmit = async e=>{
+  e.preventDefault();
+  const fields = new FormData(connectionForm);
+  const payload = {...Object.fromEntries(fields), id:editingConnection,
+    provider:connectionForm.elements.provider.value, audience:fields.getAll("audience")};
+  const save = $("#save-connection");
+  const cancel = $("#cancel-connection");
+  save.disabled = cancel.disabled = true;
+  save.textContent = "Saving…";
+  $("#connection-error").textContent = "";
+  try {
+    const result = await intake("save-connection",payload);
+    connectionForm.elements.token.value = "";
+    closeConnection();
+    $("#connection-status").textContent = "Connection saved.";
+    await refresh();
+    clearSourceFeedback();
+    if (editingConnection) {
+      kindChanged();
+      $("#add-connection").focus();
+      return;
+    }
+    if (providerFor(form.elements.kind.value)!==payload.provider) selectSource(payload.provider==="github" ? "issues" : "jira");
+    else kindChanged();
+    form.elements.connection.value = result.name;
+    const connection = state.connections.find(x=>x.name===result.name);
+    const [repository] = connection?.resources || [];
+    if (connection?.resources?.length===1 && form.elements.kind.value==="issues") {
+      form.elements.selector.value ||= repository;
+      form.elements.repository.value ||= repository;
+    }
+    form.elements.connection.focus();
+  } catch (error) {
+    if (connectionForm.hidden) $("#connection-status").textContent = "Connection saved. Reopen Sources to refresh the list.";
+    else {
+      $("#connection-error").textContent = error.message;
+      $("#connection-error").scrollIntoView({block:"nearest"});
+    }
+  } finally {
+    save.disabled = cancel.disabled = false;
+    save.textContent = "Save connection";
+  }
+};
 const button = (act,text) => `<button type="button" data-act="${act}">${text}</button>`;
 function render() {
+  renderConnections();
   const date = t => t ? new Date(t*1000).toLocaleString() : "Pending";
   $("#sources").innerHTML = state.sources.map(x=>{
     const s=x.spec;
-    const upload = `<label>Evidence file<input type="file" accept=".xlsx,.xls,.csv,.doc,.docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label>
-      <details><summary>Workbook mapping</summary><div class="grid">${["sheet","key","title","criteria"].map((v,i)=>`<label>${v}<input name="${v}" placeholder="${["First sheet","ID","Title","Criteria"][i]}"></label>`).join("")}</div></details>${button("upload","Import for review")}`;
-    return `<article data-source="${esc(x.id)}"><strong class="metadata"><span>${esc(s.repository)}</span> <span>${esc(s.recipe==="issue-to-pr"?"GitHub issue to draft PR":s.recipe==="pr-review"?"GitHub pull request review":s.kind)}</span></strong>
-    <small class="metadata"><span>${esc(s.selector)}</span> <span>Workflow ${esc(s.template)}</span> <span>${x.enabled?"Enabled":"Paused"}</span> <span>Reviewer ${esc(s.reviewer)}</span></small>
-    <small class="metadata"><span>Last success ${esc(date(x.last_ok))}</span> ${s.kind==="upload"?"":`<span>Next pull ${esc(date(x.due))}</span>`}</small>
-    <p>${esc(x.error)}</p>${button("toggle",x.enabled?"Pause":"Resume")}${s.kind==="upload"?upload:button("pull","Pull now")}</article>`;
-  }).join("") || "<p>No configured sources.</p>";
+    const upload = `<div class="form-fields form-fields--single"><label>Evidence file<input class="file-picker" type="file" accept=".xlsx,.xls,.csv,.doc,.docx,.pdf,.txt,.md,.png,.jpg,.jpeg,.webp,.tif,.tiff"></label></div>
+      <details class="form-disclosure"><summary>Workbook mapping</summary><div class="form-fields">${["sheet","key","title","criteria"].map((v,i)=>`<label>${["Worksheet","ID column","Title column","Criteria column"][i]}<input name="${v}" placeholder="${["First sheet","ID","Title","Criteria"][i]}"></label>`).join("")}</div></details>
+      <button type="button" class="primary" data-act="upload">Import for review</button>`;
+    const kind = s.recipe==="issue-to-pr" ? "GitHub issue to draft PR" : s.recipe==="pr-review" ? "GitHub pull request review" :
+      {upload:"Uploaded definitions",issues:"GitHub issues",jira:"Jira stories",qmetry:"QMetry",projects:"GitHub Projects",
+        dependabot:"Dependabot alerts",scanning:"Code scanning alerts"}[s.kind] || s.kind;
+    const workflow = hub.templates.find(template=>template.id===s.template)?.workflow.name || s.template;
+    return `<article class="source-entry" data-source="${esc(x.id)}">
+    <div class="source-entry-title"><strong>${esc(s.repository)}</strong><span data-source-status="${x.enabled?"enabled":"paused"}">${x.enabled?"Enabled":"Paused"}</span></div>
+    <small>${esc(kind)} · ${esc(workflow)}</small><small>Reviewer ${esc(s.reviewer)}</small>
+    ${s.kind==="upload"?"":`<small>Last success ${esc(date(x.last_ok))}</small><small>Next pull ${esc(date(x.due))}</small>`}
+    <p class="form-error">${esc(x.error)}</p>
+    <div class="source-entry-actions"><button type="button" class="secondary" data-act="toggle">${x.enabled?"Pause":"Resume"}</button>
+    ${s.kind==="upload"?"":'<button type="button" class="secondary" data-act="pull">Pull now</button>'}</div>
+    ${s.kind==="upload"?upload:""}</article>`;
+  }).join("") || '<p class="form-description">No configured sources. Enabled sources appear here.</p>';
   $("#items").innerHTML = state.items.map(r=>`<details class="panel" data-source="${esc(r.source)}" data-id="${esc(r.id)}">
     <summary>${esc(r.title)} <small>${esc(r.hold?"On hold":r.state)}</small></summary>${r.hold?`<p>Hold reason: ${esc(r.hold)}</p>`:""}<small>${esc(r.key)}</small>${!r.hold && r.state==="review" && state.sources.find(s=>s.id===r.source)?.spec.kind==="upload"?'<label><input type="checkbox" class="compose-pick"> Select for split or merge</label>':""}<pre>${esc(JSON.stringify(r.evidence,null,2))}</pre>
     ${r.evidence.file_id?button("file","Open original file"):""}
@@ -104,8 +264,9 @@ async function start() {
     form.elements.template.innerHTML=options(hub.templates.map(t=>[t.id,t.workflow.name]));
     form.elements.reviewer.innerHTML=options(hub.reviewers.map(v=>[v,v]));
     const targets=[...(hub.user.has_central?["central"]:[]),...(hub.user.has_runner?["local"]:[]),...(hub.user.has_cloud?["fargate"]:[])];
-    form.elements.target.innerHTML=options(targets.map(v=>[v,v])); kindChanged();
-    if(params.has("workflow")){form.elements.template.value=params.get("workflow");$("#editor").open=true;
+    const runnerNames = {central:"Central runner",local:"My local runner",fargate:"AWS Fargate"};
+    form.elements.target.innerHTML=options(targets.map(v=>[v,runnerNames[v]])); kindChanged();
+    if(params.has("workflow")){form.elements.template.value=params.get("workflow");
       if(["issue_to_pr","pr_review"].includes(params.get("source")))selectSource(params.get("source"));}
   } catch(e) { $("#message").textContent=e.message; $("#login").hidden=false; }
 }
@@ -124,20 +285,69 @@ function selectSource(kind) {
   kindChanged();
 }
 form.elements.kind.onchange=()=>selectSource(form.elements.kind.value);
+$("#schedule-mode").onchange = e=>{
+  const daily = e.target.value==="daily";
+  $("#interval-settings").hidden = form.elements.minutes.disabled = daily;
+  for (const field of form.querySelectorAll("[data-daily]")) {
+    field.hidden = field.querySelector("input").disabled = !daily;
+  }
+};
+form.addEventListener("invalid", e=>{
+  const advanced = e.target.closest("#source-options");
+  if (advanced) advanced.open = true;
+},true);
+function clearSourceFeedback() {
+  $("#preview").hidden = true;
+  $("#source-error").textContent = "";
+}
+form.addEventListener("input", clearSourceFeedback);
 async function execute(fn) {
   try { $("#message").textContent="Working…"; await fn(); $("#message").textContent=""; }
   catch(e) { $("#message").textContent=e.message; }
 }
-form.onsubmit=e=>{e.preventDefault();const act=e.submitter.value;execute(async()=>{
+form.onsubmit=async e=>{
+  e.preventDefault();
+  const submit = e.submitter;
+  const act = submit.value;
   const spec=Object.fromEntries(new FormData(form));
+  const submittedFields = JSON.stringify(spec);
   if(spec.kind==="projects")spec.project_fields=(spec.extra||"").split(",").map(v=>v.trim()).filter(Boolean);
   if(spec.kind==="dependabot" && spec.ecosystem)spec.filters={"package.ecosystem":spec.ecosystem};
   if(spec.kind==="scanning")spec.filters=Object.fromEntries(["tool","rule"].filter(k=>spec[k]).map(k=>[k,spec[k]]));
   spec.automatic=!!spec.automatic;spec.on_change=!!spec.on_change;
-  const res=await intake(act,spec);
-  if(act==="preview") $("#preview").textContent=`${res.matches} existing matches\nRun audience: ${res.audience.join(", ")}\n\n${res.sample.join("\n\n")}`;
-  else { await refresh();$("#editor").open=false; }
-});};
+  const buttons = [...form.querySelectorAll('button[type="submit"]')];
+  const label = submit.textContent;
+  const preview = $("#preview");
+  const error = $("#source-error");
+  error.textContent = "";
+  buttons.forEach(button=>{ button.disabled = true; });
+  submit.textContent = act==="preview" ? "Checking…" : "Enabling…";
+  preview.hidden = true;
+  try {
+    const result = await intake(act,spec);
+    if(act==="preview"){
+      if (JSON.stringify(Object.fromEntries(new FormData(form))) !== submittedFields) return;
+      preview.innerHTML = `<strong>${esc(result.matches)} existing ${result.matches === 1 ? "match" : "matches"}</strong>
+        <p class="form-description">Run audience · ${esc(result.audience.join(", "))}</p>
+        ${result.sample.length ? `<details class="form-disclosure"><summary>Preview matching work</summary>
+          ${result.sample.map(sample=>`<pre>${esc(sample)}</pre>`).join("")}</details>` : ""}`;
+      preview.hidden = false;
+      preview.scrollIntoView({block:"nearest"});
+    } else {
+      $("#connection-status").textContent = "Source enabled.";
+      await refresh().catch(()=>{
+        $("#connection-status").textContent = "Source enabled. Reopen Sources to refresh the list.";
+      });
+      $("#connected-sources-title").focus();
+    }
+  } catch (failure) {
+    error.textContent = failure.message;
+    error.scrollIntoView({block:"nearest"});
+  } finally {
+    buttons.forEach(button=>{ button.disabled = false; });
+    submit.textContent = label;
+  }
+};
 $("#refresh").onclick=()=>execute(refresh);
 document.addEventListener("click",e=>{
   const act=e.target.dataset.act;if(!act)return;

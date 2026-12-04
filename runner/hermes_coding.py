@@ -66,6 +66,14 @@ class CodingJobs:
 def load_profile(path, personal=None):
     path = Path(path).resolve()
     p = json.loads(path.read_text(encoding="utf-8"))
+    return validate_profile(p, path.parent, personal)
+
+
+def validate_profile(value, base_dir, personal=None):
+    if not isinstance(value, dict):
+        raise CodingError("Expected a Hermes worker profile")
+    p = dict(value)
+    p.pop("api_key", None)
     if personal is not None:
         provider, owner, model = personal
         for key in ("network", "key_env", "base_url"):
@@ -76,8 +84,11 @@ def load_profile(path, personal=None):
         configure(p)
     if p.setdefault("container_engine","docker") not in ("docker","podman"):
         raise CodingError("Choose Docker or Podman for the container engine")
+    verification = p.get("verification", "custom")
+    if verification not in ("patch", "custom"):
+        raise CodingError("Choose a built-in patch check or a project verifier")
     for key in ("repository", "checkout", "revision", "hermes_image", "verifier_image",
-                "network", "model", "base_url", "check"):
+                "network", "model", "base_url"):
         if not isinstance(p.get(key), str) or not p[key].strip():
             raise CodingError(f"Missing coding profile field: {key}")
     if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", p["repository"]):
@@ -93,11 +104,14 @@ def load_profile(path, personal=None):
     if "subscription" not in p and (url.scheme not in ("https", "http") or not url.hostname
             or url.username or url.password or url.query or url.fragment):
         raise CodingError("Use a model endpoint URL without embedded credentials")
-    if not p["check"].startswith("/opt/") or ".." in Path(p["check"]).parts:
+    check = p.get("check")
+    if verification == "patch":
+        p["check"] = ""
+    elif not isinstance(check, str) or not check.startswith("/opt/") or ".." in Path(check).parts:
         raise CodingError("Install the independent check under /opt in the verifier image")
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
-    p["checkout"] = str((path.parent / p["checkout"]).resolve(strict=True))
+    p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
 
 
@@ -115,14 +129,20 @@ test -z "$(find . -name .git -print -quit)"
 git add -A -- .
 git diff --cached --binary --full-index --no-renames --no-ext-diff --no-textconv "$1" --
 """
-VERIFY = """set -eu
+RECONSTRUCT = """set -eu
 mkdir /tmp/candidate
 cd /tmp/candidate
 git init -q
 git index-pack --stdin </inputs/base.pack >/dev/null
 git read-tree --reset -u "$1"
 git apply --index --binary /inputs/candidate.patch
+"""
+VERIFY = RECONSTRUCT + """
 exec "$2" 2>&1
+"""
+VERIFY_PATCH = RECONSTRUCT + """
+git diff --cached --check --
+printf '%s\n' 'The patch applies cleanly and passes Git whitespace and conflict-marker checks.'
 """
 
 
@@ -262,17 +282,24 @@ def coding_artifact(profile, job, session=None):
             (inputs / "candidate.patch").chmod(0o644)
             # Reconstruct only the exact submitted patch. Ignored or untracked scratch
             # files from the agent must never affect the independent check.
-            rc, output = container("verify", verifier, "sh", ["-c", VERIFY, "verify", tree, profile["check"]],
+            checking_patch = profile.get("verification") == "patch"
+            command = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
+            rc, output = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
             result = "passed" if rc == 0 else f"failed (exit {rc})"
             digest = hashlib.sha256(patch).hexdigest()
+            check_name = "Independent patch check" if checking_patch else "Independent check"
             body = (f"Repository: {profile['repository']}\nBase commit: {base}\nPatch SHA-256: {digest}\n"
-                    f"Independent check: {result}\n{output[:2000].decode('utf-8', 'replace')}\n\nPatch:\n{patch_text}")
+                    f"{check_name}: {result}\n{output[:2000].decode('utf-8', 'replace')}\n\nPatch:\n{patch_text}")
             proof = None
             if session:
-                proof = session.save(dict(repository=profile["repository"], base=base, digest=digest, patch=patch_text,
-                                  passed=rc == 0, exit_code=rc, output=output[:2000].decode("utf-8", "replace")), body)
-            return {"label": f"Hermes patch · tests {result}", "body": body, "url": None,
+                candidate = dict(repository=profile["repository"], base=base, digest=digest, patch=patch_text,
+                                 passed=rc == 0, exit_code=rc, output=output[:2000].decode("utf-8", "replace"))
+                if checking_patch:
+                    candidate["verification"] = "patch"
+                proof = session.save(candidate, body)
+            result_name = "patch check" if checking_patch else "tests"
+            return {"label": f"Hermes patch · {result_name} {result}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": rc == 0, "verification_id": proof}
         finally:
             subprocess.run([engine, "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)

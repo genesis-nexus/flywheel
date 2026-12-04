@@ -44,10 +44,15 @@ export function mountHub(root, {api, esc, icon, modal, editable, admin, extensio
   function editor(current) {
     const archived=Boolean(current?.archived);
     modal(current ? `Edit ${label()}` : `New ${label()}`, `<form id="resource-editor">
-      <label>Name<input name="name" maxlength="120" required value="${esc(current?.name || "")}"></label>
-      <label>${kind==="prompt" ? "Prompt text" : "Skill instructions"}<textarea name="body" rows="8" maxlength="4000" required>${esc(current?.body || "")}</textarea></label>
-      <p class="hint">${current ? `Saving creates version ${current.version+1}. Workflows already using earlier versions keep them.` : "Available to workflow authors in both consoles."}</p>
-      <div class="actions">${current && !archived ? '<button value="archive" class="secondary">Archive</button>' : ""}<button class="primary" value="save">${archived ? "Restore resource" : "Save revision"}</button></div></form>`);
+      <section class="form-section" aria-labelledby="resource-details-title">
+        <h3 id="resource-details-title">${kind==="prompt" ? "Prompt details" : "Skill details"}</h3>
+        <div class="form-fields form-fields--single">
+          <label>Name<input name="name" maxlength="120" required value="${esc(current?.name || "")}"></label>
+          <label>${kind==="prompt" ? "Prompt text" : "Skill instructions"}<textarea name="body" rows="8" maxlength="4000" required>${esc(current?.body || "")}</textarea></label>
+        </div>
+        <p class="form-description">${current ? `Saving creates version ${current.version+1}. Workflows using earlier versions keep them.` : "Available to workflow authors in both consoles."}</p>
+      </section>
+      <div class="form-footer">${current && !archived ? '<button value="archive" class="secondary">Archive</button>' : ""}<button class="primary" value="save">${archived ? "Restore resource" : "Save revision"}</button></div></form>`);
     const form=document.querySelector("#resource-editor");
     form.onsubmit=async e=>{
       e.preventDefault();e.stopPropagation();

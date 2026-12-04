@@ -1,4 +1,4 @@
-"""Read-only provider adapters. Only operator-owned connection profiles choose origins."""
+"""Read-only provider adapters for configured connections."""
 import base64
 import hashlib
 import json
@@ -267,7 +267,7 @@ def qmetry(c, s, token, get):
 
 
 def collect(connection, source, get=fetch):
-    token = os.environ.get(connection["token_env"])
+    token = os.environ.get(connection["token_env"]) if "token_env" in connection else connection.get("token")
     if not token:
         raise ValueError("Connection token unavailable")
     if connection["provider"] == "github" and source["selector"] not in connection["resources"]:

@@ -13,7 +13,11 @@ XLSX/XLS, DOCX, PDF and raster images use `intake/requirements.txt`. Install Tes
 
 ## Connect a provider
 
-Copy `examples/intake-connections.json`, retain the providers you use, replace sample resource identifiers, and set the named token variables in the launcher's environment. Restart the launcher after changing environment tokens. Source definitions, candidate history and receipts survive rotation. For a source paused after a 401, use **Resume**.
+In a local workspace, sign in as a developer and open **Work intake → Sources → Add connection**. Choose **GitHub** or **Jira Cloud**, enter the repository or project allowlist and its read token, and select the Flywheel users who may review the resulting runs. Save the connection, select a workflow and runner, and complete the source form. Use **Preview** to check access before choosing **Enable source**.
+
+Use **Edit** under **Provider connections** to replace a token or change reviewer access. The launcher keeps these credentials in the private `.flywheel/intake-credentials.json` file. The app stores the token on the launcher host and never displays it after saving.
+
+For corporate deployments, Jira Data Center, QMetry, or GitHub Projects node ID allowlists, copy `examples/intake-connections.json`, retain the providers you use, replace sample resource identifiers, and set the named token variables in the launcher's environment. Restart the launcher after changing environment tokens. Source definitions, candidate history and receipts survive rotation. For a source paused after a 401, use **Resume**.
 
 ```sh
 python3 scripts/dev.py --intake-connections ./connections.json
@@ -31,7 +35,7 @@ Only the configured owners can use a connection. Its audience must cover the run
 
 ## Scheduling and admission
 
-Choose an interval or a daily time and IANA time zone. **Preview** performs a read without creating a source. **Enable source** takes a baseline. Existing matches can be selected for backfill. Later matches enter review or launch automatically. The per-pull cap leaves excess eligible work queued. A paused source retains its history. **Pull now** refreshes observations, and the dispatcher sends admitted work only for enabled sources.
+Under **Advanced settings**, choose a polling interval or a daily time and IANA time zone. **Preview** performs a read without creating a source. **Enable source** takes a baseline. Existing matches can be selected for backfill. Later matches enter review or launch automatically. The per-pull cap leaves excess eligible work queued. A paused source retains its history. **Pull now** refreshes observations, and the dispatcher sends admitted work only for enabled sources.
 
 Each source pins a template ID and a logical workflow family. To promote a new template, pause the old source and enable a new one with the same family. Automatic launch uniqueness spans sources within the same owner and family. Issues and Projects share issue node IDs. On-change mode fingerprints mapped build inputs. SQLite stores the accepted snapshot before dispatch and records the resulting run ID within the Rust hub's insert transaction. An ambiguous response can be retried using the same receipt. The normal runner enforces the template and owner budgets.
 

@@ -17,3 +17,99 @@ main{max-width:1620px;padding-inline:clamp(16px,3.5vw,60px)}
 
 .build-evidence dd, .build-evidence li { overflow-wrap: anywhere; }
 .build-evidence ul { padding-inline-start: 1.4rem; }
+
+.sources-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0 0 1rem;
+}
+.sources-heading h2 { font-size: var(--type-section); }
+.sources-heading button, .connection-list button, .source-entry button { margin: 0; }
+#connection-status:not(:empty) { margin: 0 0 1rem; color: var(--green); }
+.source-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, .42fr);
+  align-items: start;
+  gap: clamp(1rem, 3vw, 2.5rem);
+  max-width: 78rem;
+}
+.source-main, .sources-sidebar { min-width: 0; }
+.source-editor {
+  --editor-padding: clamp(1rem, 2.2vw, 1.6rem);
+  margin: 0;
+  padding: var(--editor-padding);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.source-editor-heading { margin: 0 0 1.25rem; }
+.source-editor-heading h3 { font-size: var(--type-section); }
+.source-editor > .form-section:first-of-type { border-top: 0; padding-top: 0; }
+.source-editor .form-section { margin-bottom: 0; }
+.source-editor .source-fields { min-width: 0; padding: 0; margin: 0; border: 0; }
+#source .form-footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 0 calc(-1 * var(--editor-padding)) calc(-1 * var(--editor-padding));
+  padding: .75rem var(--editor-padding);
+  background: var(--surface);
+  border-radius: 0 0 11px 11px;
+}
+.source-editor :is(input, select, textarea) { scroll-margin-bottom: 4.5rem; }
+.source-editor .form-error { scroll-margin-bottom: 4.5rem; }
+#source-options { padding-block: .2rem; }
+#source-options[open] { padding-bottom: 1rem; }
+#source-options > .form-fields { margin-top: .9rem; }
+.source-callout {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .6rem 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: .65rem .75rem;
+  background: var(--raised);
+  border-radius: 7px;
+}
+.source-callout > * { margin: 0; }
+.source-preview {
+  margin: .7rem 0 1rem;
+  padding: .8rem 1rem;
+  border-radius: 8px;
+  background: var(--raised);
+  overflow-wrap: anywhere;
+  scroll-margin-bottom: 4.5rem;
+}
+.source-preview pre { font: inherit; border-top: 1px solid var(--border); margin: .55rem 0; padding-top: .55rem; }
+.source-preview .form-disclosure { margin-top: .4rem; }
+.sources-sidebar { padding-block: .25rem; }
+.sources-sidebar section { margin: 0; padding-block: 1.05rem; border-top: 1px solid var(--border); }
+.sources-sidebar section:first-child { padding-top: 0; border-top: 0; }
+.sources-sidebar h3 { font-size: var(--type-control); }
+.connection-list { list-style: none; margin: .55rem 0 0; padding: 0; }
+.connection-list:empty, #connection-status:empty { display: none; }
+.connection-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .65rem;
+  padding: .6rem 0;
+  overflow-wrap: anywhere;
+}
+.connection-list li + li { border-top: 1px solid var(--rule); }
+.connection-list small, .source-entry small { color: var(--muted); }
+#connection-audience { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+#connection-audience label { display: flex; align-items: center; gap: .5rem; margin: 0; overflow-wrap: anywhere; }
+#connection-audience input { width: 1rem; min-height: 1rem; accent-color: var(--accent); }
+.source-entry { margin: .7rem 0 0; padding: .7rem 0 0; border: 0; border-top: 1px solid var(--rule); border-radius: 0; overflow-wrap: anywhere; }
+.source-entry-title { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; }
+.source-entry-title [data-source-status] { font-size: var(--type-meta); color: var(--amber); }
+.source-entry-title [data-source-status="enabled"] { color: var(--green); }
+.source-entry-actions { display: flex; flex-wrap: wrap; gap: .4rem; margin: .55rem 0; }
+.source-entry .form-disclosure { margin-bottom: .4rem; }
+.source-entry input[type="file"] { font-size: var(--type-meta); }
+@media (max-width: 760px) {
+  .source-workbench { grid-template-columns: minmax(0, 1fr); }
+}

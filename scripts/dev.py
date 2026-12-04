@@ -93,11 +93,13 @@ def main():
         STATE=(args.corporate.resolve().parent/deployment["state_dir"]).resolve()
         if STATE.is_relative_to(ROOT):
             parser.error("Choose a dedicated corporate state directory outside the code checkout")
-    if args.github_publisher and not args.hermes_coding:
-        parser.error("--github-publisher requires --hermes-coding")
-    if args.subscription and not args.hermes_coding:
-        parser.error("--subscription requires --hermes-coding PROFILE")
-    coding_profile = personal = None
+    worker_file = STATE / "hermes-worker.json"
+    coding_file = args.hermes_coding or (worker_file if not deployment and worker_file.is_file() else None)
+    editable_worker = not (deployment or args.hermes_coding or args.subscription or args.github_publisher or args.trusted_host_fixtures)
+    if (args.github_publisher or args.subscription) and not coding_file:
+        parser.error("Save a Hermes worker in the local workspace or supply --hermes-coding PROFILE")
+    coding_profile = personal = active_worker_settings = None
+    worker_startup_error = ""
     runtimes = list(dict.fromkeys(args.runtime))
     overrides = json.loads(args.adapters.read_text()) if args.adapters else {}
     try:
@@ -177,7 +179,7 @@ def main():
             "charge_cents": registry["hermes"]["charge_cents"],
             "key_env": "FLYWHEEL_SHIM_TOKEN",
         }
-    if args.hermes_coding:
+    if coding_file:
         from runner.hermes_coding import load_profile
         local_owner = deployment.get("local_worker_owner") if deployment else "developer"
         if args.subscription:
@@ -189,12 +191,30 @@ def main():
                 personal = (args.subscription, local_owner, selected_model(args.subscription))
             except (OSError, ValueError, HTTPException):
                 parser.error("Connect the selected plan with Flywheel: Connect a model subscription in VS Code")
-        coding_profile = load_profile(args.hermes_coding, personal)
-        sub = coding_profile.get("subscription")
-        if sub and sub["owner"] != local_owner:
-            parser.error("The subscription owner must match this workspace's local worker")
-        if not shutil.which(coding_profile["container_engine"]):
-            parser.error("Install the configured Hermes container engine")
+        try:
+            managed = not deployment and coding_file.resolve() == worker_file.resolve()
+            saved = json.loads(coding_file.read_text(encoding="utf-8")) if managed else None
+            coding_profile = load_profile(coding_file, personal)
+            sub = coding_profile.get("subscription")
+            if sub and sub["owner"] != local_owner:
+                raise ValueError("The subscription owner must match this workspace's local worker")
+            if not shutil.which(coding_profile["container_engine"]):
+                raise ValueError("Install the configured Hermes container engine")
+            if saved and saved.get("api_key") and coding_profile.get("key_env") and args.trusted_host_fixtures:
+                raise ValueError("Start without trusted host fixtures to activate the saved model key")
+            active_worker_settings = saved
+        except (ValueError, OSError) as error:
+            if not editable_worker:
+                parser.error(str(error))
+            if isinstance(error, OSError):
+                worker_startup_error = "Check that the saved checkout folder still exists."
+            elif isinstance(error, json.JSONDecodeError):
+                worker_startup_error = "The saved profile could not be read. Enter and save the worker settings again."
+            else:
+                worker_startup_error = str(error)
+            print("Saved Hermes worker setup needs attention. Open Configure worker in the local console.", file=sys.stderr)
+            coding_profile = None
+    if coding_profile:
         registry["hermes-coding"] = {
             "type": "hermes_coding", "charge_cents": 10,
             "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes-coding",
@@ -267,7 +287,11 @@ def main():
                    if (key := adapter.get("key_env")) and key in os.environ}
     runtime_env.setdefault("FLYWHEEL_SHIM_TOKEN", creds["shim"])
     from runner.console_service import CodingConsole
-    coding = CodingConsole(STATE/"hub.sqlite", coding_profile, args.github_publisher)
+    coding = CodingConsole(STATE/"hub.sqlite", coding_profile, args.github_publisher,
+                           profile_file=worker_file if editable_worker else None,
+                           active_settings=active_worker_settings,
+                           model_key_available=bool(active_worker_settings and active_worker_settings.get("api_key")),
+                           startup_error=worker_startup_error)
     procs = []
     servers = []
     stop = threading.Event()
@@ -306,8 +330,8 @@ def main():
             command = [sys.executable, str(ROOT / "examples/shim.py"), "--port", str(args.adapter_port)]
             for route in shim_routes:
                 command.extend(["--enable", route])
-            if args.hermes_coding:
-                command.extend(["--coding-profile", str(args.hermes_coding.resolve()),
+            if coding_profile:
+                command.extend(["--coding-profile", str(coding_file.resolve()),
                                 "--session-db", str(STATE/"hub.sqlite"), "--receipt-db", str(STATE/"hermes-coding.sqlite")])
                 if personal:
                     command.extend(["--subscription-profile", *personal])
@@ -315,13 +339,14 @@ def main():
                     command.extend(["--publication-base", coding.publisher.cfg["base_branch"]])
             if args.hermes_model:
                 command.extend(["--hermes-model", args.hermes_model])
-            if deployment or args.hermes_coding and not args.trusted_host_fixtures:
+            if deployment or coding_profile and not args.trusted_host_fixtures:
                 names = ("HOME","USER","LOGNAME","XDG_RUNTIME_DIR","XDG_CONFIG_HOME","DOCKER_HOST",
                          "DOCKER_TLS_VERIFY","DOCKER_CERT_PATH","CONTAINER_HOST")
                 fixture_env = {key:os.environ[key] for key in names if key in os.environ}
                 if coding_profile.get("key_env"):
                     name = coding_profile["key_env"]
-                    fixture_env[name] = os.environ[name]
+                    saved_key = active_worker_settings.get("api_key") if active_worker_settings else None
+                    fixture_env[name] = saved_key or os.environ[name]
             else:
                 fixture_env = {k:v for k,v in os.environ.items() if k not in control_env and not k.startswith(("FLYWHEEL_MEMORY_", "FLYWHEEL_EMBEDDINGS_", "FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
             fixture_env.pop("FLYWHEEL_EXTENSION_GITHUB_TOKEN",None)
@@ -364,9 +389,11 @@ def main():
             else:
                 raise SystemExit("Service readiness timed out.")
         intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal,
-                       issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None)
+                       issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None,
+                       connection_file=None if deployment else STATE/"intake-credentials.json")
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
-            servers.append(gateway(port,backend,intake,coding,identity,organization))
+            servers.append(gateway(port,backend,intake,coding,identity,organization,
+                                   local_worker_setup=editable_worker and port==args.local_port))
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         if deployment and deployment.get("auto_reviewer"):
             from enterprise.autopublish import run as publish_verified

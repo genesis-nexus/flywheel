@@ -11,6 +11,8 @@ import uuid
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+from runtime.private_files import write_private_json
+from .connections import local_profile
 from .files import extract
 from .providers import collect, digest, item, RemoteError
 from .board import cards
@@ -18,9 +20,11 @@ from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
 class Intake:
-    def __init__(self, path, config, profiles, hub, issue_repository=None):
+    def __init__(self, path, config, profiles, hub, issue_repository=None, connection_file=None):
         self.issue_repository = issue_repository
         self.path, self.users, self.profiles, self.hub = path, config["users"], profiles, hub
+        self.connection_file = connection_file
+        self.local_profiles = json.loads(connection_file.read_text()) if connection_file and connection_file.exists() else {}
         self.lock = threading.RLock()
         with db(path) as c:
             from runner.extensions import SCHEMA as EXTENSIONS
@@ -52,7 +56,7 @@ class Intake:
         from enterprise.policy import connector
         with (nullcontext(transaction) if transaction is not None else db(self.path,write=False)) as conn:
             connector(conn,s)
-        c = self.profiles.get(s["connection"],{})
+        c = self.local_profiles.get(s["connection"]) or self.profiles.get(s["connection"],{})
         if s.get("recipe") in ("issue-to-pr","pr-review") and (c.get("provider") != "github" or
                 s["selector"] not in c.get("resources", [])):
             raise PermissionError("The GitHub connection no longer includes this repository")
@@ -127,7 +131,9 @@ class Intake:
         if preview:
             return {"matches":sum(x["ready"] for x in rows),"sample":[brief(s,x)[:8000] for x in rows if x["ready"]][:4],
                     "audience":sorted(self.audience(s,owner))}
-        with db(self.path) as c:
+        with self.lock, db(self.path) as c:
+            if s["kind"] != "upload" and s["connection"] in self.local_profiles and self.connection(src, c) != profile:
+                raise ValueError("The connection changed. Preview the source again.")
             c.execute("INSERT INTO intake_sources(id,owner,spec) VALUES(?,?,?)",(id_,owner,src["spec"]))
             observe(c,src,rows)
         return {"id":id_}
@@ -259,10 +265,44 @@ class Intake:
                 items.append(dict(id=x["id"],source=x["source"],title=r["title"],state=x["state"],revision=digest_snapshot(x["snapshot"]),
                              brief=brief(s,r),evidence=r["evidence"],key=r["key"],hold=held.get(identity(owner,s,r))))
             runs = [dict(x) for x in c.execute("SELECT id,item,canonical,run,error,actor,brief,snapshot FROM intake_dispatch WHERE owner=? ORDER BY rowid DESC",(owner,))]
-        return {"issue_repository":self.issue_repository,"sources":sources,"items":items,"runs":runs,"connections":[{"name":k,"provider":v["provider"]}
-                for k,v in self.profiles.items() if owner in v.get("owners",[])]}
+        connections = [{"name":key, "provider":profile["provider"]}
+                       for key, profile in self.profiles.items() if owner in profile.get("owners", [])]
+        for key, profile in self.local_profiles.items():
+            if owner in profile["owners"]:
+                connections.append({"name":key, **{field:profile[field] for field in
+                    ("provider", "label", "resources", "site", "email", "cloud_id", "projects", "audience")
+                    if field in profile}})
+        return {"issue_repository":self.issue_repository,"sources":sources,"items":items,"runs":runs,
+                "connections":connections,"manage_connections":self.connection_file is not None}
+
+    def save_connection(self, owner, data):
+        if self.connection_file is None:
+            raise PermissionError("Connections are managed by your workspace operator")
+        name = data.get("id")
+        with self.lock:
+            previous = {}
+            if name is not None:
+                if not isinstance(name, str):
+                    raise ValueError("Choose a saved connection")
+                previous = self.local_profiles.get(name, {})
+                if owner not in previous.get("owners", []):
+                    raise PermissionError("Choose one of your saved connections")
+            else:
+                name = str(uuid.uuid4())
+            profile = local_profile(owner, data, self.users, previous)
+            if previous and profile.get("site") != previous.get("site"):
+                with db(self.path, write=False) as c:
+                    if c.execute("SELECT 1 FROM intake_sources WHERE json_extract(spec,'$.connection')=?",
+                                 (name,)).fetchone():
+                        raise ValueError("Add a new connection to use a different Jira site")
+            updated = {**self.local_profiles, name:profile}
+            write_private_json(self.connection_file, updated)
+            self.local_profiles = updated
+        return {"name":name}
 
     def action(self, owner, action, data):
+        if action == "save-connection":
+            return self.save_connection(owner, data)
         if action in ("preview","create"):
             return self.create(owner,data,action=="preview")
         if action=="pull":

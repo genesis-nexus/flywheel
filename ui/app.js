@@ -1,5 +1,6 @@
-import { codingAvailable, mountCoding, mountSetup } from "./assets/coding.js";
 import { extensionCatalog, activityPanel, mountActivity } from "./assets/extensions.js";
+import { codingAvailable, mountCoding, mountSetup, mountWorkerConfig } from "./assets/coding.js";
+import { pickFolder } from "./assets/folder-picker.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
@@ -292,7 +293,10 @@ function inspector(t) {
   const w = t.workflow,
     [, fig] = styleFor(t.id),
     needs = missing(w);
-  const note = needs.length
+  const workerSetup = codingAvailable() && w.steps.some(s=>["hermes-coding","hermes-pr-review"].includes(s.adapter));
+  const workerNeeded = workerSetup && needs.some(id=>["hermes-coding","hermes-pr-review"].includes(id));
+  const note = workerNeeded ? "Configure a Hermes worker to enable this workflow."
+    : needs.length
     ? `Register ${needs.join(", ")}${needs.includes("hermes-coding") ? " with the coding profile" : " or choose an available runtime in Configure run"}.`
     : !canFund(w)
       ? "A runtime exceeds its step ceiling. Select an eligible runtime or customize the ceiling."
@@ -300,7 +304,10 @@ function inspector(t) {
   return `<div class="inspector-main">
     <div class="inspector-copy"><h2 id="selected-name">${esc(w.name)}</h2><p>${esc(w.description)}</p>
       <dl class="specs"><div><dt>Run ceiling</dt><dd>${money(w.budget_cents)}</dd></div><div><dt>Attempt limit</dt><dd>${w.max_attempts}</dd></div></dl>
-      <div class="launch-actions">${canStart() ? `<button type="button" class="primary" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>${btn("edit", "Customize", t.id, "secondary")}` : ""}${w.memory && state.memory_available ? btn("memory","Workflow memory",t.id,"secondary") : ""}</div>
+      <div class="launch-actions">${canStart() ? `
+        ${workerSetup ? btn("coding-worker", "Configure worker", "", workerNeeded ? "primary" : "secondary") : ""}
+        <button type="button" class="${workerNeeded ? "secondary" : "primary"}" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>
+        ${btn("edit", "Customize", t.id, "secondary")}` : ""}${w.memory && state.memory_available ? btn("memory","Workflow memory",t.id,"secondary") : ""}</div>
     </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
     ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
     <div class="sequence"><h3>Workflow steps <span>${w.steps.length}</span></h3>${flow(w)}</div>`;
@@ -567,10 +574,16 @@ function launch(id) {
   modal(
     "Configure run",
     `<div class="form-context">${icon(styleFor(id)[0])}<strong>${esc(w.name)}</strong><span>${w.steps.length} steps</span></div>
-    <form id="launch" data-id="${esc(id)}"><label>Run brief<textarea name="brief" maxlength="8000" placeholder="Describe the outcome you need…" required></textarea></label>
-    <div class="grid2"><label>Execution target<select name="target">${state.user.has_central !== false ? '<option value="central">Central runner</option>' : ""}${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
+    <form id="launch" data-id="${esc(id)}">
+    <div class="form-section form-fields form-fields--single"><label>Run brief<textarea name="brief" maxlength="8000" placeholder="Describe the outcome you need…" required></textarea></label></div>
+    <section class="form-section" aria-labelledby="run-execution-title">
+    <h3 id="run-execution-title">Execution and review</h3>
+    <div class="form-fields"><label>Execution target<select name="target">${state.user.has_central !== false ? '<option value="central">Central runner</option>' : ""}${state.user.has_runner ? '<option value="local">My local runner</option>' : ""}${state.user.has_cloud ? '<option value="fargate">AWS Fargate</option>' : ""}</select></label>
     <label>Assigned reviewer<select name="reviewer">${reviewers.map((u) => `<option>${esc(u)}</option>`).join("")}</select></label></div>
-    <fieldset class="run-runtimes"><legend>Agent runtimes</legend>${w.steps.map((s,i)=>{
+    ${w.memory ? `<p class="form-description">${state.memory_available ? "This workflow can use lessons from completed runs. Reviewer notes and corrected rubric failures can become lessons." : "The memory service is offline. This run can proceed without recalled lessons."}</p>` : ""}
+    </section>
+    ${w.steps.some(s=>s.kind==="agent") ? `<details class="form-section form-disclosure run-runtimes" ${canLaunch(w) ? "" : "open"}>
+    <summary>Agent runtimes</summary><div class="form-fields">${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
       const runtimes = ["hermes-coding","hermes-pr-review"].includes(s.adapter)
         ? [s.adapter]
@@ -582,14 +595,14 @@ function launch(id) {
         return `<option value="${esc(key)}" ${key===s.adapter ? "selected" : ""} ${fits ? "" : "disabled"}>${esc(Object.hasOwn(names,key) ? names[key] : key)}${!registered ? " (setup required)" : !fits ? " (exceeds ceiling)" : ""}</option>`;
       }).join("");
       return `<label>${esc(s.name)}<select data-step-runtime="${i}">${options}</select></label>`;
-    }).join("")}</fieldset>
-    ${w.memory ? `<p class="hint">${state.memory_available ? "This workflow can use lessons from your completed runs. Reviewer notes and corrected rubric failures can become lessons." : "The memory service is offline. This run can proceed without recalled lessons."}</p>` : ""}
-    <div class="launch-summary"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
-    <div class="actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></form>`,
+    }).join("")}</div></details>` : ""}
+    <div class="form-footer launch-footer"><div class="launch-summary form-status"><span>Run ceiling <strong>${money(w.budget_cents)}</strong></span><span>Attempt limit <strong>${w.max_attempts}</strong></span></div>
+    <div class="launch-actions">${btn("close", "Cancel", "", "secondary")}<button class="primary" ${canLaunch(w) ? "" : "disabled"}>${icon("play")}Start run</button></div></div></form>`,
   );
   if (id === "hermes-coding" && codingAvailable()) {
     const setup = document.createElement("div");
-    $("#launch").prepend(setup);
+    setup.className = "coding-setup";
+    $("#launch").querySelector(".form-footer").before(setup);
     mountSetup(setup,api);
   }
   $("#launch").onchange = () => {
@@ -774,6 +787,10 @@ document.addEventListener("click", (e) => {
   if (!$("#modal").open) opener = b;
   if (action === "close") $("#modal").close();
   if (action === "launch") launch(id);
+  if (action === "coding-worker" && codingAvailable() && canStart()) {
+    modal("Configure Hermes worker", '<div id="worker-settings" role="region" aria-label="Worker settings">Loading worker settings…</div>', "worker");
+    mountWorkerConfig($("#worker-settings"), api, options=>pickFolder(api, options));
+  }
   if (action === "detail") detail(id, true);
   if (action === "approval") approval(id);
   if (action === "memory") showMemory(id);

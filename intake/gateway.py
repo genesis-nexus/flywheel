@@ -9,11 +9,12 @@ from .store import db
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
+from runtime.local_folders import browse_folders
 
 ASSETS = Path(__file__).parent
 
 
-def gateway(port, backend, intake, coding=None, identity=None, organization=None):
+def gateway(port, backend, intake, coding=None, identity=None, organization=None, *, local_worker_setup=False):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -79,6 +80,19 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                         result = catalog(intake.path,self.command,path.removeprefix("/api/extensions").strip("/"),
                                          json.loads(body or b"{}"),user)
                     return self.send(200,json.dumps(result).encode(),"application/json")
+                if path=="/api/local/folders":
+                    if not local_worker_setup or identity:
+                        raise PermissionError("Use the local workspace to browse folders")
+                    user = intake.user(auth.removeprefix("Bearer "))
+                    if user["id"]!="developer" and user["role"]!="admin":
+                        raise PermissionError("Only the local workspace developer or operator can browse folders")
+                    if self.command!="POST" or self.headers.get_content_type()!="application/json":
+                        raise ValueError("Expected a folder picker request")
+                    data = json.loads(body or b"{}")
+                    if not isinstance(data,dict):
+                        raise ValueError("Expected a folder picker request")
+                    result = browse_folders(data.get("path"),ASSETS.parent)
+                    return self.send(200,json.dumps(result).encode(),"application/json")
                 if coding and path.startswith("/api/coding/"):
                     user=intake.user(auth[7:] if auth.startswith("Bearer ") else "",read_board=True)
                     if self.command=="POST" and self.headers.get_content_type()!="application/json":
@@ -86,7 +100,7 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     from runner.sessions import Conflict
                     from runner.publisher import RemoteError
                     try:
-                        result=coding.route(self.command,path,json.loads(body or b"{}"),user)
+                        result=coding.route(self.command,path,json.loads(body or b"{}"),user,local=local_worker_setup)
                     except PermissionError:
                         raise
                     except (OSError,subprocess.SubprocessError):

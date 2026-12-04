@@ -8,8 +8,20 @@ function node(tag, text, cls) {
   return el;
 }
 
+function showChecks(list, checks) {
+  list.replaceChildren(...checks.map(check=>{
+    const row = node("li", undefined, "worker-check");
+    const status = node("strong", check.ready ? "Ready" : check.on_save ? "On save" : "Check needed");
+    status.dataset.state = check.ready ? "ready" : check.on_save ? "on-save" : "needs-check";
+    const description = node("div");
+    description.append(node("strong", check.label), node("small", check.detail));
+    row.append(description,status);
+    return row;
+  }));
+}
+
 export function mountSetup(root, api) {
-  const details = node("details");
+  const details = node("details", undefined, "form-disclosure");
   details.append(node("summary", "Check coding setup"));
   const list = node("ul", undefined, "grades");
   details.append(list);
@@ -21,6 +33,319 @@ export function mountSetup(root, api) {
       const {checks} = await api("coding/setup");
       list.replaceChildren(...checks.map(c => node("li", (c.ready ? "Ready · " : "Setup needed · ") + c.label + " — " + c.detail)));
     } catch (e) { list.replaceChildren(node("li", e.message)); }
+  };
+}
+
+export async function mountWorkerConfig(root, api, chooseFolder) {
+  const attached = () => root.isConnected && root.closest("dialog")?.open;
+  let profile;
+  try {
+    profile = await api("coding/profile");
+  } catch (error) {
+    if (attached()) root.replaceChildren(node("p", error.message, "form-error"));
+    return;
+  }
+  if (!attached()) return;
+  if (!profile.editable) {
+    root.replaceChildren(node("p", profile.local_required
+      ? "Open the Local developer console to edit the Hermes worker."
+      : "Worker settings are managed by the launcher in this workspace."));
+    const checks = node("div", undefined, "coding-setup");
+    root.append(checks);
+    mountSetup(checks, api);
+    return;
+  }
+  root.innerHTML = `<form id="worker-config">
+    <div id="worker-state" class="worker-state" role="status"></div>
+    <section class="form-section" aria-labelledby="worker-repository-title">
+      <div><h3 id="worker-repository-title">Repository</h3>
+        <p class="form-description">Choose a local Git checkout. Flywheel reads its origin and pins the current commit.</p></div>
+      <div class="folder-field">
+        <label for="worker-checkout">Checkout folder</label>
+        <div class="folder-field-controls">
+          <input id="worker-checkout" name="checkout" placeholder="Absolute path on this computer" required>
+          <button type="button" id="browse-checkout" class="secondary" aria-haspopup="dialog">Browse folders</button>
+        </div>
+      </div>
+      <p id="worker-repository-summary" class="form-description" role="status" hidden></p>
+      <p id="worker-revision-error" class="form-error" role="alert"></p>
+    </section>
+    <section class="form-section" aria-labelledby="worker-model-title">
+      <h3 id="worker-model-title">Model connection</h3>
+      <div class="form-fields form-fields--single">
+        <label for="worker-model-source">Model source</label>
+        <select id="worker-model-source" name="model_source" required>
+          <option value="">Choose a model source</option>
+          <option value="chatgpt">ChatGPT / Codex</option>
+          <option value="copilot">GitHub Copilot</option>
+          <option value="endpoint">Custom model endpoint</option>
+        </select>
+      </div>
+      <p id="worker-model-status" class="form-description" role="status"></p>
+      <div id="worker-subscription-help">
+        <p class="form-description">In the Flywheel extension for VS Code, run <strong>Flywheel: Connect a model subscription</strong>. Keep that VS Code window open.</p>
+        <button type="button" class="secondary" id="worker-refresh-model">Refresh connections</button>
+      </div>
+      <fieldset id="worker-endpoint" class="worker-fieldset" aria-label="Custom model endpoint" hidden disabled>
+      <p class="form-description">Use an OpenAI-compatible URL reachable from the worker’s container network.</p>
+      <div class="form-fields">
+        <label>Endpoint URL<input type="url" name="base_url" placeholder="http://model:8000/v1" required></label>
+        <label>Model ID<input name="model" placeholder="Model name from your endpoint" required></label>
+      </div>
+      <label class="worker-key-option"><input type="checkbox" name="use_key">Endpoint requires an API key</label>
+      <div class="form-fields form-fields--single" id="worker-key-field" hidden>
+        <label><span id="worker-key-label">Model API key</span><input type="password" name="api_key" autocomplete="new-password" aria-labelledby="worker-key-label" aria-describedby="worker-key-help">
+          <small id="worker-key-help"></small></label>
+      </div>
+      </fieldset>
+    </section>
+    <section class="form-section" aria-labelledby="worker-verification-title">
+      <div><h3 id="worker-verification-title">Verification</h3>
+        <p id="worker-verification-summary" class="form-description"></p></div>
+      <details class="form-disclosure" id="worker-advanced">
+        <summary>Advanced settings</summary>
+        <div class="form-fields">
+          <label>Repository name<input name="repository" placeholder="owner/repository"></label>
+          <label>Container engine<select name="container_engine"><option value="docker">Docker</option><option value="podman">Podman</option></select></label>
+          <label id="worker-network">Model network<input name="network" placeholder="flywheel-model"></label>
+          <label>Verification mode<select name="verification"><option value="patch">Built-in patch check</option><option value="custom">Project tests</option></select></label>
+        </div>
+        <div class="worker-revision">
+          <div class="form-fields form-fields--single"><label>Pinned commit<input name="revision" pattern="[a-f0-9]{40}" maxlength="40" placeholder="Defaults to the current Git commit" spellcheck="false"></label></div>
+          <button type="button" id="worker-head" class="secondary">Use current HEAD</button>
+        </div>
+        <fieldset class="form-fields worker-fieldset" id="worker-custom-verifier" hidden disabled>
+          <legend>Project test container</legend>
+          <label><span id="worker-test-image-label">Test container image</span><input name="verifier_image" placeholder="Image name or digest" aria-labelledby="worker-test-image-label" aria-describedby="worker-test-image-help" required>
+            <small id="worker-test-image-help">Image with the tools and dependencies your project’s tests need.</small></label>
+          <label><span id="worker-check-label">Test command</span><input name="check" placeholder="/opt/checks/acceptance" aria-labelledby="worker-check-label" aria-describedby="worker-check-help" required>
+            <small id="worker-check-help">Executable path under /opt in the test image.</small></label>
+        </fieldset>
+      </details>
+    </section>
+    <section id="worker-check-results" class="form-section" aria-labelledby="worker-check-title" hidden>
+      <h3 id="worker-check-title">Worker checks</h3><ul id="worker-check-list" aria-live="polite"></ul>
+    </section>
+    <p id="worker-save-status" class="form-description" role="status" hidden>Preparing the worker images and model network. The first download may take a few minutes.</p>
+    <p id="worker-error" class="form-error" role="alert"></p>
+    <div class="form-footer form-footer--sticky">
+      <button type="submit" class="secondary" value="check">Check worker</button>
+      <button type="submit" class="primary" value="save">Save worker</button>
+    </div>
+  </form>`;
+  const form = root.querySelector("form");
+  const fields = form.elements;
+  const revisionError = form.querySelector("#worker-revision-error");
+  const error = form.querySelector("#worker-error");
+  const saveStatus = form.querySelector("#worker-save-status");
+  const results = form.querySelector("#worker-check-results");
+  const status = form.querySelector("#worker-state");
+  const summary = form.querySelector("#worker-repository-summary");
+  const advanced = form.querySelector("#worker-advanced");
+  const verifier = form.querySelector("#worker-custom-verifier");
+  const headButton = form.querySelector("#worker-head");
+  const endpoint = form.querySelector("#worker-endpoint");
+  const modelStatus = form.querySelector("#worker-model-status");
+  const subscriptionHelp = form.querySelector("#worker-subscription-help");
+  const refreshModel = form.querySelector("#worker-refresh-model");
+  let headRequest = 0;
+  function showStatus() {
+    status.dataset.state = profile.startup_error ? "setup" : profile.pending ? "pending" : profile.active ? "active" : "setup";
+    status.textContent = profile.startup_error ? "Worker could not start. " + profile.startup_error
+      : profile.pending ? "Profile saved. Restart Flywheel after active runs finish to apply it."
+      : profile.active ? "This profile is active."
+        : "Worker setup needed";
+    form.querySelector("#worker-key-help").textContent = profile.has_key
+      ? "Leave blank to keep the saved key for the same endpoint and network."
+      : "The launcher stores this key for the Hermes worker.";
+  }
+  function showKeyField() {
+    const enabled = fields.use_key.checked;
+    form.querySelector("#worker-key-field").hidden = !enabled;
+    fields.api_key.disabled = !enabled;
+    fields.api_key.required = enabled && !profile.has_key;
+    if (!enabled) fields.api_key.value = "";
+  }
+  function showModel() {
+    const source = fields.model_source.value;
+    const custom = source==="endpoint";
+    const connected = profile.connections.find(connection=>connection.provider===source)?.model;
+    endpoint.hidden = endpoint.disabled = !custom;
+    form.querySelector("#worker-network").hidden = fields.network.disabled = !custom;
+    subscriptionHelp.hidden = custom || Boolean(connected);
+    modelStatus.hidden = custom;
+    modelStatus.textContent = connected ? "Connected in VS Code · " + connected
+      : source ? "Connect this account in VS Code to use it here."
+      : "Choose a subscription or connect to a custom endpoint.";
+  }
+  function chooseModelSource() {
+    const connected = profile.connections.filter(connection=>connection.model);
+    fields.model_source.value = profile.model_source || (connected.length===1 ? connected[0].provider : "");
+    showModel();
+  }
+  refreshModel.onclick = async ()=>{
+    refreshModel.disabled = true;
+    try {
+      const {connections} = await api("coding/profile");
+      if (!attached()) return;
+      profile.connections = connections;
+      if (fields.model_source.value) showModel();
+      else chooseModelSource();
+    } catch (failure) {
+      if (attached()) modelStatus.textContent = failure.message;
+    } finally {
+      refreshModel.disabled = false;
+    }
+  };
+  function showVerification() {
+    const custom = fields.verification.value==="custom";
+    verifier.hidden = verifier.disabled = !custom;
+    if (custom && !fields.check.value) fields.check.value = "/opt/checks/acceptance";
+    form.querySelector("#worker-verification-summary").textContent = custom
+      ? "An independent container runs your project’s test command."
+      : "Flywheel applies the patch in a separate container and checks whitespace and conflict markers. Choose Project tests in Advanced settings to run your test suite.";
+  }
+  function showRepository() {
+    summary.hidden = !fields.revision.value;
+    summary.textContent = [fields.repository.value, fields.revision.value ? "Pinned at " + fields.revision.value.slice(0,12) : ""]
+      .filter(Boolean).join(" · ");
+  }
+  for (const [key,value] of Object.entries(profile.settings)) {
+    fields.namedItem(key).value = value;
+  }
+  let knownCheckout = fields.checkout.value;
+  let inferredRepository = fields.repository.value;
+  fields.use_key.checked = profile.has_key;
+  showKeyField();
+  chooseModelSource();
+  showStatus();
+  showVerification();
+  showRepository();
+  form.addEventListener("invalid", event=>{
+    if (advanced.contains(event.target)) advanced.open = true;
+  }, true);
+  form.addEventListener("input", event=>{
+    if (event.target === fields.checkout) updateCheckout();
+    if (event.target === fields.use_key) showKeyField();
+    if (event.target === fields.model_source) showModel();
+    if (event.target === fields.verification) showVerification();
+    if ([fields.repository, fields.revision].includes(event.target)) showRepository();
+    revisionError.textContent = "";
+    error.textContent = "";
+    results.hidden = true;
+  });
+  form.querySelector("#browse-checkout").onclick = async event=>{
+    if (form.getAttribute("aria-busy")==="true") return;
+    const startPath = fields.checkout.value;
+    const selected = await chooseFolder({title:"Choose checkout folder", startPath, opener:event.currentTarget});
+    if (!selected || !attached() || selected === startPath) return;
+    fields.checkout.value = selected;
+    fields.checkout.dispatchEvent(new Event("input",{bubbles:true}));
+    inspectCheckout();
+  };
+  function updateCheckout() {
+    if (fields.checkout.value===knownCheckout) return;
+    knownCheckout = fields.checkout.value;
+    fields.revision.value = "";
+    if (fields.repository.value===inferredRepository) fields.repository.value = "";
+    headRequest++;
+    headButton.disabled = false;
+    headButton.textContent = "Use current HEAD";
+    showRepository();
+  }
+  async function inspectCheckout(repin = false) {
+    if (form.getAttribute("aria-busy")==="true") return;
+    updateCheckout();
+    const checkout = fields.checkout.value;
+    if (!checkout && !repin) return;
+    if (!fields.checkout.reportValidity()) return;
+    const revision = fields.revision.value;
+    const request = ++headRequest;
+    const repository = fields.repository.value;
+    revisionError.textContent = "";
+    headButton.disabled = true;
+    headButton.textContent = "Reading HEAD…";
+    summary.hidden = false;
+    summary.textContent = "Reading Git checkout…";
+    try {
+      const result = await api("coding/profile/revision", {checkout});
+      if (!attached() || request!==headRequest || form.getAttribute("aria-busy")==="true" || fields.checkout.value!==checkout) return;
+      fields.checkout.value = knownCheckout = result.checkout || checkout;
+      if (fields.revision.value===revision && (repin || !revision)) fields.revision.value = result.revision;
+      if (fields.repository.value===repository && (!repository || repository===inferredRepository) && result.repository) {
+        fields.repository.value = inferredRepository = result.repository;
+      }
+      if (!fields.repository.value) {
+        advanced.open = true;
+        revisionError.textContent = "Enter the repository name under Advanced settings.";
+      }
+      results.hidden = true;
+    } catch (failure) {
+      if (request===headRequest) revisionError.textContent = failure.message;
+    } finally {
+      if (request===headRequest || !attached()) {
+        headButton.disabled = false;
+        headButton.textContent = "Use current HEAD";
+        showRepository();
+      }
+    }
+  }
+  fields.checkout.onchange = ()=>inspectCheckout();
+  headButton.onclick = ()=>inspectCheckout(true);
+  form.onsubmit = async event=>{
+    event.preventDefault();
+    event.stopPropagation();
+    if (form.getAttribute("aria-busy")==="true") return;
+    const action = event.submitter.value;
+    if (action==="save") {
+      headRequest++;
+      headButton.disabled = false;
+      headButton.textContent = "Use current HEAD";
+      showRepository();
+    }
+    const payload = {...Object.fromEntries(new FormData(form)), use_key:fields.use_key.checked};
+    const initial = JSON.stringify(payload);
+    const submit = event.submitter;
+    const label = submit.textContent;
+    const locked = [...fields].filter(field=>!field.matches(":disabled") && (action==="save" || field.type==="submit"));
+    locked.forEach(field=>{ field.disabled = true; });
+    form.setAttribute("aria-busy","true");
+    submit.textContent = action==="check" ? "Checking…" : "Saving…";
+    saveStatus.hidden = action!=="save";
+    if (!saveStatus.hidden) saveStatus.scrollIntoView({block:"nearest"});
+    error.textContent = "";
+    results.hidden = true;
+    try {
+      const result = await api("coding/profile"+(action==="check" ? "/check" : ""), payload);
+      if (!attached()) return;
+      if (action==="check") {
+        const current = {...Object.fromEntries(new FormData(form)), use_key:fields.use_key.checked};
+        if (initial !== JSON.stringify(current)) return;
+        results.hidden = false;
+        showChecks(form.querySelector("#worker-check-list"), result.checks);
+        results.scrollIntoView({block:"nearest"});
+      } else {
+        profile = result;
+        for (const field of ["checkout","repository","revision"]) fields[field].value = profile.settings[field];
+        knownCheckout = fields.checkout.value;
+        inferredRepository = fields.repository.value;
+        if (fields.api_key.value === payload.api_key) fields.api_key.value = "";
+        showKeyField();
+        showStatus();
+        showRepository();
+        status.scrollIntoView({block:"nearest"});
+      }
+    } catch (failure) {
+      if (attached()) {
+        error.textContent = failure.message;
+        error.scrollIntoView({block:"nearest"});
+      }
+    } finally {
+      form.removeAttribute("aria-busy");
+      saveStatus.hidden = true;
+      locked.forEach(field=>{ field.disabled = false; });
+      submit.textContent = label;
+    }
   };
 }
 
@@ -55,7 +380,7 @@ export function mountCoding(root, run, api, refresh, initialNote = "") {
     evidence.replaceChildren();
     const candidate = data.candidate;
     if (candidate) {
-      evidence.append(node("h4", "Independent check"),
+      evidence.append(node("h4", candidate.verification==="patch" ? "Independent patch check" : "Independent check"),
         node("p", (candidate.passed ? "Passed" : "Failed") + " · exit " + candidate.exit_code),
         node("pre", candidate.output || "No output captured."),
         node("p", candidate.repository + (candidate.base_branch ? " → " + candidate.base_branch : "") + " · base " + candidate.base),

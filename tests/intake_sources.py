@@ -17,6 +17,52 @@ from intake.store import db
 
 
 class Sources(unittest.TestCase):
+    def test_local_connections_are_owner_scoped_and_keep_tokens_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            config = {"users":[{"id":"developer","role":"editor"},{"id":"reviewer","role":"reviewer"},
+                               {"id":"other","role":"editor"}]}
+            profiles = {"Managed by launcher":{"provider":"github","owners":["developer"]}}
+            credentials = path/"intake-credentials.json"
+            with db(path/"hub.sqlite") as c:
+                c.executescript((ROOT/"db/schema.sql").read_text())
+            intake = Intake(path/"hub.sqlite",config,profiles,"",connection_file=credentials)
+            github = dict(provider="github", name="Backlog", repositories="team/repo",
+                          token="github-fixture-token", audience=["reviewer"])
+            key = intake.action("developer","save-connection",github)["name"]
+            with self.assertRaises(PermissionError):
+                intake.action("other","save-connection",{**github,"id":key})
+            with self.assertRaises(PermissionError):
+                Intake(path/"hub.sqlite",config,profiles,"").action("developer","save-connection",github)
+            self.assertEqual(intake.state("other")["connections"], [])
+            state = intake.state("developer")
+            self.assertEqual([c["name"] for c in state["connections"]], ["Managed by launcher",key])
+            self.assertNotIn(github["token"], json.dumps(state))
+            if os.name != "nt":
+                self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
+
+            intake.action("developer","save-connection",{**github,"id":key,"name":"Renamed","token":""})
+            intake = Intake(path/"hub.sqlite",config,profiles,"",connection_file=credentials)
+            source = dict(owner="developer",spec=json.dumps(dict(connection=key,reviewer="reviewer",
+                                                                  selector="team/repo",kind="issues")))
+            def rest(url, headers):
+                self.assertEqual(headers["Authorization"], "Bearer " + github["token"])
+                return [] if "?" in url else {"id":123}
+            self.assertEqual(collect(intake.connection(source),json.loads(source["spec"]),get=rest), [])
+            self.assertEqual(intake.state("developer")["connections"][1]["label"], "Renamed")
+            intake.action("developer","save-connection",{**github,"id":key,"token":"replacement-token"})
+            self.assertEqual(intake.connection(source)["token"], "replacement-token")
+            self.assertNotIn(github["token"], credentials.read_text())
+
+            jira = dict(provider="jira",name="Jira tickets",site="https://team.atlassian.net",
+                        email="intake@example.org",projects="WEB, OPS",token="jira-fixture-token")
+            with self.assertRaisesRegex(ValueError,"Jira Cloud site"):
+                intake.action("developer","save-connection",{**jira,"site":"https://team.atlassian.net.example.org"})
+            jira_key = intake.action("developer","save-connection",jira)["name"]
+            jira_conn = next(c for c in intake.state("developer")["connections"] if c["name"]==jira_key)
+            self.assertEqual(jira_conn["projects"], ["WEB","OPS"])
+            self.assertNotIn("token", jira_conn)
+
     def test_jira_data_center_pages_and_pat(self):
         config = dict(site="https://corp.example/jira", deployment="data_center", projects=["PILOT"])
         spec = dict(selector="key = PILOT-1", ready="Ready", criteria_field="customfield_7")

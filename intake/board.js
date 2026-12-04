@@ -57,7 +57,7 @@ export function createBoard({api, intake, user, editor, refreshLegacy}) {
     const notices = updates.length ? '<section aria-label="Your issue updates"><h2>Your issue updates</h2>' +
       updates.map(t => {
         const checked = t.issue_result?.verified;
-        const result = checked == null ? "" : checked ? " · Tests passed" : " · Tests failed";
+        const result = checked == null ? "" : checked ? " · Checks passed" : " · Checks failed";
         const pr = t.issue_result?.pr ? " #" + t.issue_result.pr : "";
         return `<button type="button" data-task="${clean(t.id)}">${clean(t.reference)} · ${clean(t.label + pr + result)}</button>`;
       }).join("") + '</section>' : "";
