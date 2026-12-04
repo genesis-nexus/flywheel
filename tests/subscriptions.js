@@ -13,6 +13,26 @@ const call = {id:'call_1',type:'function',function:{name:'read_file',arguments:'
 const body = {model:'fixture',messages:[{role:'system',content:'You are Hermes'},{role:'user',content:'Read x'},
   {role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:'call_1',content:'value'}],tools:[tool]};
 
+test('CLI model selection accepts bare Copilot IDs with optional provider metadata', async () => {
+  const {selectModel} = await import('../desktop/copilot-cli/models.mjs');
+  const catalog = [
+    {id:'untagged'},
+    {id:'blocked', policy:{state:'disabled'}},
+    {id:'custom/other'},
+    {id:'enterprise', provider:{kind:'loki'}}
+  ];
+  assert.equal(await selectModel(catalog), 'untagged');
+  catalog.push({id:'tagged', provider:{kind:'copilot'}});
+  assert.equal(await selectModel(catalog, 'tagged'), 'tagged');
+  assert.equal(await selectModel(catalog, 'untagged'), 'untagged');
+  for (const id of ['blocked', 'custom/other', 'enterprise']) {
+    await assert.rejects(selectModel(catalog, id), /unavailable.*untagged, tagged$/);
+  }
+  await assert.rejects(selectModel([]), /empty model catalog.*\/model/);
+  await assert.rejects(selectModel([{id:'custom/other'}]), /other providers/);
+  await assert.rejects(selectModel([{id:'blocked', policy:{state:'disabled'}}]), /disabled by policy/);
+});
+
 test('CLI completions return tool calls to Hermes with host tools disabled', async () => {
   const {complete} = await import('../desktop/copilot-cli/completion.mjs');
   const closed = [];
