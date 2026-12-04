@@ -22,12 +22,20 @@ WORKER_FIELDS = ("repository", "checkout", "revision", "container_engine", "veri
 WORKER_KEY_ENV = "FLYWHEEL_HERMES_PROFILE_KEY"
 DEFAULT_MODEL_NETWORK = "flywheel-model"
 LOCAL_WORKER_OWNER = "developer"
+MISSING_PIN = "The pinned commit is missing from this checkout. Use current commit to update the pin, or fetch the pinned commit and try again."
+NO_CURRENT_COMMIT = "This checkout has no current commit. Select a Git branch with a commit, or enter an existing commit SHA in Pinned commit."
 HERMES_REPOSITORY = "nousresearch/hermes-agent"
 # Verified upstream stable manifest for Linux amd64 and arm64.
 DEFAULT_HERMES_IMAGE = (
     f"docker.io/{HERMES_REPOSITORY}@sha256:"
     "0baca7f8fc79c3cac0b06d3537e8d2e98b5ee1283f2d7d73a763d42cabfa579b"
 )
+
+
+class CheckoutError(CodingError):
+    def __init__(self, message, reason=None):
+        super().__init__(message)
+        self.reason = reason
 
 
 def official_hermes_image(image):
@@ -60,6 +68,38 @@ def repository_slug(origin):
         return ""
     slug = path.strip("/").removesuffix(".git")
     return slug if re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", slug) else ""
+
+
+def checkout_git(checkout, *args):
+    try:
+        return subprocess.check_output(["git", "-C", checkout, *args], stderr=subprocess.PIPE,
+                                       text=True, timeout=5).rstrip("\r\n")
+    except FileNotFoundError:
+        raise CheckoutError("Install Git on the machine running Flywheel, then try again") from None
+    except subprocess.TimeoutExpired:
+        raise CheckoutError("Git did not respond in time. Make sure the checkout is accessible and try again") from None
+    except subprocess.CalledProcessError as error:
+        if "dubious ownership" in (error.stderr or ""):
+            raise CheckoutError("Git does not trust this checkout's ownership. Open the checkout as its owner or review Git's safe.directory setting") from None
+        raise
+    except OSError:
+        raise CheckoutError("Flywheel could not run Git. Check that Git and the checkout are accessible") from None
+
+
+def checkout_commit(checkout, revision=""):
+    if revision and not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise CheckoutError("Enter a full 40-character Git commit SHA")
+    try:
+        commit = checkout_git(checkout, "rev-parse", "--verify", (revision or "HEAD") + "^{commit}")
+    except subprocess.CalledProcessError:
+        if revision:
+            raise CheckoutError(MISSING_PIN, "missing_pin") from None
+        raise CheckoutError(NO_CURRENT_COMMIT, "missing_head") from None
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise CheckoutError("Choose a checkout with a SHA-1 Git commit")
+    if revision and revision != commit:
+        raise CheckoutError("Enter the commit SHA rather than a Git tag object")
+    return commit
 
 
 class CodingConsole:
@@ -102,6 +142,8 @@ class CodingConsole:
                     continue
                 ready = self.run_check(cmd)
                 on_save = False
+                if label=="Pinned Git commit" and not ready:
+                    hint = MISSING_PIN
                 if label=="Verifier image" and p.get("verification")=="patch":
                     label = "Built-in patch check"
                     on_save = preparing and not ready
@@ -124,7 +166,7 @@ class CodingConsole:
                 sub = p["subscription"]
                 connected = connected_model(sub["provider"]) == p["model"]
                 checks.append(dict(label=PROVIDERS[sub["provider"]], ready=connected,
-                                   detail=f"Local worker for {sub['owner']} · {p['model']} · connect in VS Code"))
+                                   detail=f"Local worker for {sub['owner']} · {p['model']}"))
             else:
                 checks.append(dict(label="Model configuration",ready=not p.get("key_env") or saved_key or bool(os.getenv(p["key_env"])),
                                detail=f"{p['model']} · connectivity is checked on the first run"))
@@ -171,29 +213,23 @@ class CodingConsole:
     @staticmethod
     def checkout_path(value):
         if not isinstance(value, str) or not value.strip() or "\0" in value or len(value) > 4096:
-            raise CodingError("Enter the absolute path to a Git checkout on this computer")
+            raise CheckoutError("Enter the absolute path to a Git checkout on this computer")
         path = Path(value.strip()).expanduser()
         if not path.is_absolute() or not path.is_dir():
-            raise CodingError("Choose an existing checkout using its absolute path")
+            raise CheckoutError("Choose an existing checkout using its absolute path")
         return str(path.resolve())
 
     @staticmethod
-    def inspect_checkout(checkout):
-        def git(*args):
-            return subprocess.check_output(["git","-C",checkout,*args], stderr=subprocess.DEVNULL,
-                                           text=True, timeout=5).strip()
+    def inspect_checkout(checkout, revision=""):
         try:
-            root = git("rev-parse","--show-toplevel")
-            revision = git("rev-parse","--verify","HEAD^{commit}")
-        except (OSError, subprocess.SubprocessError):
-            raise CodingError("Choose a Git checkout with an existing commit") from None
-        if not re.fullmatch(r"[0-9a-f]{40}", revision):
-            raise CodingError("Choose a checkout with a SHA-1 Git commit")
+            root = checkout_git(checkout,"rev-parse","--show-toplevel")
+        except subprocess.CalledProcessError:
+            raise CheckoutError("This folder does not contain a Git working tree. Use Browse folders to select the cloned project folder") from None
         try:
-            repository = repository_slug(git("config","--get","remote.origin.url"))
-        except (OSError, subprocess.SubprocessError):
+            repository = repository_slug(checkout_git(root,"config","--get","remote.origin.url"))
+        except subprocess.CalledProcessError:
             repository = ""
-        return dict(checkout=root, revision=revision, repository=repository)
+        return dict(checkout=root, revision=checkout_commit(root, revision), repository=repository)
 
     def candidate_settings(self, body, saved):
         fields = {}
@@ -203,13 +239,11 @@ class CodingConsole:
                 raise CodingError("Enter valid worker settings")
             fields[name] = value.strip()
         fields["checkout"] = self.checkout_path(fields["checkout"])
-        if not fields["repository"] or not fields["revision"]:
-            detected = self.inspect_checkout(fields["checkout"])
-            fields["checkout"] = detected["checkout"]
-            for field in ("repository","revision"):
-                fields[field] = fields[field] or detected[field]
+        detected = self.inspect_checkout(fields["checkout"], fields["revision"])
+        fields.update(checkout=detected["checkout"], revision=detected["revision"],
+                      repository=fields["repository"] or detected["repository"])
         if not fields["repository"]:
-            raise CodingError("Enter the repository name under Advanced settings")
+            raise CheckoutError("Enter the repository name as owner/repository")
         fields["container_engine"] = fields["container_engine"] or saved.get("container_engine") or default_engine()
         fields["network"] = fields["network"] or saved.get("network") or DEFAULT_MODEL_NETWORK
         fields["verification"] = fields["verification"] or saved.get("verification") or (
@@ -225,6 +259,8 @@ class CodingConsole:
         if isinstance(source, str) and source in PROVIDERS:
             model = connected_model(source)
             if not model:
+                if source=="copilot-cli":
+                    raise CodingError("Start Flywheel with --copilot-cli, then refresh connections")
                 raise CodingError("Connect this subscription in VS Code, then check the connection again")
             for field in ("base_url", "network"):
                 fields.pop(field)
@@ -290,7 +326,24 @@ class CodingConsole:
         if not isinstance(body, dict):
             raise CodingError("Expected worker settings")
         if path == "/api/coding/profile/revision":
-            return self.inspect_checkout(self.checkout_path(body.get("checkout")))
+            checkout = self.checkout_path(body.get("checkout"))
+            revision = body.get("revision")
+            if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{40}", revision):
+                return self.inspect_checkout(checkout)
+            try:
+                info = self.inspect_checkout(checkout, revision)
+            except CheckoutError as error:
+                if error.reason != "missing_pin":
+                    raise
+                try:
+                    info = self.inspect_checkout(checkout)
+                except CheckoutError as current_error:
+                    if current_error.reason != "missing_head":
+                        raise
+                    info = {}
+                return dict(info, pinned_available=False, pin_message=MISSING_PIN)
+            info["pinned_available"] = True
+            return info
         if path == "/api/coding/profile/check":
             with self.profile_lock:
                 settings = self.candidate_settings(body, self.saved_settings())
@@ -298,8 +351,6 @@ class CodingConsole:
         if path == "/api/coding/profile":
             with self.profile_lock:
                 settings = self.candidate_settings(body, self.saved_settings())
-                if not self.run_check(["git","-C",settings["checkout"],"cat-file","-e",settings["revision"]+"^{commit}"]):
-                    raise CodingError("The pinned commit is missing from this checkout")
                 self.prepare_hermes_image(settings)
                 self.prepare_model_network(settings)
                 if "subscription" in settings:

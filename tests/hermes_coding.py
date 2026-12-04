@@ -87,13 +87,20 @@ class CodingTests(unittest.TestCase):
             console.route("POST",route,payload,{"id":"reviewer","role":"reviewer"},local=True)
 
         self.assertEqual(console.route("POST",route+"/revision",payload,developer,local=True)["revision"],self.base)
+        missing = dict(payload,revision="0"*40)
+        info = console.route("POST",route+"/revision",missing,developer,local=True)
+        self.assertEqual(info["revision"],self.base)
+        self.assertFalse(info["pinned_available"])
+        self.assertIn("Use current commit",info["pin_message"])
+        self.assertTrue(console.route("POST",route+"/revision",payload,developer,local=True)["pinned_available"])
         with patch.object(CodingConsole,"run_check",return_value=True):
             result = console.route("POST",route+"/check",payload,developer,local=True)
         self.assertTrue(all(check["ready"] for check in result["checks"]))
         self.assertFalse(path.exists())
         with self.assertRaisesRegex(CodingError,"pinned commit"):
-            console.route("POST",route,dict(payload,revision="0"*40),developer,local=True)
-        result = console.route("POST",route,payload,developer,local=True)
+            console.route("POST",route,missing,developer,local=True)
+        self.assertFalse(path.exists())
+        result = console.route("POST",route,dict(missing,revision=info["revision"]),developer,local=True)
         self.assertTrue(result["pending"])
         self.assertFalse(result["active"])
         self.assertTrue(result["has_key"])
@@ -173,11 +180,33 @@ class CodingTests(unittest.TestCase):
         console = CodingConsole(self.root/"hub.sqlite",profile_file=path)
         payload = dict(self.profile, checkout=str(self.repo), container_engine="docker")
         developer = {"id":"developer","role":"editor"}
-        with patch.object(CodingConsole,"run_check",side_effect=[True,False,True]):
+        inspected = dict(checkout=str(self.repo), repository="acme/fixture", revision=self.base)
+        with patch.object(console,"inspect_checkout",return_value=inspected), \
+                patch.object(CodingConsole,"run_check",side_effect=[False,True]):
             with patch("runner.console_service.subprocess.run",side_effect=subprocess.CalledProcessError(1,["docker","pull"])):
                 with self.assertRaisesRegex(CodingError,"Could not download the Hermes image"):
                     console.route("POST","/api/coding/profile",payload,developer,local=True)
         self.assertFalse(path.exists())
+
+    def test_worker_uses_explicit_commit_when_checkout_head_is_unborn(self):
+        path = self.root / "hermes-worker.json"
+        console = CodingConsole(self.root/"hub.sqlite",profile_file=path)
+        developer = {"id":"developer","role":"editor"}
+        subprocess.run(["git","-C",str(self.repo),"remote","add","origin","git@github.com:acme/fixture.git"],check=True)
+        subprocess.run(["git","-C",str(self.repo),"symbolic-ref","HEAD","refs/heads/unborn"],check=True)
+        route = "/api/coding/profile"
+        payload = dict(checkout=str(self.repo), revision=self.base, model="fixture", base_url="http://model/v1")
+        with self.assertRaisesRegex(CodingError,"no current commit"):
+            console.route("POST",route+"/check",dict(payload,revision=""),developer,local=True)
+        with self.assertRaisesRegex(CodingError,"Git working tree"):
+            console.route("POST",route+"/check",dict(payload,checkout=str(self.root)),developer,local=True)
+        preview = console.route("POST",route+"/revision",payload,developer,local=True)
+        self.assertTrue(preview["pinned_available"])
+        checks = console.route("POST",route+"/check",payload,developer,local=True)["checks"]
+        self.assertTrue(next(check for check in checks if check["label"]=="Pinned Git commit")["ready"])
+        with patch.object(console,"prepare_hermes_image"), patch.object(console,"prepare_model_network"):
+            console.route("POST",route,payload,developer,local=True)
+        self.assertEqual(load_profile(path)["revision"],self.base)
 
     def test_folder_picker_lists_subfolders_only_in_the_local_console(self):
         database = self.root / "hub.sqlite"

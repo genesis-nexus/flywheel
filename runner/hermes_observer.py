@@ -46,8 +46,8 @@ def model_start(api_request_id=None,model=None,approx_input_tokens=None,**kw):
 
 def model_end(api_request_id=None,model=None,response_model=None,usage=None,error=None,**kw):
     u = usage if isinstance(usage,dict) else {}
-    # The VS Code model API exposes no provider receipt. Hermes can synthesize zeroes.
-    if os.getenv("FLYWHEEL_MODEL_SOURCE")=="copilot":
+    # Neither Copilot bridge forwards a usage receipt. Hermes can synthesize zeroes.
+    if os.getenv("FLYWHEEL_MODEL_SOURCE") in ("copilot", "copilot-cli"):
         u = {}
     i = number(u.get("prompt_tokens"),u.get("input_tokens"))
     o = number(u.get("completion_tokens"),u.get("output_tokens"))

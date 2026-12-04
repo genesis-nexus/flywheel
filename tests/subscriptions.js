@@ -13,6 +13,32 @@ const call = {id:'call_1',type:'function',function:{name:'read_file',arguments:'
 const body = {model:'fixture',messages:[{role:'system',content:'You are Hermes'},{role:'user',content:'Read x'},
   {role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:'call_1',content:'value'}],tools:[tool]};
 
+test('CLI completions return tool calls to Hermes with host tools disabled', async () => {
+  const {complete} = await import('../desktop/copilot-cli/completion.mjs');
+  const closed = [];
+  let name = 'read_file';
+  const client = {
+    async createSession(config) {
+      assert.equal(config.model, 'fixture');
+      assert.deepEqual(config.tools.availableTools, []);
+      assert.deepEqual(config.policy.allowedModels, ['fixture']);
+      assert.match(config.systemMessage.content, /You are Hermes/);
+      return {sessionId:'test', disconnect:async()=>closed.push('disconnect'), async sendAndWait(options) {
+        const prompt = JSON.parse(options.prompt);
+        assert.deepEqual(prompt.messages, body.messages.slice(1));
+        assert.deepEqual(prompt.tools, [tool.function]);
+        return {data:{content:JSON.stringify({content:'',calls:[{name, arguments:'{"path":"x"}'}]})}};
+      }};
+    },
+    deleteSession:async id=>closed.push(id)
+  };
+  const run = () => complete(client,'fixture','/tmp',body,new AbortController().signal);
+  assert.deepEqual((await run()).tool_calls[0].function,call.function);
+  name = 'shell';
+  await assert.rejects(run(),/Unknown tool/);
+  assert.deepEqual(closed,['disconnect','test','disconnect','test']);
+});
+
 test('ChatGPT replays Hermes instructions, function calls, and tool results using public Responses', async () => {
   const input = responsesInput({...body,temperature:1});
   assert.deepEqual(input.input[0], {type:'additional_tools',role:'developer',tools:[{...tool.function,type:'function',strict:false}]});

@@ -1,6 +1,7 @@
 """Start a persistent development workspace with separate UI and runtime processes. Python 3.9+, standard library."""
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -45,8 +46,44 @@ def resolve_hermes(runtimes, mode, model, overrides):
     return "cli"
 
 
+@contextmanager
+def copilot_cli(preferred):
+    directory = ROOT / "desktop" / "copilot-cli"
+    executable = shutil.which("copilot")
+    if not executable:
+        raise SystemExit("Install GitHub Copilot CLI, run copilot login, then start Flywheel with --copilot-cli")
+    node = shutil.which("node")
+    if not node:
+        raise SystemExit("Install Node.js 22.12 or newer to use --copilot-cli")
+    if not (directory / "node_modules" / "@microsoft" / "copilot-sdk" / "package.json").exists():
+        npm = shutil.which("npm")
+        if not npm:
+            raise SystemExit("Install npm to set up the Copilot CLI connection")
+        # Stdio uses the installed CLI. The SDK's optional native runtime and FFI build are unnecessary.
+        subprocess.run([npm, "ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"],
+                       cwd=directory, check=True)
+    env = {k:v for k,v in os.environ.items() if k in ("PATH", "HOME", "USERPROFILE", "USER", "LOGNAME",
+           "APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "COPILOT_HOME",
+           "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+           "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")}
+    process = subprocess.Popen([node, str(directory / "connect.mjs"), executable, preferred], cwd=directory,
+                               env=env, stdout=subprocess.PIPE, text=True)
+    try:
+        if process.stdout.readline().strip() != "ready":
+            raise SystemExit("Flywheel could not connect to Copilot CLI. See the connection message above.")
+        yield
+    finally:
+        process.stdout.close()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+
+
 def main():
-    global STATE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--with-browser",
@@ -73,8 +110,10 @@ def main():
                         help="Start the workflow memory service using PostgreSQL and an embedding endpoint")
     parser.add_argument("--hermes-coding", type=Path, metavar="PROFILE",
                         help="Enable the sandboxed Hermes coding workflow for one pinned repository")
-    parser.add_argument("--subscription", choices=["chatgpt", "copilot"],
-                        help="Use the model connected in VS Code on the owner's local coding worker")
+    parser.add_argument("--subscription", choices=["chatgpt", "copilot", "copilot-cli"],
+                        help="Use the connected model on the owner's local coding worker")
+    parser.add_argument("--copilot-cli", nargs="?", const="", metavar="MODEL",
+                        help="Connect your GitHub Copilot CLI sign-in for local Hermes workflows")
     parser.add_argument("--github-publisher", type=Path, metavar="PROFILE",
                         help="Enable draft publication using a scoped GitHub App")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
@@ -85,6 +124,23 @@ def main():
                         help="Operator-owned JSON profiles for Jira, QMetry and GitHub")
     parser.add_argument("--corporate",type=Path,help="Corporate workspace, identity and organization profiles")
     args = parser.parse_args()
+    if args.copilot_cli is not None:
+        model = args.copilot_cli
+        saved_file = args.hermes_coding or STATE / "hermes-worker.json"
+        if not model and saved_file.exists():
+            try:
+                saved = json.loads(saved_file.read_text(encoding="utf-8"))
+                if saved.get("subscription", {}).get("provider") == "copilot-cli":
+                    model = saved.get("model", "")
+            except (AttributeError, ValueError):
+                pass
+        with copilot_cli(model):
+            return launch(args, parser)
+    return launch(args, parser)
+
+
+def launch(args, parser):
+    global STATE
     deployment=None
     if args.corporate:
         if not args.hermes_coding or not args.github_publisher:
@@ -190,7 +246,8 @@ def main():
             try:
                 personal = (args.subscription, local_owner, selected_model(args.subscription))
             except (OSError, ValueError, HTTPException):
-                parser.error("Connect the selected plan with Flywheel: Connect a model subscription in VS Code")
+                parser.error("Start with --copilot-cli" if args.subscription=="copilot-cli" else
+                             "Connect the selected plan with Flywheel: Connect a model subscription in VS Code")
         try:
             managed = not deployment and coding_file.resolve() == worker_file.resolve()
             saved = json.loads(coding_file.read_text(encoding="utf-8")) if managed else None

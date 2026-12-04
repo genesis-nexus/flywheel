@@ -11,7 +11,7 @@ import sys
 
 
 def connection(provider):
-    if provider not in ("chatgpt", "copilot"):
+    if provider not in ("chatgpt", "copilot", "copilot-cli"):
         raise ValueError("Unknown desktop provider")
     path = Path.home() / ".flywheel-subscriptions" / (provider + ".json")
     for entry, kind in [(path.parent, stat.S_ISDIR), (path, stat.S_ISREG)]:

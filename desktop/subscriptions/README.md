@@ -1,8 +1,16 @@
 # Flywheel model subscriptions
 
-Connect the local Hermes coding and pull-request review workflows to an eligible ChatGPT plan or to a GitHub Copilot model available in VS Code. Hermes runs the coding tools. Flywheel still verifies the patch and records reviewer decisions.
+Connect local Hermes coding and pull-request review workflows to GitHub Copilot through the CLI or VS Code, or to an eligible ChatGPT plan through VS Code. Hermes runs the coding tools. Flywheel verifies the patch and records reviewer decisions.
 
-## Connect a plan
+## Connect GitHub Copilot from a terminal
+
+Install GitHub Copilot CLI and Node.js with npm (Node 20.19 or 22.12+). Sign in once with `copilot login`. An existing CLI sign-in can be used immediately. [GitHub CLI setup and authentication](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#copilot-login-options)
+
+From the repository root, start Flywheel with `./run.sh --copilot-cli` (Windows `run.cmd --copilot-cli`). On first use, the launcher installs the pinned Microsoft Copilot SDK. Choose a model from your account in the terminal. You can also pass its exact ID with `--copilot-cli MODEL`. Starting with this flag allows your local Hermes runs to send their prompts, project context and tool results through the selected subscription.
+
+Open **Hermes coding → Configure worker**, select **GitHub Copilot CLI**, choose your checkout, and save. Restart with the same `--copilot-cli` flag to activate the saved worker. Flywheel remembers the model and manages the CLI connection for the lifetime of the launcher. Run the workflow on **Local** as the worker owner. No VS Code window or model endpoint is required. [Copilot SDK authentication](https://docs.github.com/en/copilot/how-tos/copilot-sdk/auth/authenticate)
+
+## Connect a plan through VS Code
 
 1. On the machine that runs the Flywheel launcher, open a local VS Code window (1.105 or later). From the repository root, launch the included extension with `code --new-window --extensionDevelopmentPath="$PWD/desktop/subscriptions" .`. For internal distribution, package this directory with `vsce package` and install the resulting VSIX in desktop VS Code.
 2. Run **Flywheel: Connect a model subscription** in the Command Palette. For ChatGPT, sign in through OpenAI and grant plan usage. For Copilot, sign in to GitHub Copilot in VS Code and allow the extension to use its Language Model API. Select a model from the account's catalog and confirm that local workflows may send project text. Keep that window open.
@@ -27,4 +35,4 @@ Flywheel's run ledger uses configured workflow charges and ceilings. Actual allo
 
 In a corporate workspace, set the profile owner to the configured `local_worker_owner`. Explicitly approve the model, the provider's `subscription://chatgpt` or `subscription://copilot` value in `model_urls`, the `none` network, and the local target in the organization policy. Apply repository restrictions as usual. A shared central runner cannot spend a personal subscription. OpenAI documents separate eligibility for paid or remotely hosted apps.
 
-The desktop connection listens on loopback and uses a random session credential in the user's private home directory. Provider credentials stay with VS Code or in its secret storage. The agent container runs with networking disabled and transports model requests over its standard streams. The worker checks the run owner, target, workflow and live lease before it starts. Each provider request is pinned to the selected model.
+Both connections listen on loopback and use a random session credential in the user's private home directory. Provider credentials stay with the CLI or VS Code. The agent container runs with networking disabled and transports model requests over its standard streams. The worker checks the run owner, target, workflow and live lease before it starts. Each provider request is pinned to the selected model.

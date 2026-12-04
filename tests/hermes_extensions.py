@@ -139,6 +139,17 @@ class Extensions(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"verification"):
             package(self.spec,self.git.get)
 
+    def test_only_metered_providers_report_zero_tokens(self):
+        from runner import hermes_observer
+
+        usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+        for source, expected in (("copilot", None), ("copilot-cli", None), ("chatgpt", 0), ("api", 0)):
+            with self.subTest(source=source), patch.dict(os.environ, {"FLYWHEEL_MODEL_SOURCE": source}):
+                with patch.object(hermes_observer, "emit") as receipt:
+                    hermes_observer.model_end(api_request_id="request", usage=usage)
+                for field in ("total", "input", "output"):
+                    self.assertEqual(receipt.call_args.kwargs[field], expected)
+
     def test_worker_pipe_shows_live_calls_deduplicates_and_discards_payloads(self):
         self.start()
         guest = """

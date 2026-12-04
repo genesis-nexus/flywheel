@@ -139,9 +139,15 @@ It has no GitHub write credential and never pushes the candidate.
 1. Start Docker or Podman with Linux containers. In the **Local developer**
    console, open **Workflows → Hermes coding → Configure worker**.
 2. Use **Browse folders** to pick your Git checkout. Flywheel reads the name
-   from the Git origin and pins the current commit. Use **Advanced settings**
-   to add a repository name when Git cannot supply one, or to pin a different commit.
-3. Choose **ChatGPT / Codex** or **GitHub Copilot** under **Model source** to
+   from the Git origin and pins the current commit. You can edit the repository
+   name and commit in the **Repository** section.
+   If your checkout no longer contains the pinned commit, use **Use current commit**
+   in the Repository section and save, or fetch the original commit to keep the pin.
+   If the current branch has no commit, check out a branch with a commit or
+   enter an existing SHA in **Pinned commit**.
+3. For terminal setup, sign in with `copilot login`, launch with `./run.sh --copilot-cli`,
+   and select **GitHub Copilot CLI** under **Model source**. Restart with the same flag after saving.
+   Choose **ChatGPT / Codex** or **GitHub Copilot (VS Code)** under **Model source** to
    use a plan connected through the [Flywheel VS Code extension](../desktop/subscriptions/README.md).
    **Save worker** uses the model selected in VS Code. The subscription is available
    to the local worker's owner and the worker container runs offline. For your own

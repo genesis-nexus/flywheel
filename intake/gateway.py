@@ -108,10 +108,13 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                         raise ValueError("Expected a JSON command")
                     from runner.sessions import Conflict
                     from runner.publisher import RemoteError
+                    from runner.console_service import CheckoutError
                     try:
                         result=coding.route(self.command,path,json.loads(body or b"{}"),user,local=local_worker_setup)
                     except PermissionError:
                         raise
+                    except CheckoutError as ex:
+                        return self.send(400,json.dumps({"error":str(ex),"field":"checkout"}).encode(),"application/json")
                     except (OSError,subprocess.SubprocessError):
                         if path.endswith("/publish"):
                             return self.send(502,b'{"error":"Publication could not be confirmed. Retry to reconcile the same draft PR."}',"application/json")
