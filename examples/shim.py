@@ -97,15 +97,17 @@ class Handler(BaseHTTPRequestHandler):
                         if self.server.session_db:
                             from enterprise.policy import authorize_worker
                             authorize_worker(self.server.session_db,job["run_id"],self.server.coding_profile)
-                        if route=="hermes-pr-review":
-                            from runner.pr_review import review_job
-                            return review_job(self.server.session_db,self.server.coding_profile,job)
-                        from runner.sessions import WorkerSession
-                        session = None
-                        if self.server.session_db:
-                            session = WorkerSession.for_job(self.server.session_db, job, self.server.publication_base,
-                                                            self.server.coding_profile["repository"])
-                        return coding_artifact(self.server.coding_profile, job, session)
+                        from runner.activity import execution_context
+                        with execution_context(self.server.session_db,job,self.server.coding_profile) as profile:
+                            if route=="hermes-pr-review":
+                                from runner.pr_review import review_job
+                                return review_job(self.server.session_db,profile,job)
+                            from runner.sessions import WorkerSession
+                            session = None
+                            if self.server.session_db:
+                                session = WorkerSession.for_job(self.server.session_db,job,self.server.publication_base,
+                                                                profile["repository"])
+                            return coding_artifact(profile,job,session)
                     artifact = self.server.coding_jobs.execute(
                         self.headers.get("Idempotency-Key"), job,
                         work,

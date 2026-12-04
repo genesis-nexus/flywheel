@@ -356,6 +356,8 @@ def launch(args, parser):
     def start(command, **env):
         procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
+    from memory import metrics
+    metrics_db = metrics.workspace_journal(STATE/"hub.sqlite")
     hub_memory = {}
     memory_proc = None
     if args.workflow_memory:
@@ -374,6 +376,7 @@ def launch(args, parser):
                       "FLYWHEEL_MEMORY_URL": f"http://127.0.0.1:{memory_port}"}
         memory_env = {k: os.environ[k] for k in (*required, "FLYWHEEL_EMBEDDINGS_KEY") if k in os.environ}
         memory_env.update({k:v for k,v in control_env.items() if k.startswith("FLYWHEEL_ORCHESTRATION_")})
+        memory_env[metrics.ENV] = str(metrics_db)
         memory_env.update(common, FLYWHEEL_MEMORY_TOKEN=hub_memory["FLYWHEEL_MEMORY_TOKEN"])
         memory_command = [sys.executable, "-m", "memory.service", "--hub-db", str(STATE/"hub.sqlite"),
                           "--port", str(memory_port)]
@@ -406,6 +409,8 @@ def launch(args, parser):
                     fixture_env[name] = saved_key or os.environ[name]
             else:
                 fixture_env = {k:v for k,v in os.environ.items() if k not in control_env and not k.startswith(("FLYWHEEL_MEMORY_", "FLYWHEEL_EMBEDDINGS_", "FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
+            fixture_env.pop("FLYWHEEL_EXTENSION_GITHUB_TOKEN",None)
+            fixture_env.pop(metrics.ENV,None)
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
             if coding.publisher:
@@ -449,6 +454,7 @@ def launch(args, parser):
                        connection_file=None if deployment else STATE/"intake-credentials.json")
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
             servers.append(gateway(port,backend,intake,coding,identity,organization,
+                                   metrics_db=metrics_db,memory_service=hub_memory,
                                    local_worker_setup=editable_worker and port==args.local_port))
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         if deployment and deployment.get("auto_reviewer"):

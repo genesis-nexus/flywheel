@@ -209,7 +209,9 @@ def coding_artifact(profile, job, session=None):
                     if prompt:
                         stdin.write(prompt)
                         stdin.seek(0)
-                    with subprocess.Popen(cmd, stdin=stdin, env=env, stderr=subprocess.DEVNULL,
+                    from .activity import telemetry_stream
+                    with telemetry_stream(profile if stage=="agent" else {}) as err, subprocess.Popen(
+                                          cmd, stdin=stdin, env=env, stderr=err,
                                           stdout=subprocess.PIPE if output_limit else subprocess.DEVNULL) as proc:
                         def drain():
                             with proc.stdout as stream:
@@ -254,7 +256,8 @@ def coding_artifact(profile, job, session=None):
                               inputs_mount=True, work=True)
             if rc:
                 raise CodingError("Could not check out the pinned revision")
-            extra = ["--env", "HERMES_HOME=/tmp/hermes"]
+            from .activity import mounts
+            extra = ["--env", "HERMES_HOME=/tmp/hermes", *mounts(profile)]
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
             from .subscriptions import hermes_command, worker_command

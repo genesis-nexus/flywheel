@@ -61,7 +61,9 @@ def infer(profile, evidence, feedback):
         env["OPENAI_API_KEY"] = os.environ[profile["key_env"]]
         cmd += ["--env","OPENAI_API_KEY"]
     from .subscriptions import hermes_command, worker_command
-    entry, args = hermes_command(profile, ["--max-turns", "1"])
+    from .activity import mounts, telemetry_stream
+    cmd += mounts(profile)
+    entry, args = hermes_command(profile, ["--max-turns", "6" if profile.get("has_extensions") else "1"])
     cmd += ["--entrypoint", entry, profile["hermes_image"], *args]
     cmd = worker_command(profile, cmd)
     with tempfile.TemporaryFile() as query:
@@ -69,7 +71,8 @@ def infer(profile, evidence, feedback):
         query.seek(0)
         result=bytearray()
         try:
-            with subprocess.Popen(cmd,stdin=query,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env=env) as process:
+            with telemetry_stream(profile) as err, subprocess.Popen(
+                    cmd,stdin=query,stdout=subprocess.PIPE,stderr=err,env=env) as process:
                 def drain():
                     with process.stdout as stream:
                         for chunk in iter(lambda:stream.read(8192),b""):

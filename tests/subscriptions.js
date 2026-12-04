@@ -53,6 +53,30 @@ test('ChatGPT replays Hermes instructions, function calls, and tool results usin
   await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
 });
 
+test('ChatGPT usage reaches regular and opted-in streaming completions', async () => {
+  const raw={input_tokens:12,output_tokens:3,total_tokens:15,input_tokens_details:{cached_tokens:4},
+    output_tokens_details:{reasoning_tokens:1}};
+  const frame='data: '+JSON.stringify({type:'response.completed',response:{usage:raw,output:[
+    {type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n';
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fw-usage-'));
+  let server;
+  try {
+    server=await listen(dir,'chatgpt','fixture',()=>completed([Buffer.from(frame)]));
+    const {token,port}=JSON.parse(await fs.readFile(path.join(dir,'chatgpt.json')));
+    const post=extra=>fetch('http://127.0.0.1:'+port+'/chatgpt/v1/chat/completions',{method:'POST',
+      headers:{Authorization:'Bearer '+token},body:JSON.stringify({...body,...extra})});
+    const regular=await (await post({})).json();
+    assert.equal(regular.usage.total_tokens,15);
+    assert.equal(regular.usage.prompt_tokens_details.cached_tokens,4);
+    assert.equal(regular.choices[0].message.usage,undefined);
+    const sse=await (await post({stream:true,stream_options:{include_usage:true}})).text();
+    const chunks=sse.split('\n').filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)));
+    assert.deepEqual(chunks.at(-1).choices,[]);
+    assert.deepEqual(chunks.at(-1).usage,regular.usage);
+    assert.doesNotMatch(await (await post({stream:true})).text(),/"usage":/);
+  } finally {await server?.stop();await fs.rm(dir,{recursive:true,force:true});}
+});
+
 test('Copilot passes tool definitions and results through the public language-model API', async () => {
   class Text { constructor(value) { this.value = value; } }
   class Call { constructor(callId,name,input) { Object.assign(this,{callId,name,input}); } }

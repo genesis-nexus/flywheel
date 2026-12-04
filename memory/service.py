@@ -56,6 +56,8 @@ def listener(port, memory, token):
                     result = memory.recall(b["run"], b["lease"])
                 elif self.path == "/build-recall":
                     result = memory.build_recall(b["run"],b["owner"],b["target"],b["attempt"])
+                elif self.path == "/metrics":
+                    result = memory.inventory(b["owner"])
                 elif self.path == "/list":
                     result = memory.page(b["owner"], b["workflow"], b.get("before"), b.get("lesson"))
                 elif self.path == "/retire":

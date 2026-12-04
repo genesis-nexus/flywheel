@@ -1,5 +1,7 @@
+import { extensionCatalog, activityPanel, mountActivity } from "./assets/extensions.js";
 import { codingAvailable, mountCoding, mountSetup, mountWorkerConfig } from "./assets/coding.js";
 import { pickFolder } from "./assets/folder-picker.js";
+import { mountMetrics } from "./assets/metrics.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
@@ -60,6 +62,7 @@ const pages = {
   "Agent Hub": "layers",
   Approvals: "review",
   Evaluation: "eval",
+  Metrics: "eval",
 };
 const states = {
   queued: "Queued",
@@ -205,7 +208,7 @@ function shell() {
   reminder();
   const nav = $("nav");
   const html = state
-    ? Object.entries(pages)
+    ? Object.entries(pages).filter(([name])=>name!=="Metrics" || document.querySelector('meta[name="flywheel-extensions"]'))
         .map(
           ([name, glyph]) =>
             `<button type="button" data-page="${name}" ${name === page ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${name}</span>${name === "Approvals" && inbox().length ? `<b>${inbox().length}</b>` : ""}</button>`,
@@ -432,6 +435,7 @@ function render(animate = false) {
   const restoreFilter = active?.id === "filter";
   const restoreTemplate = active?.dataset.template;
   shell();
+  if (page === "Metrics" && v.querySelector("#metrics-view")) return;
   if (page === "Agent Hub" && v.querySelector("#agent-hub")) return;
   refreshOutcomes = null;
   v.innerHTML =
@@ -448,8 +452,9 @@ function render(animate = false) {
             ? heading("Outcomes", "Find pull requests and artifacts by repository, then inspect the run that produced them.") + '<div id="outcome-view"><p class="loading">Loading outcomes…</p></div>'
             : page === "Agent Hub"
               ? heading("Agent Hub", "Manage the prompts and skills available to workflow authors.") + '<div id="agent-hub" aria-label="Agent Hub resources">Loading resources…</div>'
-              : evaluationsView();
-  if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart()});
+              : page === "Metrics" ? heading("Metrics","Memory retrieval, repository context and agent usage.") + '<div id="metrics-view"></div>' : evaluationsView();
+  if (page === "Metrics") mountMetrics($("#metrics-view"),{api,esc,mountActivity});
+  if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart(), admin:state.user.role==="admin", extensionCatalog});
   if (page === "Outcomes") {
     refreshOutcomes = mountOutcomes($("#outcome-view"), {api, esc, icon, stamp, inspect: inspectOutcome});
   }
@@ -663,7 +668,8 @@ function approval(id) {
     <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
     ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
-    ${reviewForm(a, "")}</div>`, "approval");
+    ${activityPanel(a)}${reviewForm(a, "")}</div>`, "approval");
+  mountActivity($("[data-run-activity]"),a,api,esc);
   if ($("#coding-session")) disposeCoding = mountCoding($("#coding-session"), a, api, refresh);
 }
 let disposeCoding;
@@ -700,11 +706,12 @@ function detail(id, force = false, supplied = null) {
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
-    <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
+    ${activityPanel(r)}<section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
     "run",
   );
+  mountActivity($("[data-run-activity]"),r,api,esc);
   const exportBrief = $("#export-claude-brief");
   if (exportBrief) exportBrief.onclick = () => {
     const last = r.artifacts.at(-1);

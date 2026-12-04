@@ -15,6 +15,8 @@ sys.path.insert(0, str(ROOT))
 from memory.embeddings import Embeddings
 from memory.service import listener
 from memory.store import Memory
+from memory import metrics
+from memory.dashboard import inventory
 
 
 class Encoder(BaseHTTPRequestHandler):
@@ -88,6 +90,9 @@ def main():
     encoder = Embeddings(f"http://127.0.0.1:{provider.server_port}/v1/embeddings","fixture",3,"fixture-key")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
+        journal = root/"context-metrics.sqlite"
+        metrics.initialize(journal)
+        os.environ[metrics.ENV] = str(journal)
         memory = Memory(root/"hub.sqlite", dsn, secrets.token_hex(8), encoder)
         memory.migrate()
         service = listener(0, memory, broker)
@@ -209,6 +214,11 @@ def main():
             assert any(h["id"]==learned["id"] for h in memory.recall(follow,recalled["lease_id"]))
             api(local,f"/api/memory/{template}/{learned['id']}/retire",owner,{})
             assert all(h["id"]!=learned["id"] for h in memory.recall(follow,recalled["lease_id"]))
+            account = inventory({"FLYWHEEL_MEMORY_URL":url,"FLYWHEEL_MEMORY_TOKEN":broker},"a")
+            assert account["status"]=="available" and account["retired"]>=1 and account["note_bytes"]>0
+            measured=metrics.report(journal,"a",24)["operations"]
+            recall=next(row for row in measured if row["operation"]=="lesson_recall")
+            assert recall["hits"]>0 and recall["embedding_errors"]>0 and recall["context_bytes"]>0
             api(url,"/recall",worker,{"run":follow,"lease":recalled["lease_id"]},401)
             service.shutdown()
             service.server_close()

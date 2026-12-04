@@ -20,6 +20,24 @@ Install **Python 3.9+**. From the extracted Flywheel package or the root of a so
 
 **Source checkout.** The same command builds Flywheel on first use. Install Rust 1.90+ with Cargo and a native C toolchain first. Use Xcode Command Line Tools on macOS, GCC or Clang with a linker on Linux, or Visual Studio Build Tools with **Desktop development with C++** on Windows.
 
+## Inspect memory and agent metrics
+
+Open **Metrics** in either launcher console. Choose 24 hours, 7 days or 30 days to see retrieval volume, hit rate, latency, context budgets and fallbacks. The page shows observed SQLite and HelixDB graph sizes, workflow lesson and vector storage, and Hermes token, skill and tool usage. Select a run to inspect its live activity and context measurements. [Metric definitions and collector setup](docs/Workflow-Memory.md#metrics)
+
+## Add GitHub extensions to Hermes
+
+In **Agent Hub → GitHub extensions**, paste a GitHub folder link, or enter the repository and package directory. Supply the install name and optional branch, tag or commit. For a branch containing slashes, enter its full name in the ref field. Choose **Import revision**, inspect its source link, then **Enable for my runs**. Each new Hermes coding or PR review run records your selection. Changing it affects future runs. A retry uses the original commit.
+
+| Package | What to import |
+| --- | --- |
+| Skill | A directory containing `SKILL.md` and its supporting files. |
+| Hermes plugin | A native package with `plugin.yaml` and `__init__.py`, or a portable package with `plugin.json`. Enter the plugin's registered toolset if it provides tools. |
+| MCP server | A stdio server directory and a relative Python or Node entry file. Its runtime and dependencies must already be in the Hermes worker image. |
+
+Editors can import skills. Administrators can also import executable plugins and MCP servers. Imports are available to the workspace. For a private repository, the operator can set `FLYWHEEL_EXTENSION_GITHUB_REPOS` to an exact comma-separated list of repositories approved for workspace-wide sharing and `FLYWHEEL_EXTENSION_GITHUB_TOKEN` to a read-only contents token for them. Only administrator imports use that credential. Packages are fetched at import time. The worker receives a read-only bundle and keeps its existing network policy.
+
+Open **Agent activity** in the run or review detail to see skill loads, tool calls and model usage as they arrive. The meter shows the received totals, input, output, cache reads/writes and reasoning tokens, with model and attempt breakdowns. Input estimates and the count of calls that supplied a total show where coverage is partial. Tool activity identifies calls and duration. Providers meter model requests, so individual tool calls have no separate token charge in this view. Use a Hermes image with the API-request, tool-call and skill-lifecycle plugin hooks. Old runs without those receipts display an empty history.
+
 ## Try a delivery review
 
 The built-in demo runs locally and needs no AI account or cloud credentials.

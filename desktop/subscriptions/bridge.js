@@ -29,12 +29,12 @@ function validate(body, model) {
   }
 }
 
-function respond(res, model, stream, message) {
+function respond(res, model, stream, {usage, ...message}, includeUsage) {
   const common = {id:'chatcmpl-' + randomUUID(), model, created:Math.floor(Date.now()/1000)};
   const finish = message.tool_calls?.length ? 'tool_calls' : 'stop';
   if (!stream) {
     res.writeHead(200, {'Content-Type':'application/json'});
-    return res.end(JSON.stringify({...common, object:'chat.completion', choices:[{index:0, message, finish_reason:finish}]}));
+    return res.end(JSON.stringify({...common, object:'chat.completion', ...(usage && {usage}), choices:[{index:0, message, finish_reason:finish}]}));
   }
   // Each tool call needs a stable index in the Hermes streaming protocol.
   const delta = {...message};
@@ -44,6 +44,7 @@ function respond(res, model, stream, message) {
     const chunk = {...common,object:'chat.completion.chunk',choices:[{index:0,delta:part,finish_reason:reason}]};
     res.write('data: ' + JSON.stringify(chunk) + '\n\n');
   }
+  if (usage && includeUsage) res.write('data: ' + JSON.stringify({...common,object:'chat.completion.chunk',choices:[],usage}) + '\n\n');
   res.end('data: [DONE]\n\n');
 }
 
@@ -90,7 +91,7 @@ async function listen(directory, provider, model, complete) {
         validate(body, model);
       } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
       const message = await complete(body, controller.signal);
-      if (!res.destroyed) respond(res, model, body.stream === true, message);
+      if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true);
     } catch (err) {
       const code = [401,403,429].includes(err?.status) ? err.status : 502;
       reply(code, 'Subscription request failed. Check sign-in, selected model and plan allowance.');

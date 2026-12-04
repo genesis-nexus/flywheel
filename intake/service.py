@@ -27,7 +27,8 @@ class Intake:
         self.local_profiles = json.loads(connection_file.read_text()) if connection_file and connection_file.exists() else {}
         self.lock = threading.RLock()
         with db(path) as c:
-            c.executescript(SCHEMA)
+            from runner.extensions import SCHEMA as EXTENSIONS
+            c.executescript(SCHEMA + EXTENSIONS)
 
     def user(self, token, read_board=False):
         if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:

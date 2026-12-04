@@ -44,12 +44,21 @@ def authorize(path, profile, job, route):
 
 
 def hermes_command(profile, flags):
-    args = ["chat", "--quiet", *flags, "--query-file", "-", "--toolsets", "file",
+    args = ["chat", "--quiet", *flags, "--query-file", "-", "--toolsets", profile.get("toolsets","file"),
             "--provider", "custom", "--model", profile["model"]]
     if "subscription" in profile:
         guest = Path(__file__).with_name("subscription_guest.py").read_text(encoding="utf-8")
-        return "python3", ["-I", "-c", guest, *args]
-    return "hermes", [*args, "--base-url", profile["base_url"]]
+        command = ["python3", "-I", "-c", guest, *args]
+    else:
+        command = ["hermes", *args, "--base-url", profile["base_url"]]
+    if "bundle" in profile:
+        # Hermes state lives in the writable container tmpfs. The source bundle is read-only.
+        setup = ('set -eu; mkdir -p "$HERMES_HOME"; '
+                 'cp -R /opt/flywheel-extensions/skills "$HERMES_HOME/"; '
+                 'ln -s /opt/flywheel-extensions/plugins "$HERMES_HOME/plugins"; '
+                 'cp /opt/flywheel-extensions/config.yaml "$HERMES_HOME/config.yaml"; exec "$@"')
+        command = ["sh","-c",setup,"flywheel",*command]
+    return command[0], command[1:]
 
 
 def worker_command(profile, command):
