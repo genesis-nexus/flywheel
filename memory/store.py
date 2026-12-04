@@ -11,6 +11,7 @@ import time
 
 import psycopg
 from psycopg.rows import dict_row
+from . import metrics
 
 
 def bounded(text, size):
@@ -144,6 +145,10 @@ class Memory:
         if not claimed:
             return []
         scope, query = claimed
+        with metrics.retrieval(scope[1],"pgvector","lesson_recall") as m:
+            return self._retrieve(scope,query,m)
+
+    def _retrieve(self,scope,query,m):
         with self.pg() as db:
             warm = db.execute(f"""SELECT id FROM fw_memory_lessons WHERE {SCOPE}
                 ORDER BY observations DESC,last_seen DESC,id DESC LIMIT 2""", scope).fetchall()
@@ -153,6 +158,7 @@ class Memory:
             vector = self.embeddings.vector(query)
         except (OSError, HTTPException, ValueError, KeyError, TypeError, IndexError, OverflowError):
             vector = None
+            m["embedding_errors"] = 1
         with self.pg() as db:
             terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))[:48]
             lexical = db.execute(f"""SELECT id FROM fw_memory_lessons, websearch_to_tsquery('simple',%s) q
@@ -173,19 +179,37 @@ class Memory:
                     scores[item["id"]] = scores.get(item["id"], 0) + 1/(60+rank)
             # Reserve room for reinforced context even when semantic matches are numerous.
             ranked_ids = sorted(scores, key=lambda k: (-scores[k], -k))
-            ids = list(dict.fromkeys(ranked_ids[:3] + [r["id"] for r in warm] + ranked_ids))[:5]
+            candidates = list(dict.fromkeys(ranked_ids[:3] + [r["id"] for r in warm] + ranked_ids))
+            ids = candidates[:5]
             rows = db.execute(f"""SELECT id,note AS text,source_run,observations FROM fw_memory_lessons
                 WHERE {SCOPE} AND id=ANY(%s)""", (*scope,ids)).fetchall()
         by_id = {r["id"]: r for r in rows}
         result, remaining = [], 2400
+        clipped = len(candidates)>len(ids)
         for key in ids:
+            if key in by_id and not remaining:
+                clipped = True
             if key in by_id and remaining:
                 item = by_id[key]
+                clipped |= len(item["text"].encode())>min(600,remaining)
                 item["text"] = bounded(item["text"], min(600, remaining))
                 if item["text"]:
                     result.append(item)
                     remaining -= len(item["text"].encode())
+        m.update(hits=int(bool(result)),items=len(result),context_bytes=2400-remaining,
+                 lexical=len(lexical),semantic=len(semantic),reinforced=len(warm),truncated=int(clipped),
+                 budgeted_bytes=2400-remaining,budget_bytes=2400)
         return result
+
+    def inventory(self,owner):
+        with self.pg() as db:
+            return db.execute("""SELECT count(*) FILTER (WHERE NOT retired) AS active,
+                count(*) FILTER (WHERE retired) AS retired,
+                count(*) FILTER (WHERE NOT retired AND model_space=%s AND embedding IS NOT NULL) AS embedded,
+                coalesce(sum(octet_length(note)) FILTER (WHERE NOT retired),0)::bigint AS note_bytes,
+                coalesce(sum(pg_column_size(embedding)) FILTER (WHERE NOT retired),0)::bigint AS vector_bytes
+                FROM fw_memory_lessons WHERE workspace=%s AND owner=%s""",
+                (self.embeddings.space,self.workspace,owner)).fetchone()
 
     def page(self, owner, workflow, before=None, lesson=None):
         scope = (self.workspace, owner, workflow)

@@ -20,6 +20,10 @@ Install **Python 3.9+**. From the extracted Flywheel package or the root of a so
 
 **Source checkout.** The same command builds Flywheel on first use. Install Rust 1.90+ with Cargo and a native C toolchain first. Use Xcode Command Line Tools on macOS, GCC or Clang with a linker on Linux, or Visual Studio Build Tools with **Desktop development with C++** on Windows.
 
+## Inspect memory and agent metrics
+
+Open **Metrics** in either launcher console. Choose 24 hours, 7 days or 30 days to see retrieval volume, hit rate, latency, context budgets and fallbacks. The page shows observed SQLite and HelixDB graph sizes, workflow lesson and vector storage, and Hermes token, skill and tool usage. Select a run to inspect its live activity and context measurements. [Metric definitions and collector setup](docs/Workflow-Memory.md#metrics)
+
 ## Add GitHub extensions to Hermes
 
 In **Agent Hub → GitHub extensions**, paste a GitHub folder link, or enter the repository and package directory. Supply the install name and optional branch, tag or commit. For a branch containing slashes, enter its full name in the ref field. Choose **Import revision**, inspect its source link, then **Enable for my runs**. Each new Hermes coding or PR review run records your selection. Changing it affects future runs. A retry uses the original commit.

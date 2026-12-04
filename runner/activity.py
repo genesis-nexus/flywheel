@@ -16,6 +16,7 @@ from intake.store import db
 from .extensions import FIELDS
 from .sessions import lease_matches
 
+HOME_SIZES = ("session_db_bytes","session_wal_bytes","memory_note_bytes","user_note_bytes")
 METRICS = ("input","output","total","cached","cache_write","reasoning")
 KINDS = ("observer","request","response","tool_start","tool_end","skill")
 TOKEN = re.compile(r"[A-Za-z0-9_./:@+-]{1,128}")
@@ -88,7 +89,7 @@ def record(path,job,source,msg):
         data["name"] = msg["name"]
     if msg.get("status") in ("ok","success","error","blocked","failed","cancelled","timeout","unknown"):
         data["status"] = msg["status"]
-    for k in {"request":("estimate",),"response":METRICS,"tool_end":("duration",)}.get(kind,()):
+    for k in {"request":("estimate","messages","tools_offered","request_chars",*HOME_SIZES),"response":METRICS,"tool_end":("duration",)}.get(kind,()):
         if type(msg.get(k)) is int and 0<=msg[k]<10**12:
             data[k] = msg[k]
     with db(path) as c:
@@ -173,7 +174,9 @@ def activity(path,rid,user):
         stat["failed"]+=tool["status"] in ("error","failed","blocked","cancelled","timeout")
         if "duration" in tool:
             stat["duration_ms"]+=tool["duration"]
-    return {"extensions":pins,"usage":meter(list(calls.values())),"skills":skills,"tools":tool_stats,
+    context = {k:max((row[k] for row in calls.values() if k in row),default=None)
+               for k in ("messages","tools_offered","request_chars","input","estimate",*HOME_SIZES)}
+    return {"context":context,"extensions":pins,"usage":meter(list(calls.values())),"skills":skills,"tools":tool_stats,
             "models":[{"attempt":a,"model":m,**meter(g)} for (a,m),g in groups.items()],
             "timeline":timeline[-80:],"observed":any(r["kind"]=="observer" for r in rows),
             "limited":any(r["kind"]=="limit" for r in rows)}

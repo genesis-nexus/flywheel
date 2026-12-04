@@ -6,6 +6,8 @@ from importlib import metadata
 from itertools import islice
 import json
 import os
+import time
+from memory import metrics
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -110,7 +112,9 @@ def ingest(client, snapshot):
             postings[t].append((r["path"], r["line"]))
     write_rows(client, (h.g().add_n("Posting", {"term": term, "locations": canonical(part)})
                        for term, locations in postings.items() for part in chunks(locations)))
-    write_rows(client, [h.g().add_n("Generation", {"identity": marker(snapshot)})])
+    counts = metrics.graph_counts(facts)
+    write_rows(client, [h.g().add_n("Generation", {"identity": marker(snapshot),"counts":canonical(counts)})])
+    return counts
 
 
 class HelixReader:
@@ -119,6 +123,11 @@ class HelixReader:
         actual = rows(client, sdk().g().n_with_label("Generation"), ["identity"])
         if actual != [{"identity": marker(snapshot)}]:
             raise ValueError("Helix generation does not match admitted snapshot")
+
+    def counts(self):
+        result = rows(self.client,sdk().g().n_with_label("Generation"),["counts"])
+        data = json.loads(result[0].get("counts") or "{}")
+        return {k:data[k] for k in ("nodes","edges","files","lines") if type(data.get(k)) is int}
 
     def candidates(self, terms, symbol):
         h = sdk()
@@ -195,6 +204,7 @@ def build_helix(snapshot, destination):
         import fcntl
     except ImportError as exc:
         raise HelixUnavailable("Helix index publication requires POSIX file locking") from exc
+    started = time.perf_counter_ns()
     destination = Path(destination).resolve()
     destination.parent.mkdir(parents=True, exist_ok=True)
     lock = destination.parent / ("." + destination.name + ".helix.lock")
@@ -202,12 +212,15 @@ def build_helix(snapshot, destination):
         fcntl.flock(handle, fcntl.LOCK_EX)
         if destination.exists():
             with helix_reader(snapshot, destination):
-                return
+                pass
+            metrics.index_observed(snapshot,"helix",destination,started,built=False)
+            return
         with TemporaryDirectory(prefix=".helix-stage-", dir=destination.parent) as tmp:
             stage = Path(tmp) / "generation"
             stage.mkdir(mode=0o700)
             with closing(h.Client.embedded(h.Disk(str(stage), "context"))) as client:
-                ingest(client, snapshot)
+                counts = ingest(client, snapshot)
             with helix_reader(snapshot, stage):
                 pass
             os.rename(stage, destination)
+            metrics.index_observed(snapshot,"helix",destination,started,built=True,counts=counts)

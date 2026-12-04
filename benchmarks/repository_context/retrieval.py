@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
+import time
+from memory import metrics
 
 from . import parity
 from .graph import export_graph
@@ -38,9 +40,11 @@ def build_index(snapshot, destination, *, ranking=parity.LEGACY):
             if check_generation(db, snapshot) != ranking:
                 raise ValueError("SQLite generation uses a different ranking")
 
+    started = time.perf_counter_ns()
     destination = Path(destination)
     if destination.exists():
         verify_existing()
+        metrics.index_observed(snapshot,"sqlite",destination,started,built=False)
         return
     facts = export_graph(snapshot)
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -72,8 +76,11 @@ def build_index(snapshot, destination, *, ranking=parity.LEGACY):
             db.commit()
         try:
             os.link(temp, destination)
+            built = True
         except FileExistsError:
             verify_existing()
+            built = False
+        metrics.index_observed(snapshot,"sqlite",destination,started,built=built,counts=metrics.graph_counts(facts))
     finally:
         os.unlink(temp)
 
@@ -197,13 +204,22 @@ def open_retriever(snapshot, mode, *, index=None):
         ranking = fallback = None
         if mode == "D" and index is not None and Path(index).exists():
             from .helix import helix_reader
-            reader = stack.enter_context(helix_reader(snapshot, index))
+            with metrics.index_access(snapshot,"helix","index_open"):
+                reader = stack.enter_context(helix_reader(snapshot, index))
             ranking = parity.RANKING
+            if metrics.configured():
+                metrics.observe_reader(snapshot,"helix",index,reader.counts)
             def candidates(query, symbol):
                 return reader.candidates(parity.query_tokens(query), symbol)
         elif mode == "C" and index is not None and Path(index).is_file():
-            db = stack.enter_context(closing(readonly(index)))
-            ranking = check_generation(db, snapshot)
+            with metrics.index_access(snapshot,"sqlite","index_open"):
+                db = stack.enter_context(closing(readonly(index)))
+                ranking = check_generation(db, snapshot)
+            def counts():
+                return dict(zip(("nodes","edges","files","lines"),db.execute("""SELECT
+                    (SELECT count(*) FROM node),(SELECT count(*) FROM edge),
+                    (SELECT count(*) FROM node WHERE kind='file'),(SELECT count(*) FROM lexical)""").fetchone()))
+            metrics.observe_reader(snapshot,"sqlite",index,counts)
             tokenize = parity.query_tokens if ranking == parity.RANKING else words
             def candidates(query, symbol):
                 return sql_hits(db, tokenize(query), symbol, ranking)
@@ -217,10 +233,20 @@ def open_retriever(snapshot, mode, *, index=None):
                 raise ValueError("Context budget must be between 1 and 2000")
             units = "utf8_bytes" if count_tokens is None else "model_tokens"
             counter = count_tokens or (lambda s: len(s.encode("utf-8")))
-            content, citations, truncated = render(snapshot, candidates(query, symbol), cap, counter)
+            used = "B" if fallback else mode
+            with metrics.retrieval(snapshot.identity["owner"],metrics.MODES[used],"lookup",requested=metrics.MODES[mode]) as m:
+                matches = candidates(query,symbol)
+                content, citations, truncated = render(snapshot,matches,cap,counter)
+                budget_units = counter(content)
+                m.update(hits=int(bool(citations)),items=len(citations),context_bytes=len(content.encode()),
+                         truncated=int(truncated),fallbacks=int(bool(fallback)))
+                if count_tokens is not None:
+                    m.update(model_tokens=budget_units,token_packets=1,budget_tokens=cap)
+                else:
+                    m.update(budgeted_bytes=budget_units,budget_bytes=cap)
             return {"ranking": ranking, "requested": mode, "used": "B" if fallback else mode, "fallback": fallback,
                     "generation": snapshot.key, "packet_sha256": sha256(content.encode()).hexdigest(),
-                    "budget_units": counter(content), "budget_unit_type": units, "truncated": truncated,
+                    "budget_units": budget_units, "budget_unit_type": units, "truncated": truncated,
                     "citations": citations, "content": content}
         yield lookup
 

@@ -91,6 +91,7 @@ jobs:
       - run: python -m pip install -r enterprise/requirements.txt
       - run: node --test tests/subscriptions.js
       - run: python tests/subscriptions.py -v
+      - run: python tests/memory_metrics.py -v
       - run: python tests/hermes_extensions.py -v
         env:
           FLYWHEEL_TEST_CODING_UI: ${{ runner.os == 'Linux' && '1' || '' }}

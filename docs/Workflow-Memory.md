@@ -56,3 +56,27 @@ The `workflow-memory` CI job starts a real PostgreSQL/pgvector service and uses 
 Enable workflow memory on a repository-build template and use that saved template in Jira intake. The assigned reviewer can enter a note for future builds when approving the validated draft revision. The hub stages the note with the reviewed head, base, draft identity, contract digest and regression proofs. The outbox checks the completed run, current head, approved decision, confirmed delivery and matching proofs again before publication. An unresolved draft, failed validation, rejection or superseded head cannot supply a new lesson. The lesson source records the original revision even if the draft changes later.
 
 An active, owner- and target-authorized build worker can request up to five hints (2,400 bytes of text total) for its saved template and producing step. The native supervisor makes them available to the configured build command in `/work/reviewer-notes.json`, outside the checkout. This file contains lesson IDs and plain text. An unavailable memory service yields an empty context. Retirement uses the existing lesson controls in either console. Hosted memory and hub services must point to the same orchestration database and space. Vector retrieval continues to use its own database configuration.
+
+## Metrics
+
+Open **Metrics** in the local or central launcher console. Retrieval and graph measurements belong to the authenticated owner of the source grant or workflow. Agent usage covers the runs you own or review. The run selector lists the 100 newest visible Hermes coding and PR review runs, including runs without receipts.
+
+| Measurement | Interpretation |
+| --- | --- |
+| Retrievals and hit rate | An authorized lookup, search, file listing, or line read is one retrieval. A successful retrieval is a hit if it returns at least one item. The table shows errors, mean latency and the slowest observation for each operation. |
+| Context | Repository packets report serialized bytes, citations and truncation. Lesson recall reports returned UTF-8 lesson text. Budget utilization uses the actual byte counter or the supplied model tokenizer. Counts with different units are displayed separately. |
+| Graph indexes | SQLite and embedded HelixDB report builds and reuses. The latest observed generation per backend shows its file sizes, nodes, edges, files and indexed lines when available. The graph is the admitted repository snapshot. A missing index served by text search appears under the requested and serving backends. |
+| Workflow lessons | PostgreSQL/pgvector reports the current owner's active, retired and embedded lessons, text bytes and vector datum sizes. Retrieval rows also count lexical, vector and reinforced candidates before deduplication. A failed embedding request can still produce a successful lexical recall. |
+| RAM and disk | RAM is the peak resident set size of a reporting process at sampling time, when the OS exposes it. Index bytes are the observed lengths of index files. These figures measure different resources. Older HelixDB generations can lack cardinality metadata. |
+| Hermes | Reported token totals, usage coverage, skills and tool calls share the page. Select a run for per-model and per-attempt counts, largest observed request sizes and tool inventory, and sampled byte sizes of the worker's session database, write-ahead log and memory files. Unobserved values appear as **Unreported**. |
+
+The launcher provisions one private SQLite metrics journal per workspace at `.flywheel/context-metrics.sqlite` and connects the workflow-memory service automatically. It records aggregate numbers, the grant owner and a graph generation digest. It never needs a copy of a prompt, lesson, query, source excerpt or tool argument. Windows or restricted workers may omit process RAM. The dashboard groups observations by UTC hour, includes the current partial hour, and refreshes every 30 seconds. Old buckets and generation samples expire on subsequent writes after 30 days. Workspace memory inventory is current regardless of the selected reporting window.
+
+To include an operator-side repository tool or offline HelixDB run, give that trusted process the absolute path to the same journal via `FLYWHEEL_CONTEXT_METRICS_DB`. For example, from the checkout with a running launcher:
+
+```sh
+export FLYWHEEL_CONTEXT_METRICS_DB="$PWD/.flywheel/context-metrics.sqlite"
+python -m runtime.repository_tools grant.json --sqlite-cache /private/context-cache call relationships '{"symbol":"Supervisor.work"}'
+```
+
+Each workspace uses its own journal. A separate offline process needs the same private filesystem to contribute to this dashboard. Keep the journal outside agent sandboxes and repository grants. A missing collector leaves retrieval operational. Live PostgreSQL inventory requires the configured workflow-memory service. For manually managed deployments, configure the same journal on the gateway, memory service and participating operator processes.

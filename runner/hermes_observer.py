@@ -2,6 +2,8 @@
 import hashlib
 import json
 import os
+from pathlib import Path
+import stat
 import re
 import uuid
 
@@ -20,8 +22,26 @@ def number(*values):
     return next((v for v in values if type(v) is int and 0<=v<10**12),None)
 
 
+def home_sizes():
+    home = os.getenv("HERMES_HOME")
+    if not home:
+        return {}
+    sizes = {}
+    for key,relative in (("session_db_bytes","state.db"),("session_wal_bytes","state.db-wal"),
+                         ("memory_note_bytes","memories/MEMORY.md"),("user_note_bytes","memories/USER.md")):
+        try:
+            info = (Path(home)/relative).lstat()
+            if stat.S_ISREG(info.st_mode):
+                sizes[key] = info.st_size
+        except OSError:
+            continue
+    return sizes
+
+
 def model_start(api_request_id=None,model=None,approx_input_tokens=None,**kw):
-    emit("request",api_request_id,name=label(model),estimate=number(approx_input_tokens))
+    emit("request",api_request_id,name=label(model),estimate=number(approx_input_tokens),
+         messages=number(kw.get("message_count")),tools_offered=number(kw.get("tool_count")),
+         request_chars=number(kw.get("request_char_count")),**home_sizes())
 
 
 def model_end(api_request_id=None,model=None,response_model=None,usage=None,error=None,**kw):

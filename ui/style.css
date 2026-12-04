@@ -1704,6 +1704,13 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
 .extension-catalog [hidden] {display:none;}
 .extension-catalog .hub-card a {overflow-wrap:anywhere;}
 .extension-catalog .hub-card button {display:block;margin-top:10px;}
+#metrics-view section {margin:20px 0 28px;}
+#metrics-view h3 {margin-bottom:12px;}
+#metrics-view [data-status] {color:var(--muted);}
+.metrics-scroll {max-width:100%;overflow-x:auto;}
+.metrics-scroll table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;}
+.metrics-scroll th,.metrics-scroll td {padding:9px 12px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap;}
+.metrics-scroll th {color:var(--muted);font-size:var(--type-meta);}
 .usage-coverage {width:100%;height:10px;margin-bottom:12px;accent-color:var(--accent);}
 [data-run-activity] li {overflow-wrap:anywhere;}
 .hub-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;}

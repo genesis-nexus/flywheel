@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS hermes_activity (
  run TEXT NOT NULL, attempt INTEGER NOT NULL, source TEXT NOT NULL, event TEXT NOT NULL,
  kind TEXT NOT NULL, at REAL NOT NULL, payload TEXT NOT NULL,
  PRIMARY KEY(run,attempt,source,kind,event));
+CREATE INDEX IF NOT EXISTS hermes_activity_at ON hermes_activity(at,run);
 """
 SLUG = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 SHA = re.compile(r"[0-9a-f]{40}")

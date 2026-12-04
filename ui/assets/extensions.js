@@ -57,7 +57,8 @@ export function activityPanel(run) {
 
 export function mountActivity(root,run,api,esc) {
   if (!root)return;
-  const active=()=>root.isConnected && root.closest("dialog")?.open;
+  const dialog=root.closest("dialog");
+  const active=()=>root.isConnected && (!dialog || dialog.open);
   const number=n=>Number.isFinite(n) ? n.toLocaleString() : "Unreported";
   const labels={observer:"Observer connected",request:"Model request",response:"Model response",
     tool_start:"Tool started",tool_end:"Tool finished",skill:"Skill invoked",limit:"Activity limit reached"};
@@ -73,6 +74,8 @@ export function mountActivity(root,run,api,esc) {
         ["Cache read",u.cached],["Cache write",u.cache_write],["Reasoning",u.reasoning],["Estimated input",u.estimate]])}</dl>
       <p class="hint">Usage is measured per model request. Estimates and token details are shown separately.</p>
       ${a.models.length ? `<h4>By attempt and model</h4><ul>${a.models.map(m=>`<li>Attempt ${m.attempt} · ${esc(m.model)} · ${number(m.total)} tokens · ${m.reported}/${m.calls} reported · ${m.failed} failed</li>`).join("")}</ul>` : ""}
+      ${a.context && Object.values(a.context).some(n=>n!=null) ? `<h4>Largest observed request values</h4><dl class="ledger">${series([["Input tokens",a.context.input],["Estimated input tokens",a.context.estimate],["Messages",a.context.messages],["Tools offered",a.context.tools_offered],["Request characters",a.context.request_chars]])}</dl>` : ""}
+      ${a.context && ["session_db_bytes","session_wal_bytes","memory_note_bytes","user_note_bytes"].some(k=>a.context[k]!=null) ? `<h4>Peak observed Hermes file sizes (bytes)</h4><dl class="ledger">${series([["Session SQLite",a.context.session_db_bytes],["SQLite write-ahead log",a.context.session_wal_bytes],["Agent memory file",a.context.memory_note_bytes],["User memory file",a.context.user_note_bytes]])}</dl>` : ""}
       <h4>Skills invoked</h4><p>${Object.entries(a.skills).map(([name,n])=>esc(name)+" × "+n).join(" · ") || "No skill invocations recorded."}</p>
       <h4>Tools used</h4>${Object.keys(a.tools).length ? `<ul>${Object.entries(a.tools).map(([name,t])=>`<li>${esc(name)} · ${t.calls} calls · ${t.failed} failed · ${t.running} awaiting completion${t.duration_ms==null ? "" : " · "+number(t.duration_ms)+" ms"}</li>`).join("")}</ul>` : "<p>No tool calls recorded.</p>"}
       ${a.extensions.length ? `<p class="hint">Extensions pinned for this run · ${a.extensions.map(p=>esc(p.name)+" @ "+esc(p.revision.slice(0,8))).join(" · ")}</p>` : ""}

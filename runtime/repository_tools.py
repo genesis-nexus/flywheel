@@ -5,6 +5,7 @@ import json
 import sqlite3
 from pathlib import Path
 
+from memory import metrics
 from benchmarks.repository_context import parity
 from benchmarks.repository_context.retrieval import build_index, render, retrieve
 from benchmarks.repository_context.snapshot import Grant, Snapshot, canonical
@@ -63,8 +64,10 @@ class RepositoryTools:
         return [*COMMON, GRAPH] if self.index is not None else list(COMMON)
 
     def initial_map(self):
-        packet, _, _ = render(self.snapshot, [], 2000, lambda text: len(text.encode()))
-        return packet
+        with metrics.retrieval(self.snapshot.identity["owner"],"text","context_map") as m:
+            packet, _, truncated = render(self.snapshot, [], 2000, lambda text: len(text.encode()))
+            m.update(context_bytes=len(packet.encode()),truncated=int(truncated))
+            return packet
 
     def call(self, name, args):
         specs = {spec["function"]["name"]: spec["function"]["parameters"] for spec in self.definitions}
@@ -79,7 +82,14 @@ class RepositoryTools:
                     raise ValueError("Expected a positive integer")
             elif not isinstance(value, str) or not 0 < len(value) <= 1024:
                 raise ValueError("Expected a nonempty string of up to 1024 characters")
-        return getattr(self, name)(**args)
+        if name=="relationships" or not metrics.configured():
+            return getattr(self,name)(**args)
+        with metrics.retrieval(self.snapshot.identity["owner"],"text",name) as m:
+            result = getattr(self,name)(**args)
+            count = len(result[{"search":"matches","read_lines":"lines","list_files":"paths"}[name]])
+            m.update(items=count,hits=int(count>0),context_bytes=len(canonical(result).encode()),
+                     truncated=int(bool(result.get("next") or result.get("after"))))
+            return result
 
     def list_files(self, after=""):
         names = [p for p in sorted(self.snapshot.files) if p > after]
@@ -141,7 +151,8 @@ class RepositoryTools:
         if self.index is None:
             raise PermissionError("Relationship lookup is disabled")
         try:
-            build_index(self.snapshot, self.index, ranking=parity.RANKING)
+            with metrics.index_access(self.snapshot,"sqlite","index_build"):
+                build_index(self.snapshot, self.index, ranking=parity.RANKING)
             packet = retrieve(self.snapshot, "C", query or symbol, symbol=symbol, index=self.index)
         except (OSError, sqlite3.Error):
             return {"error": "SQLite unavailable. Use search or read_lines."}

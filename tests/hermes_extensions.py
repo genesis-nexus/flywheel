@@ -148,7 +148,7 @@ callbacks = {}
 class Context:
     def register_hook(self,key,fn): callbacks[key]=fn
 plugin.register(Context())
-callbacks['pre_api_request'](api_request_id='req',model='model-a',approx_input_tokens=82,user_message='SECRET')
+callbacks['pre_api_request'](api_request_id='req',model='model-a',approx_input_tokens=82,message_count=3,tool_count=2,request_char_count=330,user_message='SECRET')
 callbacks['pre_tool_call'](tool_name='read_file',tool_call_id='t',args={'path':'SECRET'})
 input()
 for _ in range(2):
@@ -175,6 +175,9 @@ sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
         after=activity(self.path,"run-one",self.rev)
         self.assertEqual(after["usage"],dict(input=80,output=15,total=95,cached=20,cache_write=None,reasoning=5,
                                             estimate=92,calls=2,reported=1,failed=0))
+        self.assertEqual(after["context"]["messages"],3)
+        self.assertEqual(after["context"]["tools_offered"],2)
+        self.assertEqual(after["context"]["request_chars"],330)
         self.assertEqual(after["skills"],{"review":1})
         self.assertEqual(after["tools"]["read_file"],dict(calls=1,failed=0,running=0,duration_ms=13))
         self.assertEqual(len(after["models"]),2)
@@ -189,13 +192,19 @@ sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
     def test_agent_hub_and_live_activity_in_browser(self):
         from playwright.sync_api import sync_playwright, expect
         from runner.activity import record
+        from memory import metrics
+        journal=self.path.with_name("context-metrics.sqlite")
+        metrics.initialize(journal)
+        with patch.dict(os.environ,{metrics.ENV:str(journal)}),metrics.retrieval("dev","sqlite","lookup") as m:
+            m.update(hits=1,items=3,context_bytes=512)
         self.start()
         class Assets(BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def do_GET(self):
                 if self.path=="/":
-                    data = b"""<html><head></head><body><main></main><dialog open style="position:static"></dialog><script type="module">
+                    data = b"""<html><head></head><body><main></main><dialog open style="position:static"></dialog><button id="show-metrics">Metrics</button><script type="module">
 import {mountHub} from '/assets/hub.js';
+import {mountMetrics} from '/assets/metrics.js';
 import {extensionCatalog,activityPanel,mountActivity} from '/assets/extensions.js';
 async function api(path,body) {
  const r=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer developer',
@@ -207,9 +216,10 @@ const esc=s=>String(s);
 mountHub(document.querySelector('main'),{api,esc,icon:()=>'',editable:true,admin:false,extensionCatalog});
 const dialog=document.querySelector('dialog');dialog.innerHTML=activityPanel(run);
 mountActivity(dialog.firstElementChild,run,api,esc);
+document.querySelector("#show-metrics").onclick=()=>{dialog.remove();mountMetrics(document.querySelector("main"),{api,esc,mountActivity});};
 </script></body></html>"""
                     mime="text/html"
-                elif self.path in ("/assets/hub.js","/assets/extensions.js"):
+                elif self.path in ("/assets/hub.js","/assets/extensions.js","/assets/metrics.js"):
                     data=(ROOT/"ui"/self.path[1:]).read_bytes()
                     mime="text/javascript"
                 else:
@@ -238,6 +248,12 @@ mountActivity(dialog.firstElementChild,run,api,esc);
             expect(page.get_by_text("review × 1")).to_be_visible(timeout=7000)
             expect(page.locator("meter")).to_have_attribute("value","1")
             expect(page.locator(".ledger dd").first).to_have_text("123")
+            page.get_by_role("button",name="Metrics",exact=True).click()
+            expect(page.get_by_role("heading",name="Graph indexes")).to_be_visible()
+            expect(page.get_by_text("512 B",exact=True).first).to_be_visible()
+            page.get_by_label("Reporting window").select_option("168")
+            expect(page.locator("[data-agent] .ledger dd").first).to_have_text("123")
+            expect(page.locator("[data-detail]").get_by_text("review × 1")).to_be_visible()
             browser.close()
 
     def test_gateway_requires_identity_and_checks_run_audience(self):

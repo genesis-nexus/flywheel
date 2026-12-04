@@ -8,13 +8,13 @@ import threading
 from .store import db
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 from runtime.local_folders import browse_folders
 
 ASSETS = Path(__file__).parent
 
 
-def gateway(port, backend, intake, coding=None, identity=None, organization=None, *, local_worker_setup=False):
+def gateway(port, backend, intake, coding=None, identity=None, organization=None, *, local_worker_setup=False, metrics_db=None, memory_service=None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -64,6 +64,15 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     if not coding.publisher:
                         return self.send(404,b"{}","application/json")
                     result=coding.publisher.webhook(self.headers,body or b"",coding.secret,intake.wake_issues)
+                    return self.send(200,json.dumps(result).encode(),"application/json")
+                if path=="/api/metrics":
+                    if self.command!="GET":
+                        raise ValueError("Read metrics with GET")
+                    from memory.dashboard import dashboard
+                    user = intake.user(auth.removeprefix("Bearer "),read_board=True)
+                    hours = int(parse_qs(urlsplit(self.path).query).get("hours",["24"])[0])
+                    journal = metrics_db or Path(intake.path).with_name("context-metrics.sqlite")
+                    result = dashboard(intake.path,journal,memory_service,user,hours)
                     return self.send(200,json.dumps(result).encode(),"application/json")
                 activity_match = re.fullmatch(r"/api/runs/([\w-]+)/activity",path)
                 if activity_match or path in ("/api/extensions","/api/extensions/import","/api/extensions/select"):
@@ -208,9 +217,12 @@ def main():
         Path(os.environ["FLYWHEEL_DB"]), json.loads(Path(os.environ["FLYWHEEL_CONFIG"]).read_text()),
         json.loads(args.connections.read_text()), f"http://127.0.0.1:{args.hub_backend_port}",
     )
+    from memory.metrics import workspace_journal
+    journal = workspace_journal(intake.path)
+    service = {k:os.environ[k] for k in ("FLYWHEEL_MEMORY_URL","FLYWHEEL_MEMORY_TOKEN") if os.getenv(k)}
     with ExitStack() as stack:
         for port, backend in [(args.hub_port, args.hub_backend_port), (args.local_port, args.local_backend_port)]:
-            server = gateway(port, backend, intake)
+            server = gateway(port, backend, intake, metrics_db=journal, memory_service=service if len(service)==2 else None)
             stack.callback(server.server_close)
             stack.callback(server.shutdown)
         try:

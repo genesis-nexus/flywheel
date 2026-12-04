@@ -1,6 +1,7 @@
 import { extensionCatalog, activityPanel, mountActivity } from "./assets/extensions.js";
 import { codingAvailable, mountCoding, mountSetup, mountWorkerConfig } from "./assets/coding.js";
 import { pickFolder } from "./assets/folder-picker.js";
+import { mountMetrics } from "./assets/metrics.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
@@ -61,6 +62,7 @@ const pages = {
   "Agent Hub": "layers",
   Approvals: "review",
   Evaluation: "eval",
+  Metrics: "eval",
 };
 const states = {
   queued: "Queued",
@@ -206,7 +208,7 @@ function shell() {
   reminder();
   const nav = $("nav");
   const html = state
-    ? Object.entries(pages)
+    ? Object.entries(pages).filter(([name])=>name!=="Metrics" || document.querySelector('meta[name="flywheel-extensions"]'))
         .map(
           ([name, glyph]) =>
             `<button type="button" data-page="${name}" ${name === page ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${name}</span>${name === "Approvals" && inbox().length ? `<b>${inbox().length}</b>` : ""}</button>`,
@@ -433,6 +435,7 @@ function render(animate = false) {
   const restoreFilter = active?.id === "filter";
   const restoreTemplate = active?.dataset.template;
   shell();
+  if (page === "Metrics" && v.querySelector("#metrics-view")) return;
   if (page === "Agent Hub" && v.querySelector("#agent-hub")) return;
   refreshOutcomes = null;
   v.innerHTML =
@@ -449,7 +452,8 @@ function render(animate = false) {
             ? heading("Outcomes", "Find pull requests and artifacts by repository, then inspect the run that produced them.") + '<div id="outcome-view"><p class="loading">Loading outcomes…</p></div>'
             : page === "Agent Hub"
               ? heading("Agent Hub", "Manage the prompts and skills available to workflow authors.") + '<div id="agent-hub" aria-label="Agent Hub resources">Loading resources…</div>'
-              : evaluationsView();
+              : page === "Metrics" ? heading("Metrics","Memory retrieval, repository context and agent usage.") + '<div id="metrics-view"></div>' : evaluationsView();
+  if (page === "Metrics") mountMetrics($("#metrics-view"),{api,esc,mountActivity});
   if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart(), admin:state.user.role==="admin", extensionCatalog});
   if (page === "Outcomes") {
     refreshOutcomes = mountOutcomes($("#outcome-view"), {api, esc, icon, stamp, inspect: inspectOutcome});
