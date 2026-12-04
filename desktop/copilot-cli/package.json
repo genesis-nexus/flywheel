@@ -1,0 +1,9 @@
+{
+  "name": "flywheel-copilot-cli",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.7"
+  }
+}

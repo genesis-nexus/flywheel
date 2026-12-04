@@ -189,7 +189,7 @@ async function api(path, body) {
     state = null;
     login();
   }
-  if (!response.ok) throw new Error(value?.error || "Request failed");
+  if (!response.ok) throw Object.assign(new Error(value?.error || "Request failed"), {field:value?.field});
   return value;
 }
 function reminder() {

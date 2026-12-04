@@ -67,7 +67,14 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
           <button type="button" id="browse-checkout" class="secondary" aria-haspopup="dialog">Browse folders</button>
         </div>
       </div>
-      <p id="worker-repository-summary" class="form-description" role="status" hidden></p>
+      <div class="form-fields">
+        <label>Repository name<input name="repository" placeholder="Detected from Git origin" spellcheck="false"></label>
+        <label>Pinned commit<input name="revision" pattern="[a-f0-9]{40}" maxlength="40" placeholder="Current commit by default" spellcheck="false"></label>
+      </div>
+      <div class="worker-pin" hidden>
+        <button type="button" id="worker-head" class="secondary">Use current commit</button>
+        <p id="worker-repository-summary" class="form-description" role="status" hidden></p>
+      </div>
       <p id="worker-revision-error" class="form-error" role="alert"></p>
     </section>
     <section class="form-section" aria-labelledby="worker-model-title">
@@ -77,13 +84,14 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
         <select id="worker-model-source" name="model_source" required>
           <option value="">Choose a model source</option>
           <option value="chatgpt">ChatGPT / Codex</option>
-          <option value="copilot">GitHub Copilot</option>
+          <option value="copilot-cli">GitHub Copilot CLI</option>
+          <option value="copilot">GitHub Copilot (VS Code)</option>
           <option value="endpoint">Custom model endpoint</option>
         </select>
       </div>
       <p id="worker-model-status" class="form-description" role="status"></p>
       <div id="worker-subscription-help">
-        <p class="form-description">In the Flywheel extension for VS Code, run <strong>Flywheel: Connect a model subscription</strong>. Keep that VS Code window open.</p>
+        <p class="form-description" id="worker-connection-help"></p>
         <button type="button" class="secondary" id="worker-refresh-model">Refresh connections</button>
       </div>
       <fieldset id="worker-endpoint" class="worker-fieldset" aria-label="Custom model endpoint" hidden disabled>
@@ -105,14 +113,9 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
       <details class="form-disclosure" id="worker-advanced">
         <summary>Advanced settings</summary>
         <div class="form-fields">
-          <label>Repository name<input name="repository" placeholder="owner/repository"></label>
           <label>Container engine<select name="container_engine"><option value="docker">Docker</option><option value="podman">Podman</option></select></label>
           <label id="worker-network">Model network<input name="network" placeholder="flywheel-model"></label>
           <label>Verification mode<select name="verification"><option value="patch">Built-in patch check</option><option value="custom">Project tests</option></select></label>
-        </div>
-        <div class="worker-revision">
-          <div class="form-fields form-fields--single"><label>Pinned commit<input name="revision" pattern="[a-f0-9]{40}" maxlength="40" placeholder="Defaults to the current Git commit" spellcheck="false"></label></div>
-          <button type="button" id="worker-head" class="secondary">Use current HEAD</button>
         </div>
         <fieldset class="form-fields worker-fieldset" id="worker-custom-verifier" hidden disabled>
           <legend>Project test container</legend>
@@ -149,6 +152,7 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
   const subscriptionHelp = form.querySelector("#worker-subscription-help");
   const refreshModel = form.querySelector("#worker-refresh-model");
   let headRequest = 0;
+  let useCurrentCommit = false;
   function showStatus() {
     status.dataset.state = profile.startup_error ? "setup" : profile.pending ? "pending" : profile.active ? "active" : "setup";
     status.textContent = profile.startup_error ? "Worker could not start. " + profile.startup_error
@@ -174,8 +178,13 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
     form.querySelector("#worker-network").hidden = fields.network.disabled = !custom;
     subscriptionHelp.hidden = custom || Boolean(connected);
     modelStatus.hidden = custom;
-    modelStatus.textContent = connected ? "Connected in VS Code · " + connected
-      : source ? "Connect this account in VS Code to use it here."
+    const cli = source==="copilot-cli";
+    form.querySelector("#worker-connection-help").textContent = cli
+      ? "Sign in once with copilot login. Start Flywheel with --copilot-cli to connect your account."
+      : source ? "In the Flywheel extension for VS Code, run Flywheel: Connect a model subscription and keep that window open."
+        : "For terminal setup, choose GitHub Copilot CLI.";
+    modelStatus.textContent = connected ? (cli ? "Connected through Copilot CLI · " : "Connected in VS Code · ") + connected
+      : source ? "Waiting for the subscription connection."
       : "Choose a subscription or connect to a custom endpoint.";
   }
   function chooseModelSource() {
@@ -206,9 +215,9 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
       : "Flywheel applies the patch in a separate container and checks whitespace and conflict markers. Choose Project tests in Advanced settings to run your test suite.";
   }
   function showRepository() {
-    summary.hidden = !fields.revision.value;
-    summary.textContent = [fields.repository.value, fields.revision.value ? "Pinned at " + fields.revision.value.slice(0,12) : ""]
-      .filter(Boolean).join(" · ");
+    headButton.parentElement.hidden = !fields.checkout.value;
+    summary.hidden = !useCurrentCommit;
+    summary.textContent = useCurrentCommit ? "Flywheel will pin the current commit when you save." : "";
   }
   for (const [key,value] of Object.entries(profile.settings)) {
     fields.namedItem(key).value = value;
@@ -229,8 +238,11 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
     if (event.target === fields.use_key) showKeyField();
     if (event.target === fields.model_source) showModel();
     if (event.target === fields.verification) showVerification();
-    if ([fields.repository, fields.revision].includes(event.target)) showRepository();
-    revisionError.textContent = "";
+    if (event.target === fields.revision || event.target === fields.checkout) {
+      useCurrentCommit = false;
+      revisionError.textContent = "";
+      showRepository();
+    }
     error.textContent = "";
     results.hidden = true;
   });
@@ -249,49 +261,51 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
     fields.revision.value = "";
     if (fields.repository.value===inferredRepository) fields.repository.value = "";
     headRequest++;
-    headButton.disabled = false;
-    headButton.textContent = "Use current HEAD";
     showRepository();
   }
-  async function inspectCheckout(repin = false) {
+  async function inspectCheckout() {
     if (form.getAttribute("aria-busy")==="true") return;
     updateCheckout();
     const checkout = fields.checkout.value;
-    if (!checkout && !repin) return;
+    if (!checkout) return;
     if (!fields.checkout.reportValidity()) return;
     const revision = fields.revision.value;
     const request = ++headRequest;
     const repository = fields.repository.value;
     revisionError.textContent = "";
-    headButton.disabled = true;
-    headButton.textContent = "Reading HEAD…";
     summary.hidden = false;
     summary.textContent = "Reading Git checkout…";
     try {
-      const result = await api("coding/profile/revision", {checkout});
+      const result = await api("coding/profile/revision", {checkout, revision});
       if (!attached() || request!==headRequest || form.getAttribute("aria-busy")==="true" || fields.checkout.value!==checkout) return;
       fields.checkout.value = knownCheckout = result.checkout || checkout;
-      if (fields.revision.value===revision && (repin || !revision)) fields.revision.value = result.revision;
-      if (fields.repository.value===repository && (!repository || repository===inferredRepository) && result.repository) {
+      if (!useCurrentCommit && !fields.revision.value && !revision) fields.revision.value = result.revision;
+      if (fields.repository.value===repository && !repository && result.repository) {
         fields.repository.value = inferredRepository = result.repository;
       }
       if (!fields.repository.value) {
-        advanced.open = true;
-        revisionError.textContent = "Enter the repository name under Advanced settings.";
+        revisionError.textContent = "Enter the repository name as owner/repository.";
       }
+      if (fields.revision.value===revision && result.pin_message) revisionError.textContent = result.pin_message;
       results.hidden = true;
     } catch (failure) {
       if (request===headRequest) revisionError.textContent = failure.message;
     } finally {
-      if (request===headRequest || !attached()) {
-        headButton.disabled = false;
-        headButton.textContent = "Use current HEAD";
-        showRepository();
-      }
+      if (request===headRequest) showRepository();
     }
   }
   fields.checkout.onchange = ()=>inspectCheckout();
-  headButton.onclick = ()=>inspectCheckout(true);
+  headButton.onclick = ()=>{
+    updateCheckout();
+    headRequest++;
+    fields.revision.value = "";
+    useCurrentCommit = true;
+    revisionError.textContent = "";
+    error.textContent = "";
+    results.hidden = true;
+    showRepository();
+  };
+  if (fields.checkout.value && fields.revision.value) inspectCheckout();
   form.onsubmit = async event=>{
     event.preventDefault();
     event.stopPropagation();
@@ -299,10 +313,9 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
     const action = event.submitter.value;
     if (action==="save") {
       headRequest++;
-      headButton.disabled = false;
-      headButton.textContent = "Use current HEAD";
       showRepository();
     }
+    revisionError.textContent = "";
     const payload = {...Object.fromEntries(new FormData(form)), use_key:fields.use_key.checked};
     const initial = JSON.stringify(payload);
     const submit = event.submitter;
@@ -323,12 +336,16 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
         if (initial !== JSON.stringify(current)) return;
         results.hidden = false;
         showChecks(form.querySelector("#worker-check-list"), result.checks);
-        results.scrollIntoView({block:"nearest"});
+        const pin = result.checks.find(check=>check.label==="Pinned Git commit");
+        if (pin) revisionError.textContent = pin.ready ? "" : pin.detail;
+        (pin && !pin.ready ? revisionError : results).scrollIntoView({block:"nearest"});
       } else {
         profile = result;
         for (const field of ["checkout","repository","revision"]) fields[field].value = profile.settings[field];
         knownCheckout = fields.checkout.value;
         inferredRepository = fields.repository.value;
+        useCurrentCommit = false;
+        revisionError.textContent = "";
         if (fields.api_key.value === payload.api_key) fields.api_key.value = "";
         showKeyField();
         showStatus();
@@ -337,8 +354,9 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
       }
     } catch (failure) {
       if (attached()) {
-        error.textContent = failure.message;
-        error.scrollIntoView({block:"nearest"});
+        const message = failure.field==="checkout" ? revisionError : error;
+        message.textContent = failure.message;
+        message.scrollIntoView({block:"nearest"});
       }
     } finally {
       form.removeAttribute("aria-busy");

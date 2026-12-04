@@ -9,7 +9,7 @@ from intake.store import db
 from .sessions import lease_matches
 
 
-PROVIDERS = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot"}
+PROVIDERS = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot (VS Code)", "copilot-cli":"GitHub Copilot CLI"}
 
 
 def configure(profile):
@@ -17,7 +17,7 @@ def configure(profile):
     if not isinstance(sub, dict) or set(sub) != {"provider", "owner"}:
         raise ValueError("A subscription needs a provider and a Flywheel owner")
     if sub["provider"] not in PROVIDERS:
-        raise ValueError("Choose chatgpt or copilot. Use Claude Code interactively for a personal Claude plan.")
+        raise ValueError("Choose chatgpt, copilot or copilot-cli. Use Claude Code interactively for a personal Claude plan.")
     if not isinstance(sub["owner"], str) or not re.fullmatch(r"[\w.@-]{1,128}", sub["owner"]):
         raise ValueError("Choose the local Flywheel worker owner")
     if any(k in profile for k in ("key_env", "base_url")) or profile.get("network", "none") != "none":

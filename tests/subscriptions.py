@@ -125,7 +125,14 @@ with urllib.request.urlopen(urllib.request.Request(url + '/chat/completions', da
             view = console.route("GET",route,{},developer,local=True)
             self.assertIn(dict(provider="copilot", model="selected"),view["connections"])
             self.assertEqual(console.route("GET",route,{},developer)["connections"],[])
-            payload = dict(checkout=str(self.home), repository="acme/test", revision="a"*40,
+            checkout = self.home / "checkout"
+            checkout.mkdir()
+            git = ["git", "-C", str(checkout)]
+            subprocess.run([*git, "init", "-q"], check=True)
+            subprocess.run([*git, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "commit", "-q", "--allow-empty", "-m", "fixture"], check=True)
+            revision = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            payload = dict(checkout=str(checkout), repository="acme/test", revision=revision,
                            model_source="copilot", model="browser-input", base_url="http://unused/v1")
             with patch.object(console,"run_check",return_value=True):
                 with self.assertRaisesRegex(ValueError,"Connect this subscription"):
@@ -140,6 +147,15 @@ with urllib.request.urlopen(urllib.request.Request(url + '/chat/completions', da
             self.assertNotIn("base_url",saved)
             self.assertNotIn("network",saved)
             self.assertEqual(load_profile(profile_path)["model"],"selected")
+            cli_record = config / "copilot-cli.json"
+            cli_record.write_bytes(record.read_bytes())
+            cli_record.chmod(0o600)
+            with patch.object(console,"run_check",return_value=True):
+                result = console.route("POST",route,dict(payload,model_source="copilot-cli"),developer,local=True)
+            self.assertEqual(result["model_source"],"copilot-cli")
+            cli_profile = load_profile(profile_path)
+            self.assertEqual(cli_profile["subscription"],dict(provider="copilot-cli", owner="developer"))
+            self.assertEqual(cli_profile["network"],"none")
             with self.assertRaises(ValueError):
                 check_connection("copilot","other-model")
             entry,args = hermes_command(self.profile,[])
