@@ -1,6 +1,7 @@
 """Operator-owned HTTP adapter examples. Only explicitly enabled routes run."""
 
 import argparse
+import hashlib
 import hmac
 import json
 import os
@@ -10,28 +11,54 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
-def browser_artifact(job):
+def browser_page():
+    """Read the single-page journey from the exact operator-selected revision."""
+    checkout = os.environ.get("FLYWHEEL_BROWSER_CHECKOUT")
+    if checkout:
+        git = ["git", "-C", checkout]
+        ref = os.environ.get("FLYWHEEL_BROWSER_REF", "HEAD")
+        revision = subprocess.check_output(
+            [*git, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+            text=True, timeout=10).strip()
+        html = subprocess.check_output([*git, "show", revision + ":examples/acceptance.html"], timeout=10)
+    else:
+        html = Path(__file__).with_name("acceptance.html").read_bytes()
+        revision = "sha256:" + hashlib.sha256(html).hexdigest()
+    return revision, html
+
+
+def browser_artifact(job, database=None):
     from playwright.sync_api import sync_playwright
 
-    fixture = Path(__file__).with_name("acceptance.html")
+    revision, html = browser_page()
+    viewport = {"width": 960, "height": 640}
+    url = "https://flywheel.invalid/acceptance"
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(
-            executable_path=os.environ.get("FLYWHEEL_CHROMIUM")
-        )
-        page = browser.new_page()
-        page.goto(fixture.as_uri(), timeout=10000)
+        browser = pw.chromium.launch(executable_path=os.environ.get("FLYWHEEL_CHROMIUM"))
+        page = browser.new_page(viewport=viewport, device_scale_factor=1, service_workers="block")
+        page.route("**/*", lambda route: route.fulfill(body=html, content_type="text/html")
+                   if route.request.url == url else route.abort())
+        page.goto(url, timeout=10000)
         page.get_by_label("Release name").fill("Flywheel preview")
         page.get_by_role("button", name="Prepare release").click()
         result = page.get_by_role("status").inner_text()
         if result != "Flywheel preview is ready for review.":
             raise ValueError("The acceptance journey failed")
         title = page.title()
+        png = page.screenshot(animations="disabled") if database else None
         browser.close()
-    return {
+    artifact = {
         "label": "Browser acceptance evidence",
         "body": f"Page title: {title}\nAction: submitted the release form.\nExpected result: Flywheel preview is ready for review.\nObserved result: {result}\nAttempt: {job['attempt']}",
         "url": None,
     }
+    if database:
+        from runner.browser_captures import save
+        artifact["verification_id"] = save(database, job, {
+            "revision": revision, "journey": "release-preparation/v1",
+            "step": "submitted", "viewport": viewport,
+        }, png)
+    return artifact
 
 
 CLI_COMMANDS = {
@@ -97,15 +124,17 @@ class Handler(BaseHTTPRequestHandler):
                         if self.server.session_db:
                             from enterprise.policy import authorize_worker
                             authorize_worker(self.server.session_db,job["run_id"],self.server.coding_profile)
-                        if route=="hermes-pr-review":
-                            from runner.pr_review import review_job
-                            return review_job(self.server.session_db,self.server.coding_profile,job)
-                        from runner.sessions import WorkerSession
-                        session = None
-                        if self.server.session_db:
-                            session = WorkerSession.for_job(self.server.session_db, job, self.server.publication_base,
-                                                            self.server.coding_profile["repository"])
-                        return coding_artifact(self.server.coding_profile, job, session)
+                        from runner.activity import execution_context
+                        with execution_context(self.server.session_db,job,self.server.coding_profile) as profile:
+                            if route=="hermes-pr-review":
+                                from runner.pr_review import review_job
+                                return review_job(self.server.session_db,profile,job)
+                            from runner.sessions import WorkerSession
+                            session = None
+                            if self.server.session_db:
+                                session = WorkerSession.for_job(self.server.session_db,job,self.server.publication_base,
+                                                                profile["repository"])
+                            return coding_artifact(profile,job,session)
                     artifact = self.server.coding_jobs.execute(
                         self.headers.get("Idempotency-Key"), job,
                         work,
@@ -113,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
                 except CodingError as error:
                     return self.reply(422, {"error": str(error)})
             elif route == "browser":
-                artifact = browser_artifact(job)
+                artifact = browser_artifact(job, self.server.session_db)
             else:
                 artifact = cli_artifact(route, job, self.server.hermes_model)
             return self.reply(200, {"artifact": artifact})
@@ -142,16 +171,16 @@ if __name__ == "__main__":
             "Set FLYWHEEL_SHIM_TOKEN to a random credential of 24 or more characters"
         )
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.session_db = args.session_db
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     if set(args.enable) & {"hermes-coding","hermes-pr-review"}:
         if not args.coding_profile:
             parser.error("--enable hermes-coding requires --coding-profile")
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from runner.hermes_coding import CodingJobs, load_profile
         state = Path(__file__).resolve().parents[1] / ".flywheel"
         if not args.receipt_db:
             state.mkdir(mode=0o700, exist_ok=True)
         server.publication_base = args.publication_base
-        server.session_db = args.session_db
         server.coding_jobs = CodingJobs(args.receipt_db or state / "hermes-coding.sqlite")
         server.coding_profile = load_profile(args.coding_profile, args.subscription_profile)
     server.hermes_model = args.hermes_model

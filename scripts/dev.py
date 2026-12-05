@@ -49,38 +49,37 @@ def resolve_hermes(runtimes, mode, model, overrides):
 @contextmanager
 def copilot_cli(preferred):
     directory = ROOT / "desktop" / "copilot-cli"
-    executable = shutil.which("copilot")
-    if not executable:
-        raise SystemExit("Install GitHub Copilot CLI, run copilot login, then start Flywheel with --copilot-cli")
     node = shutil.which("node")
     if not node:
         raise SystemExit("Install Node.js 22.12 or newer to use --copilot-cli")
-    if not (directory / "node_modules" / "@microsoft" / "copilot-sdk" / "package.json").exists():
-        npm = shutil.which("npm")
-        if not npm:
-            raise SystemExit("Install npm to set up the Copilot CLI connection")
-        # Stdio uses the installed CLI. The SDK's optional native runtime and FFI build are unnecessary.
-        subprocess.run([npm, "ci", "--omit=optional", "--ignore-scripts", "--no-audit", "--no-fund"],
-                       cwd=directory, check=True)
     env = {k:v for k,v in os.environ.items() if k in ("PATH", "HOME", "USERPROFILE", "USER", "LOGNAME",
            "APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "TMPDIR", "LANG", "COPILOT_HOME",
            "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
            "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE")}
-    process = subprocess.Popen([node, str(directory / "connect.mjs"), executable, preferred], cwd=directory,
-                               env=env, stdout=subprocess.PIPE, text=True)
-    try:
-        if process.stdout.readline().strip() != "ready":
-            raise SystemExit("Flywheel could not connect to Copilot CLI. See the connection message above.")
-        yield
-    finally:
-        process.stdout.close()
-        if process.poll() is None:
-            process.terminate()
+    for attempt in range(2):
+        with subprocess.Popen([node, str(directory / "connect.mjs"), preferred], cwd=directory,
+                              env=env, stdout=subprocess.PIPE, text=True) as process:
             try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+                status = process.stdout.readline().strip()
+                if status == "ready":
+                    yield
+                    return
+                if status != "install-runtime":
+                    raise SystemExit("Flywheel could not connect to Copilot CLI. See the connection message above.")
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+        if attempt:
+            raise SystemExit("npm did not install the Copilot runtime for this platform. Check npm registry access and available disk space.")
+        npm = shutil.which("npm")
+        if not npm:
+            raise SystemExit("Install npm to set up the Copilot CLI connection")
+        print("Installing Flywheel's matching Copilot SDK and runtime…", file=sys.stderr, flush=True)
+        subprocess.run([npm, "ci", "--include=optional", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=directory, check=True)
 
 
 def main():
@@ -356,6 +355,8 @@ def launch(args, parser):
     def start(command, **env):
         procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
+    from memory import metrics
+    metrics_db = metrics.workspace_journal(STATE/"hub.sqlite")
     hub_memory = {}
     memory_proc = None
     if args.workflow_memory:
@@ -374,6 +375,7 @@ def launch(args, parser):
                       "FLYWHEEL_MEMORY_URL": f"http://127.0.0.1:{memory_port}"}
         memory_env = {k: os.environ[k] for k in (*required, "FLYWHEEL_EMBEDDINGS_KEY") if k in os.environ}
         memory_env.update({k:v for k,v in control_env.items() if k.startswith("FLYWHEEL_ORCHESTRATION_")})
+        memory_env[metrics.ENV] = str(metrics_db)
         memory_env.update(common, FLYWHEEL_MEMORY_TOKEN=hub_memory["FLYWHEEL_MEMORY_TOKEN"])
         memory_command = [sys.executable, "-m", "memory.service", "--hub-db", str(STATE/"hub.sqlite"),
                           "--port", str(memory_port)]
@@ -387,9 +389,11 @@ def launch(args, parser):
             command = [sys.executable, str(ROOT / "examples/shim.py"), "--port", str(args.adapter_port)]
             for route in shim_routes:
                 command.extend(["--enable", route])
+            if coding_profile or args.with_browser:
+                command.extend(["--session-db", str(STATE/"hub.sqlite")])
             if coding_profile:
                 command.extend(["--coding-profile", str(coding_file.resolve()),
-                                "--session-db", str(STATE/"hub.sqlite"), "--receipt-db", str(STATE/"hermes-coding.sqlite")])
+                                "--receipt-db", str(STATE/"hermes-coding.sqlite")])
                 if personal:
                     command.extend(["--subscription-profile", *personal])
                 if coding.publisher:
@@ -406,6 +410,8 @@ def launch(args, parser):
                     fixture_env[name] = saved_key or os.environ[name]
             else:
                 fixture_env = {k:v for k,v in os.environ.items() if k not in control_env and not k.startswith(("FLYWHEEL_MEMORY_", "FLYWHEEL_EMBEDDINGS_", "FLYWHEEL_PUBLISH", "FLYWHEEL_PUBLICATION", "FLYWHEEL_IDENTITY", "FLYWHEEL_INTAKE_TOKENS", "FLYWHEEL_WORKER_GRANT"))}
+            fixture_env.pop("FLYWHEEL_EXTENSION_GITHUB_TOKEN",None)
+            fixture_env.pop(metrics.ENV,None)
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
             if coding.publisher:
@@ -449,6 +455,7 @@ def launch(args, parser):
                        connection_file=None if deployment else STATE/"intake-credentials.json")
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
             servers.append(gateway(port,backend,intake,coding,identity,organization,
+                                   metrics_db=metrics_db,memory_service=hub_memory,
                                    local_worker_setup=editable_worker and port==args.local_port))
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         if deployment and deployment.get("auto_reviewer"):

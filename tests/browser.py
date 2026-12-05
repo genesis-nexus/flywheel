@@ -1,6 +1,7 @@
 """Browser regressions for the paired consoles and the standalone preview."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 
 def verify(project_root, local, hub, tokens):
     with sync_playwright() as playwright, tempfile.TemporaryDirectory() as tmp:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.environ.get("FLYWHEEL_CHROMIUM"))
         editor = browser.new_page(viewport={"width": 1440, "height": 900})
         reviewer = browser.new_page()
         errors = []
@@ -108,7 +109,7 @@ def verify(project_root, local, hub, tokens):
         expect(editor.locator("details.artifact").first).to_contain_text("Public pull request")
         editor.get_by_role("button", name="Close dialog").click()
         editor.get_by_role("button", name="Workflows", exact=True).click()
-        editor.get_by_role("button", name="Approvals", exact=True).click()
+        editor.locator("button[data-page=Approvals]").click()
         editor.get_by_role("button", name="Review outcome").first.click()
         expect(editor.locator(".review-comparison")).to_have_count(0)
         editor.get_by_label("Reviewer note").fill("Include the release checklist")

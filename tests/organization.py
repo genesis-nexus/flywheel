@@ -190,6 +190,9 @@ class Corporate(unittest.TestCase):
             binary=files/"fixture-hub"
             binary.write_text("#!"+sys.executable+"\n"+"""import os,json
 from http.server import BaseHTTPRequestHandler,HTTPServer
+import sys,time
+if sys.argv[1]=="runtime":
+    while True: time.sleep(60)
 class Hub(BaseHTTPRequestHandler):
     def log_message(self,*args):pass
     def do_GET(self):
@@ -197,7 +200,7 @@ class Hub(BaseHTTPRequestHandler):
         if self.path=="/api/state":
             users=json.load(open(os.environ["FLYWHEEL_CONFIG"]))["users"]
             user=next(u for u in users if self.headers["Authorization"]=="Bearer "+u["token"])
-            response={"user":{"id":user["id"]}}
+            response={"user":{"id":user["id"],"role":user["role"]}}
         self.send_response(200);self.end_headers();self.wfile.write(json.dumps(response).encode())
 host,port=os.environ["FLYWHEEL_BIND"].split(":")
 HTTPServer((host,int(port)),Hub).serve_forever()
@@ -217,6 +220,8 @@ HTTPServer((host,int(port)),Hub).serve_forever()
                     with urlopen(Request(origin+"/api/state",headers={"Authorization":"Bearer "+self.token("operator")}),timeout=2) as res:
                         return json.load(res)
                 self.assertEqual(wait(state)["user"]["id"],"operator")
+                with urlopen(Request(origin+"/api/extensions",headers={"Authorization":"Bearer "+self.token("operator")})) as res:
+                    self.assertEqual(json.load(res),[])
                 with urlopen(Request(origin+"/api/org/profiles",headers={"X-Forwarded-Access-Token":self.token("operator")})) as res:
                     self.assertTrue(json.load(res)["active"])
                 with self.assertRaises(HTTPError) as blocked:urlopen(origin+"/api/state")

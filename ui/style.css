@@ -1698,6 +1698,21 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
 .hub-toolbar, .hub-card-foot {justify-content:space-between;flex-wrap:wrap;}
 .hub-toolbar {margin:0 0 20px;}
 .hub-actions {flex-wrap:wrap;}
+.extension-catalog form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;align-items:end;margin:0 0 16px;}
+.extension-catalog .hub-card-head {grid-column:1/-1;}
+.extension-catalog label {margin:0;}
+.extension-catalog [hidden] {display:none;}
+.extension-catalog .hub-card a {overflow-wrap:anywhere;}
+.extension-catalog .hub-card button {display:block;margin-top:10px;}
+#metrics-view section {margin:20px 0 28px;}
+#metrics-view h3 {margin-bottom:12px;}
+#metrics-view [data-status] {color:var(--muted);}
+.metrics-scroll {max-width:100%;overflow-x:auto;}
+.metrics-scroll table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;}
+.metrics-scroll th,.metrics-scroll td {padding:9px 12px;text-align:left;border-bottom:1px solid var(--border);white-space:nowrap;}
+.metrics-scroll th {color:var(--muted);font-size:var(--type-meta);}
+.usage-coverage {width:100%;height:10px;margin-bottom:12px;accent-color:var(--accent);}
+[data-run-activity] li {overflow-wrap:anywhere;}
 .hub-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:16px;}
 .hub-card {min-width:0;border:1px solid var(--border);border-radius:10px;background:var(--raised);padding:20px;}
 .hub-card-head h3 {overflow-wrap:anywhere;}
@@ -1924,3 +1939,8 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
 #coding-session p { overflow-wrap: anywhere; }
 .coding-activity { padding-left: 1.5rem; color: var(--muted); }
 #coding-session [hidden] { display: none; }
+
+.capture-review > [aria-live] { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 1rem; }
+.capture-review figure { margin: 0; min-width: 0; }
+.capture-review figcaption { margin-block: .5rem; overflow-wrap: anywhere; }
+.capture-review img { width: 100%; height: auto; border: 1px solid currentColor; }

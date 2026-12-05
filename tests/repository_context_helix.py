@@ -82,6 +82,20 @@ class HelixTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "generation"):
                 build_helix(changed, self.helix)
 
+    def test_native_index_and_query_metrics(self):
+        from memory import metrics
+        journal=self.base/"metrics.sqlite"
+        metrics.initialize(journal)
+        with patch.dict("os.environ",{metrics.ENV:str(journal)}):
+            build_helix(self.snap,self.helix)
+            output=retrieve(self.snap,"D","weekday",index=self.helix)
+            data=metrics.report(journal,self.grant.owner,24)
+        self.assertEqual(output["used"],"D")
+        self.assertEqual(data["indexes"][0]["nodes"],len(export_graph(self.snap)["nodes"]))
+        self.assertGreater(data["indexes"][0]["index_bytes"],0)
+        lookup=next(row for row in data["operations"] if row["operation"]=="lookup")
+        self.assertEqual((lookup["backend"],lookup["hits"],lookup["fallbacks"]),("helix",1,0))
+
     def test_superseded_generation_with_active_reader(self):
         build_helix(self.snap, self.helix)
         newer = open_snapshot(self.repo, replace(self.grant, sha=self.ids["fixed_sha"]))

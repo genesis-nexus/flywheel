@@ -13,6 +13,26 @@ const call = {id:'call_1',type:'function',function:{name:'read_file',arguments:'
 const body = {model:'fixture',messages:[{role:'system',content:'You are Hermes'},{role:'user',content:'Read x'},
   {role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:'call_1',content:'value'}],tools:[tool]};
 
+test('CLI model selection accepts bare Copilot IDs with optional provider metadata', async () => {
+  const {selectModel} = await import('../desktop/copilot-cli/models.mjs');
+  const catalog = [
+    {id:'untagged'},
+    {id:'blocked', policy:{state:'disabled'}},
+    {id:'custom/other'},
+    {id:'enterprise', provider:{kind:'loki'}}
+  ];
+  assert.equal(await selectModel(catalog), 'untagged');
+  catalog.push({id:'tagged', provider:{kind:'copilot'}});
+  assert.equal(await selectModel(catalog, 'tagged'), 'tagged');
+  assert.equal(await selectModel(catalog, 'untagged'), 'untagged');
+  for (const id of ['blocked', 'custom/other', 'enterprise']) {
+    await assert.rejects(selectModel(catalog, id), /unavailable.*untagged, tagged$/);
+  }
+  await assert.rejects(selectModel([]), /empty model catalog.*\/model/);
+  await assert.rejects(selectModel([{id:'custom/other'}]), /other providers/);
+  await assert.rejects(selectModel([{id:'blocked', policy:{state:'disabled'}}]), /disabled by policy/);
+});
+
 test('CLI completions return tool calls to Hermes with host tools disabled', async () => {
   const {complete} = await import('../desktop/copilot-cli/completion.mjs');
   const closed = [];
@@ -51,6 +71,30 @@ test('ChatGPT replays Hermes instructions, function calls, and tool results usin
     {type:'function_call',call_id:call.id,...call.function}]}})+'\r\n\r\n';
   assert.deepEqual((await completed([Buffer.from(frame.slice(0,7)),Buffer.from(frame.slice(7))])).tool_calls,[call]);
   await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
+});
+
+test('ChatGPT usage reaches regular and opted-in streaming completions', async () => {
+  const raw={input_tokens:12,output_tokens:3,total_tokens:15,input_tokens_details:{cached_tokens:4},
+    output_tokens_details:{reasoning_tokens:1}};
+  const frame='data: '+JSON.stringify({type:'response.completed',response:{usage:raw,output:[
+    {type:'message',content:[{type:'output_text',text:'ok'}]}]}})+'\n\n';
+  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fw-usage-'));
+  let server;
+  try {
+    server=await listen(dir,'chatgpt','fixture',()=>completed([Buffer.from(frame)]));
+    const {token,port}=JSON.parse(await fs.readFile(path.join(dir,'chatgpt.json')));
+    const post=extra=>fetch('http://127.0.0.1:'+port+'/chatgpt/v1/chat/completions',{method:'POST',
+      headers:{Authorization:'Bearer '+token},body:JSON.stringify({...body,...extra})});
+    const regular=await (await post({})).json();
+    assert.equal(regular.usage.total_tokens,15);
+    assert.equal(regular.usage.prompt_tokens_details.cached_tokens,4);
+    assert.equal(regular.choices[0].message.usage,undefined);
+    const sse=await (await post({stream:true,stream_options:{include_usage:true}})).text();
+    const chunks=sse.split('\n').filter(l=>l.startsWith('data: {')).map(l=>JSON.parse(l.slice(6)));
+    assert.deepEqual(chunks.at(-1).choices,[]);
+    assert.deepEqual(chunks.at(-1).usage,regular.usage);
+    assert.doesNotMatch(await (await post({stream:true})).text(),/"usage":/);
+  } finally {await server?.stop();await fs.rm(dir,{recursive:true,force:true});}
 });
 
 test('Copilot passes tool definitions and results through the public language-model API', async () => {

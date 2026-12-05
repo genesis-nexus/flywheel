@@ -157,7 +157,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                     )
                 }
                 _ if matches!(adapter, Adapter::HermesCoding { .. })
-                    || j.adapter == "hermes-pr-review" =>
+                    || matches!(j.adapter.as_str(), "hermes-pr-review" | "browser") =>
                 {
                     (
                         endpoint(address)?,

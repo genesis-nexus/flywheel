@@ -491,6 +491,9 @@ def main():
                 from browser import verify
 
                 verify(ROOT, local, hub, tokens)
+                from browser_rework import pilot
+                with tempfile.TemporaryDirectory() as checkout:
+                    pilot(Path(checkout))
             print(
                 "PASS · paired execution, permissions, revision, duplicate decisions, restart, model + HTTP adapters, budgets, Fargate worker contract"
             )

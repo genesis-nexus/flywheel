@@ -1,5 +1,7 @@
+import { extensionCatalog, activityPanel, mountActivity } from "./assets/extensions.js";
 import { codingAvailable, mountCoding, mountSetup, mountWorkerConfig } from "./assets/coding.js";
 import { pickFolder } from "./assets/folder-picker.js";
+import { mountMetrics } from "./assets/metrics.js";
 import { mountHub } from "./assets/hub.js";
 import { mountDesigner } from "./assets/designer.js";
 import { mountOutcomes, readOutcomeRoute, buildEvidence } from "./assets/outcomes.js";
@@ -60,6 +62,7 @@ const pages = {
   "Agent Hub": "layers",
   Approvals: "review",
   Evaluation: "eval",
+  Metrics: "eval",
 };
 const states = {
   queued: "Queued",
@@ -205,7 +208,7 @@ function shell() {
   reminder();
   const nav = $("nav");
   const html = state
-    ? Object.entries(pages)
+    ? Object.entries(pages).filter(([name])=>name!=="Metrics" || document.querySelector('meta[name="flywheel-extensions"]'))
         .map(
           ([name, glyph]) =>
             `<button type="button" data-page="${name}" ${name === page ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${name}</span>${name === "Approvals" && inbox().length ? `<b>${inbox().length}</b>` : ""}</button>`,
@@ -432,6 +435,7 @@ function render(animate = false) {
   const restoreFilter = active?.id === "filter";
   const restoreTemplate = active?.dataset.template;
   shell();
+  if (page === "Metrics" && v.querySelector("#metrics-view")) return;
   if (page === "Agent Hub" && v.querySelector("#agent-hub")) return;
   refreshOutcomes = null;
   v.innerHTML =
@@ -448,8 +452,9 @@ function render(animate = false) {
             ? heading("Outcomes", "Find pull requests and artifacts by repository, then inspect the run that produced them.") + '<div id="outcome-view"><p class="loading">Loading outcomes…</p></div>'
             : page === "Agent Hub"
               ? heading("Agent Hub", "Manage the prompts and skills available to workflow authors.") + '<div id="agent-hub" aria-label="Agent Hub resources">Loading resources…</div>'
-              : evaluationsView();
-  if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart()});
+              : page === "Metrics" ? heading("Metrics","Memory retrieval, repository context and agent usage.") + '<div id="metrics-view"></div>' : evaluationsView();
+  if (page === "Metrics") mountMetrics($("#metrics-view"),{api,esc,mountActivity});
+  if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart(), admin:state.user.role==="admin", extensionCatalog});
   if (page === "Outcomes") {
     refreshOutcomes = mountOutcomes($("#outcome-view"), {api, esc, icon, stamp, inspect: inspectOutcome});
   }
@@ -646,8 +651,51 @@ function evidence(r) {
     )
     .join("");
 }
-function reviewComparison(previous, attempt, evidence, grade) {
-  if (!previous || previous.attempt >= attempt) return "";
+function captureControls(runId, previous, attempt, evidence) {
+  const captures = items => new Map((items || []).filter(e =>
+    /^browser-v1-[a-f0-9]{64}$/.test(e.artifact.verification_id || "")
+  ).map(e => [e.step, e.artifact.verification_id]));
+  const before = captures(previous?.evidence), after = captures(evidence);
+  return [...new Set([...before.keys(), ...after.keys()])].map(step =>
+    `<section class="capture-review"><button type="button" class="secondary" data-browser-captures
+      data-run="${esc(runId)}" data-before="${esc(before.get(step))}" data-after="${esc(after.get(step))}"
+      data-prior="${esc(previous?.attempt)}" data-current="${esc(attempt)}">View browser evidence · step ${step + 1}</button>
+      <div aria-live="polite"></div></section>`).join("");
+}
+
+document.addEventListener("click", async event => {
+  const button = event.target.closest("[data-browser-captures]");
+  if (!button || button.disabled) return;
+  const result = button.nextElementSibling;
+  const {run, before, after, prior, current} = button.dataset;
+  const read = key => key ? api("browser-captures/" + encodeURIComponent(run) + "/" + key) : null;
+  button.disabled = true;
+  result.textContent = "Loading browser evidence…";
+  try {
+    const [previous, latest] = await Promise.all([read(before), read(after)]);
+    const figure = (capture, n) => {
+      if (!capture) return `<p>Attempt ${esc(n)} has no capture for this step.</p>`;
+      const size = capture.viewport;
+      return `<figure><figcaption>Attempt ${esc(n)} · ${esc(capture.journey)} / ${esc(capture.step)}
+        · ${esc(size.width)} × ${esc(size.height)}<br>Revision <code>${esc(capture.revision)}</code></figcaption>
+        <img src="data:image/png;base64,${esc(capture.png)}" alt="Browser capture for attempt ${esc(n)}"></figure>`;
+    };
+    const matched = !previous || !latest || (previous.journey === latest.journey && previous.step === latest.step
+      && previous.viewport.width === latest.viewport.width && previous.viewport.height === latest.viewport.height);
+    if (matched) {
+      result.innerHTML = (prior ? figure(previous, prior) : "") + figure(latest, current);
+    } else {
+      result.innerHTML = "<p>The journey, capture step or viewport changed. Showing the current capture.</p>" + figure(latest, current);
+    }
+    button.hidden = true;
+  } catch (error) {
+    result.textContent = error.message;
+    button.disabled = false;
+  }
+});
+function reviewComparison(previous, attempt, evidence, grade, runId) {
+  const photos = captureControls(runId, previous, attempt, evidence);
+  if (!previous || previous.attempt >= attempt) return photos;
   const before = new Map(previous.evidence.map(e => [e.step, e.artifact]));
   const after = new Map(evidence.map(e => [e.step, e.artifact]));
   const steps = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => a - b);
@@ -691,15 +739,16 @@ function reviewComparison(previous, attempt, evidence, grade) {
   return `<section class="review-comparison"><h3>What changed since the last review?</h3>
     <p>Attempt ${previous.attempt} → ${attempt}</p><h4>Requested changes</h4>
     <pre>${esc(previous.note)}</pre>${grades}
-    ${checkChanges.map(text => `<p>${esc(text)}</p>`).join("")}${changes}</section>`;
+    ${checkChanges.map(text => `<p>${esc(text)}</p>`).join("")}${changes}${photos}</section>`;
 }
 function ownerReviewComparison(r) {
   const request = r.revision_request;
-  if (!request || request.cursor !== r.cursor || r.status !== "review") return "";
+  if (!request || request.cursor !== r.cursor || r.status !== "review")
+    return captureControls(r.id, null, r.attempt, r.artifacts.filter(e => e.attempt === r.attempt));
   const artifacts = attempt => r.artifacts.filter(e => e.attempt === attempt);
   const grade = attempt => r.grades.filter(g => g.attempt === attempt).at(-1);
   return reviewComparison({...request, evidence:artifacts(request.attempt), grade:grade(request.attempt)},
-    r.attempt, artifacts(r.attempt), grade(r.attempt));
+    r.attempt, artifacts(r.attempt), grade(r.attempt), r.id);
 }
 function reviewForm(r, saved) {
   return `<form id="decision" data-id="${esc(r.id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`;
@@ -715,11 +764,12 @@ function approval(id) {
   }
   const grade = a.grade;
   modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
-    ${reviewComparison(a.previous_review, a.attempt, a.evidence, grade)}
+    ${reviewComparison(a.previous_review, a.attempt, a.evidence, grade, a.id)}
     ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
-    ${reviewForm(a, "")}</div>`, "approval");
+    ${activityPanel(a)}${reviewForm(a, "")}</div>`, "approval");
+  mountActivity($("[data-run-activity]"),a,api,esc);
   if ($("#coding-session")) disposeCoding = mountCoding($("#coding-session"), a, api, refresh);
 }
 let disposeCoding;
@@ -757,11 +807,12 @@ function detail(id, force = false, supplied = null) {
       .join("")}</dl>
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     ${ownerReviewComparison(r)}
-    <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
+    ${activityPanel(r)}<section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
     "run",
   );
+  mountActivity($("[data-run-activity]"),r,api,esc);
   const exportBrief = $("#export-claude-brief");
   if (exportBrief) exportBrief.onclick = () => {
     const last = r.artifacts.at(-1);
