@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -379,8 +380,20 @@ def main():
                 len(v["artifacts"]) == 2
                 and "Include release evidence" in v["artifacts"][1]["artifact"]["body"]
             )
+            event_index = next(i for i, e in enumerate(v["events"]) if e["message"] == "Revise — Include release evidence")
+            promoted = dict(draft, review_source={"run_id":r["id"], "event_index":event_index})
+            api(hub, "/api/resources", tokens["editor"], promoted, 409)
             review(r, "approve", status=409)
             assert review(v, "approve", base=local)["status"] == "completed"
+            api(local, "/api/resources", tokens["stranger"], promoted, 409)
+            api(hub, "/api/resources", tokens["editor"], dict(promoted, review_source={"run_id":r["id"], "event_index":0}), 409)
+            revision = api(local, "/api/resources", tokens["editor"], promoted)["revision"]
+            with sqlite3.connect(root / "db") as conn:
+                assert conn.execute("SELECT run_id,event_index FROM resource_review_sources WHERE revision=?",
+                                    (revision,)).fetchone() == (r["id"], event_index)
+                assert conn.execute("SELECT count(*) FROM resources WHERE name=?", (draft["name"],)).fetchone()[0] == 4
+            published = next(row for row in api(hub, "/api/resources", tokens["viewer"]) if row["revision"] == revision)
+            assert "review_source" not in published and r["id"] not in json.dumps(published)
             central.terminate()
             central.wait()
             central = start("hub", FLYWHEEL_BIND=f"127.0.0.1:{hub_port}")
@@ -481,7 +494,7 @@ def main():
             if os.environ.get("FLYWHEEL_BROWSER_TEST") == "1":
                 from browser import verify
 
-                verify(ROOT, local, hub, tokens)
+                verify(ROOT, local, hub, tokens, promoted["review_source"]["run_id"])
             print(
                 "PASS · paired execution, permissions, revision, duplicate decisions, restart, model + HTTP adapters, budgets, Fargate worker contract"
             )

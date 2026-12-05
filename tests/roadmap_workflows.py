@@ -1,6 +1,7 @@
 """Admission, review, corpus integrity and matched benchmark gates."""
 import json
 import hmac
+import io
 import hashlib
 import uuid
 from pathlib import Path
@@ -8,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
@@ -18,7 +19,7 @@ from intake.service import Intake
 from intake.store import db
 from runner.publisher import Publisher
 from runner.sessions import initialize
-from runner.pr_review import changed_lines, report, review_job
+from runner.pr_review import changed_lines, infer, report, review_job
 from runner.hermes_coding import CodingError
 
 
@@ -49,7 +50,11 @@ class Reviews(unittest.TestCase):
         return self.pr.copy()
 
     def test_new_head_is_admitted_once_with_immutable_evidence(self):
-        sid=self.intake.create("dev",self.spec,False)["id"]
+        pins = [{"revision":"skill-review-v1", "delivery":"on_demand"}]
+        sid=self.intake.create("dev",dict(self.spec, review_skills=pins),False)["id"]
+        with db(self.db) as c:
+            c.execute("""INSERT INTO resources VALUES
+                ('changed','skill-review',2,'skill','New checklist','Changed after admission',0,'dev')""")
         self.assertFalse(self.intake.state("dev")["runs"])
         self.pr["head"]={"sha":"d"*40}
         self.intake.pull("dev",sid);self.intake.pull("dev",sid)
@@ -62,15 +67,63 @@ class Reviews(unittest.TestCase):
             c.execute("INSERT INTO runs VALUES('run1','dev','rev','central','running',1,0,?)",(json.dumps(snap),))
         self.pr["head"]={"sha":"e"*40}
         def reviewer(profile,evidence,feedback):
+            self.assertEqual(profile["review_skills"][0]["revision"], "skill-review-v1")
+            self.assertNotIn("Changed after admission", profile["review_skills"][0]["body"])
+            self.assertEqual(profile["workflow_instruction"], "Mandatory review policy")
             self.assertEqual(evidence["head"],"d"*40)
             return {"findings":[{"file":"minutes.py","line":2,"regression":"Returns zero for nonzero input."}]}
-        job=dict(run_id="run1",lease_id="lease1",attempt=1)
+        job=dict(run_id="run1",lease_id="lease1",attempt=1,instruction="Mandatory review policy")
         result=review_job(self.db,{"repository":"acme/repo"},job,reviewer)
         self.assertEqual(json.loads(result["body"])["head"],"d"*40)
+        self.assertEqual(json.loads(result["body"])["review_skills"], pins)
         with self.assertRaises(CodingError):
             review_job(self.db,{"repository":"elsewhere/repo"},job,reviewer)
         with self.assertRaises(CodingError):
             review_job(self.db,{"repository":"acme/repo"},dict(job,lease_id="stale"),reviewer)
+
+    def test_invalid_pins_rejected_before_fetch(self):
+        good = {"revision":"skill-review-v1", "delivery":"always"}
+        for pins in (None, [good, good], [good] * 9, [dict(good, delivery="sometimes")],
+                     [dict(good, revision="absent")], [dict(good, revision="prompt-evidence-v1")]):
+            with self.subTest(pins=pins), self.assertRaises(ValueError):
+                self.intake.create("dev", dict(self.spec, review_skills=pins), True)
+        self.assertFalse(self.reads)
+
+    def test_prompt_and_read_only_skill_delivery(self):
+        profile = dict(network="none", model="fixture", base_url="http://fixture",
+                       hermes_image="fixture", workflow_instruction="Mandatory review policy")
+        always = dict(revision="one", name="Policy", delivery="always", body="Always check the contract.")
+        optional = dict(revision="two", name="Dates", delivery="on_demand", body="Check UTC rollover.")
+        for skills in ([], [always], [always, optional]):
+            def launch(command, *, stdin, **kwargs):
+                prompt = json.load(stdin)
+                self.assertEqual(prompt["workflow_instruction"], profile["workflow_instruction"])
+                self.assertEqual(prompt["reviewer_feedback"], "Retry the dates")
+                self.assertEqual(command[command.index("--max-turns")+1], "6" if optional in skills else "1")
+                catalogue = prompt.get("skills", [])
+                self.assertEqual(len(catalogue), len(skills))
+                if always in skills:
+                    self.assertEqual(catalogue[0]["instructions"], always["body"])
+                self.assertNotIn(optional["body"], json.dumps(prompt))
+                if optional in skills:
+                    mount = command[command.index("--volume")+1]
+                    host, guest, mode = mount.rsplit(":", 2)
+                    self.assertEqual(mode, "ro")
+                    file = Path(host) / Path(catalogue[1]["path"]).relative_to(guest)
+                    self.assertEqual(list(Path(host).iterdir()), [file])
+                    self.assertEqual(file.read_text(), optional["body"])
+                else:
+                    self.assertNotIn("--volume", command)
+                process = MagicMock()
+                process.__enter__.return_value = process
+                process.stdout = io.BytesIO(b'{"findings":[]}')
+                process.wait.return_value = 0
+                return process
+
+            with self.subTest(skills=skills), patch("runner.pr_review.subprocess.Popen", side_effect=launch), \
+                    patch("runner.pr_review.subprocess.run"):
+                result = infer(dict(profile, review_skills=skills), {"files":[]}, "Retry the dates")
+                self.assertEqual(result, {"findings":[]})
 
     def test_signed_synchronize_wakes_only_the_review_source(self):
         initialize(self.db)

@@ -15,6 +15,7 @@ from runtime.private_files import write_private_json
 from .connections import local_profile
 from .files import extract
 from .providers import collect, digest, item, RemoteError
+from .review_skills import review_skills
 from .board import cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
@@ -84,12 +85,15 @@ class Intake:
         required = ("kind","template","reviewer","target","repository")
         if any(not isinstance(s.get(k),str) or not s[k].strip() for k in required):
             raise ValueError("Choose a source, workflow, reviewer, runner and repository")
+        pins = s.get("review_skills", []) if review_recipe else []
         s = {k:v for k,v in s.items() if k in {*required,"family","selector","ready","connection",
              "criteria_field","status_field","project_fields","filters","minutes","cap","automatic","on_change","daily","timezone"}}
         for k in ("family","selector","ready","connection"):
             s.setdefault(k,"")
         if issue_recipe:
             s["recipe"] = "pr-review" if review_recipe else "issue-to-pr"
+        if review_recipe:
+            s["review_skills"] = pins
         s["family"] = s["family"] or s["template"]
         s["minutes"] = int(s.get("minutes",15))
         s["cap"] = int(s.get("cap",10))
@@ -109,6 +113,8 @@ class Intake:
         if not any(x["id"]==s["reviewer"] and x["role"]!="viewer" for x in self.users):
             raise ValueError("Reviewer unavailable")
         with db(self.path) as c:
+            if review_recipe:
+                review_skills(c, pins, new_source=True)
             if not c.execute("SELECT 1 FROM templates WHERE id=?",(s["template"],)).fetchone():
                 raise ValueError("Workflow unavailable")
             for old, in c.execute("SELECT spec FROM intake_sources WHERE owner=?",(owner,)):
@@ -134,6 +140,8 @@ class Intake:
         with self.lock, db(self.path) as c:
             if s["kind"] != "upload" and s["connection"] in self.local_profiles and self.connection(src, c) != profile:
                 raise ValueError("The connection changed. Preview the source again.")
+            if review_recipe:
+                review_skills(c, pins, new_source=True)
             c.execute("INSERT INTO intake_sources(id,owner,spec) VALUES(?,?,?)",(id_,owner,src["spec"]))
             observe(c,src,rows)
         return {"id":id_}

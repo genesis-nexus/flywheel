@@ -33,6 +33,14 @@ python3 scripts/dev.py --intake-connections ./connections.json
 
 Only the configured owners can use a connection. Its audience must cover the run owner and assigned reviewer. Check the audience in **Preview** before enabling a source. The private network readers use only operator-specified connections. Provider secrets stay out of the run and worker processes.
 
+## Skills for Hermes pull request reviews
+
+In **Work intake → Sources**, choose **GitHub pull request review**. Under **Review skills**, select up to eight active Agent Hub skills. Use **Always include** for guidance that applies to every change. Use **Load when needed** for a specialist checklist such as date arithmetic. Hermes receives its name, revision and a file path and can read the checklist during the review. **Skip** leaves it out. The workflow instruction stays in the initial prompt in every mode.
+
+Each source pins its selected revisions. The review artifact records the revisions and delivery modes used for that run. To use a newly published revision, pause the existing source and configure a replacement with the same workflow family.
+
+After a reviewer requests changes and the run completes, an editor who owned or reviewed the run can open **Execution history → Draft skill from correction**. Choose a new or existing skill, remove ticket-specific details, and select **Publish skill revision**. Closing the draft discards it. Flywheel records the source run and correction alongside the published revision and keeps those references private.
+
 ## Scheduling and admission
 
 Under **Advanced settings**, choose a polling interval or a daily time and IANA time zone. **Preview** performs a read without creating a source. **Enable source** takes a baseline. Existing matches can be selected for backfill. Later matches enter review or launch automatically. The per-pull cap leaves excess eligible work queued. A paused source retains its history. **Pull now** refreshes observations, and the dispatcher sends admitted work only for enabled sources.

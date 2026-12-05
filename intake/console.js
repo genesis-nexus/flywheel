@@ -22,8 +22,38 @@ async function api(path, body) {
   return obj;
 }
 const intake = (action, body) => api("/api/intake/"+action, body);
+let skillsLoading = false;
+async function loadReviewSkills() {
+  const container = $("#review-skill-options");
+  if (skillsLoading || container.dataset.loaded) return;
+  skillsLoading = true;
+  container.textContent = "Loading skills…";
+  try {
+    const resources = await api("/api/resources");
+    const latest = new Map();
+    for (const row of resources) {
+      if (row.kind === "skill" && (!latest.has(row.resource_id) || row.version > latest.get(row.resource_id).version))
+        latest.set(row.resource_id, row);
+    }
+    container.innerHTML = [...latest.values()].filter(row => !row.archived).map(row =>
+      `<label>${esc(row.name)} (v${esc(row.version)})<select name="skill.${esc(row.revision)}">
+        <option value="">Skip</option><option value="always">Always include</option>
+        <option value="on_demand">Load when needed</option></select></label>`).join("") || "No active skills in Agent Hub.";
+    container.dataset.loaded = "true";
+  } catch (error) {
+    container.textContent = error.message + " ";
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.textContent = "Retry loading skills";
+    retry.onclick = loadReviewSkills;
+    container.append(retry);
+  } finally { skillsLoading = false; }
+}
 function kindChanged() {
   const k = form.elements.kind.value;
+  const skillSection = $("#review-skills");
+  skillSection.hidden = skillSection.disabled = k !== "pr_review";
+  if (!skillSection.hidden) loadReviewSkills();
   const remote = k !== "upload";
   const issueRecipe = ["issue_to_pr","pr_review"].includes(k);
   for (const name of ["repository","selector"]) form.elements[name].readOnly = issueRecipe;
@@ -213,6 +243,8 @@ function render() {
     <div class="source-entry-title"><strong>${esc(s.repository)}</strong><span data-source-status="${x.enabled?"enabled":"paused"}">${x.enabled?"Enabled":"Paused"}</span></div>
     <small>${esc(kind)} · ${esc(workflow)}</small><small>Reviewer ${esc(s.reviewer)}</small>
     ${s.kind==="upload"?"":`<small>Last success ${esc(date(x.last_ok))}</small><small>Next pull ${esc(date(x.due))}</small>`}
+    ${s.review_skills?.length ? `<details><summary>Pinned review skills (${s.review_skills.length})</summary>
+      <ul>${s.review_skills.map(pin => `<li>${esc(pin.revision)} · ${pin.delivery === "always" ? "Always include" : "Load when needed"}</li>`).join("")}</ul></details>` : ""}
     <p class="form-error">${esc(x.error)}</p>
     <div class="source-entry-actions"><button type="button" class="secondary" data-act="toggle">${x.enabled?"Pause":"Resume"}</button>
     ${s.kind==="upload"?"":'<button type="button" class="secondary" data-act="pull">Pull now</button>'}</div>
@@ -311,6 +343,13 @@ form.onsubmit=async e=>{
   const act = submit.value;
   const spec=Object.fromEntries(new FormData(form));
   const submittedFields = JSON.stringify(spec);
+  if (spec.kind === "pr_review") {
+    spec.review_skills = [];
+    for (const key of Object.keys(spec).filter(key => key.startsWith("skill."))) {
+      if (spec[key]) spec.review_skills.push({revision:key.slice("skill.".length), delivery:spec[key]});
+      delete spec[key];
+    }
+  }
   if(spec.kind==="projects")spec.project_fields=(spec.extra||"").split(",").map(v=>v.trim()).filter(Boolean);
   if(spec.kind==="dependabot" && spec.ecosystem)spec.filters={"package.ecosystem":spec.ecosystem};
   if(spec.kind==="scanning")spec.filters=Object.fromEntries(["tool","rule"].filter(k=>spec[k]).map(k=>[k,spec[k]]));

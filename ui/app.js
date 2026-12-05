@@ -570,6 +570,66 @@ function modal(title, html, kind = "form") {
   if (!d.open) d.showModal();
   syncFigures();
 }
+async function draftReviewSkill(run, index, trigger) {
+  const note = run.events[index].message.slice("Revise — ".length);
+  try {
+    const resources = await api("resources");
+    if (!trigger.isConnected || !$("#modal").open) return;
+    const latest = new Map();
+    for (const row of resources) {
+      if (row.kind === "skill" && (!latest.has(row.resource_id) || row.version > latest.get(row.resource_id).version))
+        latest.set(row.resource_id, row);
+    }
+    const skills = [...latest.values()].filter(row => !row.archived);
+    runId = null;
+    modal("Draft a skill from this correction", `<form id="draft-review-skill" class="form-section">
+      <p>From run ${esc(run.id)}, reviewed by ${esc(run.reviewer)}.</p>
+      <details><summary>Original reviewer correction</summary><p>${esc(note)}</p></details>
+      <label>Skill to publish<select name="parent"><option value="">Create a new skill</option>
+        ${skills.map(row => `<option value="${esc(row.revision)}">${esc(row.name)} (v${row.version})</option>`).join("")}</select></label>
+      <label>Name<input name="name" required maxlength="120"></label>
+      <label>Skill instructions<textarea name="body" rows="8" maxlength="4000" required></textarea></label>
+      <p class="form-description">Edit the correction into reusable guidance and remove private details. Publishing makes these instructions available to everyone in this workspace.</p>
+      <div class="form-footer"><button type="button" data-action="close" class="secondary">Discard draft</button>
+        <button class="primary" type="submit">Publish skill revision</button></div></form>`);
+    const form = $("#draft-review-skill");
+    const seed = () => {
+      const parent = skills.find(row => row.revision === form.elements.parent.value);
+      form.elements.name.value = parent?.name || "";
+      form.elements.body.value = [parent?.body, note].filter(Boolean).join("\n\n");
+    };
+    let lastParent = "";
+    form.elements.parent.onchange = () => {
+      const previous = skills.find(row => row.revision === lastParent);
+      const originalBody = [previous?.body, note].filter(Boolean).join("\n\n");
+      if ((form.elements.body.value !== originalBody || form.elements.name.value !== (previous?.name || ""))
+          && !window.confirm("Replace your draft text with the selected skill and correction?")) {
+        form.elements.parent.value = lastParent;
+        return;
+      }
+      lastParent = form.elements.parent.value;
+      seed();
+    };
+    seed();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('[type="submit"]');
+      if (button.disabled) return;
+      button.disabled = true;
+      try {
+        const {name, body, parent} = Object.fromEntries(new FormData(form));
+        await api("resources", {kind:"skill", name, body, parent:parent || null,
+          review_source:{run_id:run.id, event_index:index}});
+        if (form.isConnected) $("#modal").close();
+        notice("Skill revision published to Agent Hub.");
+      } catch (error) {
+        if (form.isConnected) $("#modal-error").textContent = error.message;
+      } finally { button.disabled = false; }
+    };
+    form.elements.parent.focus();
+  } catch (error) { if (trigger.isConnected) $("#modal-error").textContent = error.message; }
+}
+
 async function showMemory(template, lesson = null, before = null) {
   const current = token();
   const params = new URLSearchParams();
@@ -718,6 +778,7 @@ function detail(id, force = false, supplied = null) {
         : r.status === "completed"
           ? "stack"
           : "branches";
+  const canDraft = canStart() && r.status === "completed" && [r.owner, r.reviewer].includes(state.user.id);
   const review = canReview ? reviewForm(r, saved) : "";
   modal(
     r.workflow.name,
@@ -734,10 +795,12 @@ function detail(id, force = false, supplied = null) {
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     ${activityPanel(r)}<section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
-    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
+    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e, index) => `<li><strong>${esc(e.message)}</strong>${canDraft && e.actor === r.reviewer && e.message.startsWith("Revise — ") ? `<button type="button" class="subtle" data-draft-correction="${index}">Draft skill from correction</button>` : ""}<small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
     "run",
   );
   mountActivity($("[data-run-activity]"),r,api,esc);
+  for (const button of document.querySelectorAll("[data-draft-correction]"))
+    button.onclick = () => draftReviewSkill(r, Number(button.dataset.draftCorrection), button);
   const exportBrief = $("#export-claude-brief");
   if (exportBrief) exportBrief.onclick = () => {
     const last = r.artifacts.at(-1);

@@ -9,11 +9,19 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub parent: Option<String>,
+    review_source: Option<ReviewSource>,
     kind: String,
     name: String,
     body: String,
     #[serde(default)]
     archived: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReviewSource {
+    run_id: String,
+    event_index: u32,
 }
 
 impl Change {
@@ -100,6 +108,29 @@ pub fn save(store: &Store, change: Change, author: &str) -> Result<String> {
                 author
             ],
         )?;
+        if let Some(source) = change.review_source {
+            ensure!(
+                change.kind == "skill" && !change.archived,
+                "Only active skills can cite a review"
+            );
+            let event_path = format!("$.events[{}]", source.event_index);
+            let valid: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runs WHERE id=?1 AND status='completed'
+                 AND (owner=?2 OR reviewer=?2)
+                 AND json_extract(snapshot, ?3 || '.actor')=reviewer
+                 AND json_extract(snapshot, ?3 || '.message') GLOB 'Revise — ?*')",
+                params![source.run_id, author, event_path],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                valid,
+                "Choose a correction from a completed run you own or reviewed"
+            );
+            tx.execute(
+                "INSERT INTO resource_review_sources(revision,run_id,event_index) VALUES(?,?,?)",
+                params![revision, source.run_id, source.event_index],
+            )?;
+        }
         Ok(revision)
     })
 }

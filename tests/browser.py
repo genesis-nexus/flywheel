@@ -1,6 +1,7 @@
 """Browser regressions for the paired consoles and the standalone preview."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -9,9 +10,9 @@ import tempfile
 from playwright.sync_api import expect, sync_playwright
 
 
-def verify(project_root, local, hub, tokens):
+def verify(project_root, local, hub, tokens, corrected_run):
     with sync_playwright() as playwright, tempfile.TemporaryDirectory() as tmp:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.getenv("FLYWHEEL_CHROMIUM"))
         editor = browser.new_page(viewport={"width": 1440, "height": 900})
         reviewer = browser.new_page()
         errors = []
@@ -19,6 +20,23 @@ def verify(project_root, local, hub, tokens):
             page.on("pageerror", lambda error: errors.append(str(error)))
 
         editor.goto(local + "/#token=" + tokens["editor"])
+        editor.get_by_role("button", name="Runs", exact=True).click()
+        run = editor.locator(f'[data-action="detail"][data-id="{corrected_run}"]')
+        while not run.count() and editor.get_by_role("button", name="Older runs").count():
+            with editor.expect_response(lambda response: "/api/runs?before=" in response.url):
+                editor.get_by_role("button", name="Older runs").click()
+        run.click()
+        editor.locator("details.history summary").click()
+        editor.get_by_role("button", name="Draft skill from correction").click()
+        expect(editor.get_by_label("Skill instructions")).to_have_value("Include release evidence")
+        editor.get_by_label("Skill to publish").select_option(label="Review checklist (v1)")
+        expect(editor.get_by_label("Name", exact=True)).to_have_value("Review checklist")
+        assert editor.get_by_label("Skill instructions").input_value().endswith("\n\nInclude release evidence")
+        editor.get_by_label("Skill instructions").fill("Check the release evidence and cite the verification result.")
+        with editor.expect_response(lambda r: r.url.endswith("/api/resources") and r.request.method == "POST") as saved:
+            editor.get_by_role("button", name="Publish skill revision").click()
+        skill_revision = saved.value.json()["revision"]
+        expect(editor.locator("#modal")).not_to_be_visible()
         editor.get_by_role("button", name="Agent Hub", exact=True).click()
         editor.get_by_role("button", name="New prompt", exact=True).click()
         editor.get_by_label("Name", exact=True).fill("Release summary")
@@ -35,7 +53,7 @@ def verify(project_root, local, hub, tokens):
             expect(picker).to_have_value(runtime)
         editor.get_by_text("Prompts and skills", exact=True).click()
         editor.get_by_label("Managed prompt").select_option(label="Release summary (v1)")
-        editor.get_by_label("Review checklist (v1)").check()
+        editor.get_by_label("Review checklist (v2)").check()
         editor.get_by_label("Workflow name", exact=True).fill("Browser verification")
         rows = editor.locator(".design-step")
         editor.locator("button[data-kind=agent]").drag_to(rows.nth(1), target_position={"x": 40, "y": 2})
@@ -51,7 +69,7 @@ def verify(project_root, local, hub, tokens):
         assert [s["kind"] for s in definition["steps"]] == ["agent", "evaluate", "agent", "approval"]
         assert definition["memory"] is True
         assert definition["steps"][0]["prompt"]
-        assert definition["steps"][0]["skills"] == ["skill-review-v1"]
+        assert definition["steps"][0]["skills"] == [skill_revision]
         assert definition["steps"][definition["rework_from"]]["name"] == "Prepare change proposal"
         editor.get_by_role("button", name="Canvas", exact=True).click()
         editor.get_by_role("button", name="Save template", exact=True).click()

@@ -69,6 +69,7 @@ class IssueWorkflow(unittest.TestCase):
     def read_provider(self,url,headers):
         self.assertEqual(headers["Authorization"],"Bearer fixture")
         self.assertTrue(url.startswith("https://api.github.com/repos/"+REPO))
+        if "/pulls?" in url: return []
         return [self.issue, dict(self.issue, pull_request={})] if "?" in url else {"id":9}
 
     def deliver(self, key=None, *, repo=REPO, installation=123, label="flywheel-ready", secret=None):
@@ -253,16 +254,24 @@ class IssueWorkflow(unittest.TestCase):
         self.assertEqual(self.intake.board(self.users[1])[0]["issue_result"],{"verified":1,"pr":5,"accounted":10})
 
     @unittest.skipUnless(os.getenv("FLYWHEEL_TEST_ISSUE_UI"),"requires Chromium and Playwright")
-    def test_browser_configures_an_issue_source(self):
+    def test_browser_configures_issue_and_review_sources(self):
         from playwright.sync_api import sync_playwright, expect
         suite = self
+        review_template = json.loads((ROOT/"templates/hermes-pr-review.json").read_text())
+        with db(self.path) as c:
+            c.execute("INSERT INTO templates VALUES(?,?)", ("hermes-pr-review", json.dumps(review_template)))
         class ConsoleAssets(BaseHTTPRequestHandler):
             def log_message(self,*args): pass
             def do_GET(self):
                 if self.path == "/api/state":
                     data = dict(user={"id":"developer","role":"editor","has_central":True}, reviewers=["reviewer"],
-                                templates=[{"id":"hermes-coding","workflow":suite.template}])
+                                templates=[{"id":"hermes-coding","workflow":suite.template},
+                                           {"id":"hermes-pr-review","workflow":review_template}])
                     body, mime = json.dumps(data).encode(), "application/json"
+                elif self.path == "/api/resources":
+                    with db(suite.path, write=False) as c:
+                        rows = [dict(row) for row in c.execute("SELECT * FROM resources")]
+                    body, mime = json.dumps(rows).encode(), "application/json"
                 elif self.path == "/assets/outcomes.js":
                     body, mime = (ROOT/"ui/assets/outcomes.js").read_bytes(), "text/javascript"
                 else:
@@ -294,6 +303,17 @@ class IssueWorkflow(unittest.TestCase):
                 expect(page.locator("#sources article")).to_have_count(2)
                 self.assertTrue(any(source["spec"].get("daily")=="09:30"
                                     for source in self.intake.state(self.users[0]["id"])["sources"]))
+                page.locator('select[name="kind"]').select_option("pr_review")
+                page.get_by_label("Review checklist (v1)").select_option("on_demand")
+                with page.expect_response(lambda r: "/api/intake/" in r.url and r.request.method == "POST") as saved:
+                    page.get_by_role("button",name="Enable source").click()
+                self.assertTrue(saved.value.ok, saved.value.text())
+                expect(page.locator("#sources article")).to_have_count(3)
+                page.get_by_text("Pinned review skills (1)").click()
+                expect(page.locator("#sources")).to_contain_text("skill-review-v1 · Load when needed")
+                source = next(row["spec"] for row in self.intake.state("developer")["sources"]
+                              if row["spec"].get("recipe") == "pr-review")
+                self.assertEqual(source["review_skills"], [{"revision":"skill-review-v1", "delivery":"on_demand"}])
             finally:
                 browser.close()
 
