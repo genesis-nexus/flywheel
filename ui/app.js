@@ -738,6 +738,25 @@ function detail(id, force = false, supplied = null) {
     "run",
   );
   mountActivity($("[data-run-activity]"),r,api,esc);
+  if (document.querySelector('meta[name="flywheel-extensions"]') && r.status === "completed" &&
+      r.owner === state.user.id && r.events.some(e => e.actor === r.reviewer && e.message.startsWith("Approve —"))) {
+    const saveRecipe = document.createElement("button");
+    saveRecipe.type = "button";
+    saveRecipe.className = "secondary";
+    saveRecipe.textContent = "Save as recipe";
+    $(".run-summary").append(saveRecipe);
+    saveRecipe.onclick = async () => {
+      try {
+        const recipe = await api("intake/export-recipe", {run:r.id});
+        const url = URL.createObjectURL(new Blob([JSON.stringify(recipe,null,2)], {type:"application/json"}));
+        const link = document.createElement("a");
+        link.download = "flywheel-recipe.json";
+        link.href = url;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) { notice(error.message); }
+    };
+  }
   const exportBrief = $("#export-claude-brief");
   if (exportBrief) exportBrief.onclick = () => {
     const last = r.artifacts.at(-1);

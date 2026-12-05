@@ -7,7 +7,7 @@ const options = rows => rows.map(([v,label]) => `<option value="${esc(v)}">${esc
 const labels = {jira:["JQL","Ready status"],qmetry:["Configured collection","Ready status or ID"],issues:["Owner/repository","Ready label (optional)"],pr_review:["Pinned GitHub repository","Ready label"],issue_to_pr:["Pinned GitHub repository","Ready label"],dependabot:["Owner/repository","Severity (optional)"],scanning:["Owner/repository","Git ref (optional)"],projects:["Project node ID","Ready option"]};
 const providerFor = kind => ["jira","qmetry","upload"].includes(kind) ? kind : "github";
 const providerNames = {github:"GitHub", jira:"Jira Cloud", qmetry:"QMetry"};
-let state, hub;
+let state, hub, recipe;
 let editingConnection, connectionTrigger;
 async function api(path, body) {
   const headers = {Authorization:"Bearer "+(sessionStorage.getItem("fw-token") || "")};
@@ -305,6 +305,39 @@ async function execute(fn) {
   try { $("#message").textContent="Working…"; await fn(); $("#message").textContent=""; }
   catch(e) { $("#message").textContent=e.message; }
 }
+function setRecipe(value) {
+  recipe = value;
+  const fields = $("#recipe-fields");
+  fields.hidden = fields.disabled = !value;
+  form.querySelector('[value="preview"]').textContent = value ? "Preview sample event" : "Preview";
+  form.querySelector('[value="create"]').textContent = value ? "Import paused source" : "Enable source";
+  if (value) {
+    selectSource(value.trigger);
+    form.elements.template.value = value.template;
+    $("#recipe-budget").max = $("#recipe-budget").value = value.max_budget_cents;
+    $("#recipe-description").textContent = "Workflow " + value.template + " · Runtimes " + value.adapters.join(", ");
+  }
+  form.elements.kind.disabled = Boolean(value);
+  form.elements.template.disabled = Boolean(value) || ["issue_to_pr","pr_review"].includes(form.elements.kind.value);
+  clearSourceFeedback();
+}
+$("#recipe-file").onchange = async event => {
+  const file = event.target.files[0];
+  setRecipe(null);
+  if (!file) return;
+  try {
+    if (file.size > 65536) throw Error("Choose a recipe smaller than 64 KiB");
+    const value = JSON.parse(await file.text());
+    if (value.format !== "flywheel.recipe.v1" || !Array.isArray(value.adapters) ||
+        !Array.from(form.elements.kind.options).some(o=>o.value === value.trigger) ||
+        !hub.templates.some(t=>t.id === value.template)) throw Error("Choose a recipe for an installed workflow");
+    setRecipe(value);
+  } catch (error) {
+    event.target.value = "";
+    $("#source-error").textContent = error.message;
+  }
+};
+$("#clear-recipe").onclick = () => { $("#recipe-file").value = ""; setRecipe(null); };
 form.onsubmit=async e=>{
   e.preventDefault();
   const submit = e.submitter;
@@ -324,6 +357,22 @@ form.onsubmit=async e=>{
   submit.textContent = act==="preview" ? "Checking…" : "Enabling…";
   preview.hidden = true;
   try {
+    if (recipe) {
+      const bindings = {...spec, template:recipe.template, kind:recipe.trigger, budget_cents:Number($("#recipe-budget").value)};
+      const result = await intake(act==="preview" ? "preview-recipe" : "import-recipe",
+        {recipe, bindings, sample:$("#recipe-sample").value});
+      if (act==="preview") {
+        preview.innerHTML = `<strong>Proposed run for ${esc(result.repository)}</strong>
+          <p>Reviewer ${esc(result.reviewer)} · ${esc(result.target)} runner · Budget ${esc(result.budget_cents)} cents</p>
+          <p>Runtimes ${esc(result.adapters.join(", "))}${result.connection ? " · " + esc(result.connection) : ""}</p>
+          <pre>${esc(result.brief)}</pre>`;
+        preview.hidden = false;
+      } else {
+        $("#connection-status").textContent = "Recipe imported. Resume the source when ready.";
+        await refresh();
+      }
+      return;
+    }
     const result = await intake(act,spec);
     if(act==="preview"){
       if (JSON.stringify(Object.fromEntries(new FormData(form))) !== submittedFields) return;

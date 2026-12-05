@@ -43,6 +43,39 @@ class Build(BaseHTTPRequestHandler):
         self.wfile.write(reply)
 
 
+def recipe_console(base, owner, adopter, run, folder):
+    from playwright.sync_api import expect, sync_playwright
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=os.environ.get("FLYWHEEL_CHROMIUM"))
+        author = browser.new_page()
+        author.goto(base + "/#token=" + owner)
+        author.locator("button[data-page=Runs]").click()
+        author.locator(f'[data-action="detail"][data-id="{run}"]').click()
+        with author.expect_download() as download:
+            author.get_by_role("button", name="Save as recipe").click()
+        file = folder / "workflow-recipe.json"
+        download.value.save_as(str(file))
+        reader = browser.new_page()
+        reader.goto(base + "/#token=" + adopter)
+        reader.goto(base + "/intake")
+        reader.get_by_role("button", name="Sources", exact=True).click()
+        reader.get_by_label("Import workflow recipe").set_input_files(file)
+        reader.get_by_label("Run budget in cents").fill("3")
+        reader.get_by_label("Sample event").fill("Check the address form on mobile")
+        reader.get_by_label("Repository destination").fill("new-team/shop")
+        reader.locator('#source select[name="reviewer"]').select_option("dev")
+        reader.locator('#source select[name="connection"]').select_option("Local Jira")
+        reader.get_by_label("JQL").fill("project=SHOP")
+        reader.get_by_label("Ready status", exact=True).fill("Ready")
+        reader.get_by_role("button", name="Preview sample event").click()
+        expect(reader.locator("#preview")).to_contain_text("Check the address form on mobile")
+        expect(reader.locator("#preview")).to_contain_text("new-team/shop")
+        reader.get_by_role("button", name="Import paused source").click()
+        expect(reader.locator("#connection-status")).to_contain_text("Recipe imported")
+        expect(reader.locator("[data-source-status=paused]")).to_have_count(2)
+        browser.close()
+
+
 def main():
     binary=Path(sys.argv[1] if len(sys.argv)>1 else ROOT/"target/debug"/("flywheel.exe" if os.name=="nt" else "flywheel")).resolve()
     with tempfile.TemporaryDirectory() as tmp:
@@ -56,6 +89,9 @@ def main():
                for k,role in (("dev","editor"),("review","reviewer"),("other","viewer"))]
         dev,review,other=[u["token"] for u in users]
         users[0]["central_token"] = secrets.token_urlsafe(32)
+        adopter = dict(id="adopter",role="editor",token=secrets.token_urlsafe(32),
+                       central_token=secrets.token_urlsafe(32),budget_cents=100)
+        users.append(adopter)
         config={"users":users,"adapters":{"build":{"type":"http","endpoint":f"http://127.0.0.1:{adapter.server_port}/build","charge_cents":0},"demo":{"type":"demo"}}}
         cfg=root/"hub.json"
         cfg.write_text(json.dumps(config))
@@ -73,7 +109,9 @@ def main():
         runtime=subprocess.Popen([str(binary),"runtime"],env=dict(os.environ,FLYWHEEL_CENTRAL_URL=hub,
             FLYWHEEL_WORKER_TOKEN=users[0]["central_token"],FLYWHEEL_LOCAL_ADAPTERS=str(registry)))
         profile={"provider":"jira","site":"https://example.atlassian.net","email":"fixture@example.org","owners":["dev"],"audience":["dev","review"]}
-        intake=Intake(path,config,{"Jira":profile},hub)
+        profiles = {"Jira":profile, "Local Jira":{**profile, "owners":["adopter"], "audience":["adopter","dev"],
+                                       "projects":["SHOP"], "token":"adopter-only-test-key"}}
+        intake=Intake(path,config,profiles,hub)
         server=gateway(0,backend,intake)
         base=f"http://127.0.0.1:{server.server_port}"
         def action(k,body=None):
@@ -84,6 +122,8 @@ def main():
         try:
             template=json.loads((ROOT/"templates/delivery.json").read_text())
             template["steps"][0]["adapter"]="build"
+            template["steps"][0]["skills"]=["skill-review-v1"]
+            template["budget_cents"]=10
             template_id=api(hub,"/api/templates",dev,template)["id"]
             spec=dict(kind="jira",template=template_id,reviewer="review",target="central",repository="test/checkout",selector="project=SHOP",ready="Ready",connection="Jira",automatic=True)
             stage=["Draft"]
@@ -110,7 +150,7 @@ def main():
             assert action("board")[0]["lane"]=="ready"
             stop()
             proc=boot()
-            intake=Intake(path,config,{"Jira":profile},hub)
+            intake=Intake(path,config,profiles,hub)
             with concurrent.futures.ThreadPoolExecutor(2) as pool:
                 list(pool.map(lambda _:intake.dispatch(),range(2)))
             entry=action("state")["runs"][0]
@@ -147,6 +187,46 @@ def main():
             action("upload",file)
             intake.dispatch()
             assert len(action("state")["runs"])==2
+            recipe = action("export-recipe", {"run":entry["run"]})
+            assert recipe["trigger"] == "jira" and recipe["resources"][0]["revision"] == "skill-review-v1"
+            serialized = json.dumps(recipe)
+            for private in ("test/checkout", "Check output again", "Package and execute checkout", dev, entry["run"]):
+                assert private not in serialized
+            def adopt(command, data, status=200):
+                return api(base,"/api/intake/"+command,adopter["token"],data,status)
+            adopt("export-recipe", {"run":entry["run"]}, 403)
+            bindings = dict(spec, repository="new-team/shop", reviewer="dev", budget_cents=3, connection="Local Jira")
+            package = dict(recipe=recipe, bindings=bindings, sample="SHOP-72: check the address form")
+            with patch("intake.service.collect", side_effect=AssertionError("Live feed contacted during preview/import")), \
+                    patch("intake.service.urlopen", side_effect=AssertionError("Network write during preview/import")):
+                preview = adopt("preview-recipe",package)
+                assert preview["budget_cents"] == 3 and preview["repository"] == "new-team/shop"
+                assert "SHOP-72" in preview["brief"] and preview["reviewer"] == "dev"
+                assert api(hub,"/api/state",adopter["token"])["runs"] == []
+                assert not api(base,"/api/intake/state",adopter["token"])["sources"]
+                adopt("preview-recipe", {**package,"bindings":{**bindings,"connection":"Jira"}}, 403)
+                adopt("preview-recipe", {**package,"bindings":{**bindings,"budget_cents":11}}, 400)
+                adopt("import-recipe", {**package, "recipe":{**recipe,"resources":[]}}, 400)
+                imported = adopt("import-recipe",package)
+                assert not imported["enabled"]
+                ref = {"source":imported["id"]}
+                adopt("pull",ref,400)
+            assert api(hub,"/api/state",adopter["token"])["runs"] == []
+            if os.environ.get("FLYWHEEL_TEST_RECIPE_UI") == "1":
+                recipe_console(base, dev, adopter["token"], entry["run"], root)
+            adopt("toggle",ref)
+            with patch("intake.service.collect",observe):
+                stage[0]="Draft"
+                adopt("pull",ref)
+                stage[0]="Ready"
+                adopt("pull",ref)
+                adopt("pull",ref)
+            intake.dispatch()
+            intake.dispatch()
+            launched=api(hub,"/api/state",adopter["token"])["runs"]
+            assert len(launched)==1 and launched[0]["workflow"]["budget_cents"]==3
+            assert launched[0]["reviewer"]=="dev" and "new-team/shop" in launched[0]["brief"]
+            print("PASS: second operator imported paused, previewed offline, and replay admitted exactly one run")
             print("PASS: Jira transition, real artifact build, restart, duplicate pulls, reviewer ACL and reviewed CSV reimport")
         finally:
             runtime.terminate()

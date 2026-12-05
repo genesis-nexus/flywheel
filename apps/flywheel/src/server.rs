@@ -345,6 +345,7 @@ struct Launch {
     brief: String,
     reviewer: String,
     target: String,
+    budget_cents: Option<u32>,
     #[serde(default)]
     runtimes: std::collections::BTreeMap<usize, String>,
 }
@@ -375,6 +376,12 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         .find(|v| v.id == l.template_id)
         .ok_or_else(|| bad("Unknown template"))?
         .workflow;
+    if let Some(ceiling) = l.budget_cents {
+        if ceiling > w.budget_cents {
+            return Err(bad("The run budget exceeds the workflow ceiling"));
+        }
+        w.budget_cents = ceiling;
+    }
     for (index, runtime) in l.runtimes {
         let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
             return Err(bad("Runtime overrides require an agent step"));

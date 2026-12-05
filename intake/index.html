@@ -27,7 +27,15 @@
           <h3 id="source-editor-title">Configure a workflow source</h3>
           <p class="form-description">Choose where work comes from and what Flywheel should do with it.</p>
         </header>
+        <label>Import workflow recipe<input type="file" id="recipe-file" accept=".json,application/json"></label>
         <form id="source">
+          <fieldset id="recipe-fields" hidden disabled>
+            <legend>Recipe bindings</legend>
+            <p id="recipe-description"></p>
+            <label>Run budget in cents<input id="recipe-budget" type="number" min="0" required></label>
+            <label>Sample event<textarea id="recipe-sample" maxlength="4000"></textarea></label>
+            <button type="button" id="clear-recipe" class="secondary">Clear recipe</button>
+          </fieldset>
           <section class="form-section" aria-labelledby="feed-title">
             <h4 id="feed-title">Incoming work</h4>
             <div class="form-fields">

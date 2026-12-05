@@ -12,15 +12,17 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from runtime.private_files import write_private_json
+from . import recipes
 from .connections import local_profile
 from .files import extract
-from .providers import collect, digest, item, RemoteError
+from .providers import bind_connection, collect, digest, item, RemoteError
 from .board import cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
 class Intake:
     def __init__(self, path, config, profiles, hub, issue_repository=None, connection_file=None):
+        self.adapters = config.get("adapters")
         self.issue_repository = issue_repository
         self.path, self.users, self.profiles, self.hub = path, config["users"], profiles, hub
         self.connection_file = connection_file
@@ -64,7 +66,19 @@ class Intake:
             raise PermissionError("Connection access does not cover this workflow audience")
         return c
 
-    def create(self, owner, s, preview):
+    def create(self, owner, s, preview, *, recipe=None, sample=None):
+        budget = s.get("budget_cents")
+        if recipe is not None:
+            with db(self.path, write=False) as c:
+                recipes.verify(c, recipe)
+            if self.adapters is not None and set(recipe["adapters"]).difference(self.adapters):
+                raise ValueError("Register the required adapters on this installation")
+            if s.get("kind") != recipe["trigger"] or s.get("template") != recipe["template"]:
+                raise ValueError("Choose the template and trigger specified by the recipe")
+            if type(budget) is not int or not 0 <= budget <= recipe["max_budget_cents"]:
+                raise ValueError("Choose a local budget within the workflow ceiling")
+            if preview and (not isinstance(sample, str) or not 1 <= len(sample.strip()) <= 4000):
+                raise ValueError("Supply a sample event of 1 to 4000 characters")
         review_recipe = s.get("kind") == "pr_review"
         issue_recipe = s.get("kind") == "issue_to_pr" or review_recipe
         if issue_recipe:
@@ -88,6 +102,8 @@ class Intake:
              "criteria_field","status_field","project_fields","filters","minutes","cap","automatic","on_change","daily","timezone"}}
         for k in ("family","selector","ready","connection"):
             s.setdefault(k,"")
+        if recipe is not None:
+            s.update(recipe_manifest=recipe, budget_cents=budget)
         if issue_recipe:
             s["recipe"] = "pr-review" if review_recipe else "issue-to-pr"
         s["family"] = s["family"] or s["template"]
@@ -127,13 +143,25 @@ class Intake:
             provider = s["kind"] if s["kind"] in ("jira","qmetry") else "github"
             if profile["provider"]!=provider:
                 raise ValueError("Select a matching connection")
-            rows = collect(profile,s)
+            if recipe is None:
+                rows = collect(profile,s)
+            else:
+                bind_connection(profile, s)
+        if recipe is not None and preview:
+            example = item("sample-event", "Recipe preview", sample, True, "", "sample")
+            return {"template":s["template"], "repository":s["repository"], "target":s["target"],
+                    "reviewer":s["reviewer"], "budget_cents":budget, "adapters":recipe["adapters"],
+                    "trigger":recipe["trigger"], "connection":s["connection"], "brief":brief(s, example)}
         if preview:
             return {"matches":sum(x["ready"] for x in rows),"sample":[brief(s,x)[:8000] for x in rows if x["ready"]][:4],
                     "audience":sorted(self.audience(s,owner))}
         with self.lock, db(self.path) as c:
             if s["kind"] != "upload" and s["connection"] in self.local_profiles and self.connection(src, c) != profile:
                 raise ValueError("The connection changed. Preview the source again.")
+            if recipe is not None:
+                recipes.verify(c, recipe)
+                c.execute("INSERT INTO intake_sources(id,owner,spec,enabled) VALUES(?,?,?,0)",(id_,owner,src["spec"]))
+                return {"id":id_, "enabled":False}
             c.execute("INSERT INTO intake_sources(id,owner,spec) VALUES(?,?,?)",(id_,owner,src["spec"]))
             observe(c,src,rows)
         return {"id":id_}
@@ -166,7 +194,8 @@ class Intake:
         with self.lock:
             with db(self.path) as c:
                 src = self.source(c,owner,id_)
-                if not src["enabled"] and json.loads(src["spec"]).get("recipe") == "issue-to-pr":
+                spec = json.loads(src["spec"])
+                if not src["enabled"] and ("recipe_manifest" in spec or spec.get("recipe") == "issue-to-pr"):
                     raise ValueError("Resume this source before pulling")
                 wake = c.execute("SELECT delivery FROM intake_issue_wakes WHERE source=?", (id_,)).fetchone()
             if json.loads(src["spec"])["kind"]=="upload":
@@ -215,6 +244,10 @@ class Intake:
                         continue
                     body = {k:d[k] for k in ("reviewer","brief")}
                     body.update(template_id=d["template"],target=s["target"])
+                    if "recipe_manifest" in s:
+                        with db(self.path, write=False) as c:
+                            recipes.verify(c, s["recipe_manifest"])
+                        body["budget_cents"] = s["budget_cents"]
                     token = u["token"]
                     if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:
                         # Operator-provisioned, rotating issuer token for this service subject.
@@ -226,7 +259,7 @@ class Intake:
                         "Content-Type":"application/json","Authorization":"Bearer "+token})
                     with urlopen(req,timeout=10) as r:
                         r.read()
-                except (HTTPError,PermissionError,StopIteration) as e:
+                except (HTTPError,PermissionError,StopIteration,ValueError) as e:
                     with db(self.path) as c:
                         c.execute("UPDATE intake_dispatch SET error=? WHERE id=? AND run IS NULL",
                                   ("Launch unavailable. Check permissions, adapter and runner, then retry.",d["id"]))
@@ -301,6 +334,13 @@ class Intake:
         return {"name":name}
 
     def action(self, owner, action, data):
+        if action == "export-recipe":
+            return recipes.export(self.path, owner, data["run"])
+        if action in ("preview-recipe", "import-recipe"):
+            if not isinstance(data.get("recipe"), dict):
+                raise ValueError("Choose a Flywheel recipe")
+            return self.create(owner, data["bindings"], action=="preview-recipe",
+                               recipe=data["recipe"], sample=data.get("sample"))
         if action == "save-connection":
             return self.save_connection(owner, data)
         if action in ("preview","create"):

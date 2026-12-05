@@ -266,7 +266,8 @@ def qmetry(c, s, token, get):
     raise ValueError("Narrow the QMetry collection")
 
 
-def collect(connection, source, get=fetch):
+def bind_connection(connection, source):
+    """Check local provider credentials and scope without contacting the feed."""
     token = os.environ.get(connection["token_env"]) if "token_env" in connection else connection.get("token")
     if not token:
         raise ValueError("Connection token unavailable")
@@ -278,6 +279,13 @@ def collect(connection, source, get=fetch):
         if not projects or not all(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", k) for k in projects):
             raise ValueError("Configure an allowed Jira project")
         source["selector"] = "project in (" + ",".join(projects) + ") AND (" + source["selector"] + ")"
+    if connection["provider"] == "qmetry" and source["selector"] not in connection.get("collections", {}):
+        raise ValueError("Select an allowed QMetry collection")
+    return source, token
+
+
+def collect(connection, source, get=fetch):
+    source, token = bind_connection(connection, source)
     fn = {"jira":jira,"qmetry":qmetry,"github":github}[connection["provider"]]
     result = {}
     for row in fn(connection,source,token,get):

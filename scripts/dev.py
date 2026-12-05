@@ -454,7 +454,7 @@ def launch(args, parser):
                     time.sleep(0.1)
             else:
                 raise SystemExit("Service readiness timed out.")
-        intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal,
+        intake = Intake(STATE/"hub.sqlite", {"users":users, "adapters":catalog}, profiles, internal,
                        issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None,
                        connection_file=None if deployment else STATE/"intake-credentials.json")
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:

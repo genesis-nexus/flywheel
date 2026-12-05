@@ -11,6 +11,14 @@ The development launcher serves both consoles and starts one scheduler for the h
 
 XLSX/XLS, DOCX, PDF and raster images use `intake/requirements.txt`. Install Tesseract to extract image text with bounding boxes and antiword for legacy DOC. Scanned PDF pages and images with no readable text can be described during review. Export diagrams as an image or PDF. File size is limited to 8 MiB. Select one or more imported candidates to merge or split them into reviewed briefs. Each derived candidate retains the source locations.
 
+## Reuse an approved workflow
+
+Open a completed run you own and select **Save as recipe**. The JSON file identifies its installed workflow, pinned prompt and skill revisions, checks, required adapters and source type. Run briefs, evidence, approval notes, credentials and repository bindings stay in the original workspace. A manually launched run uses the uploaded-definitions trigger.
+
+In **Work intake → Sources**, choose **Import workflow recipe**. Select your destination repository, reviewer, runner, provider connection and run budget. **Preview sample event** renders a proposed brief using the sample text. Preview uses local configuration and creates zero sources, runs or pull requests. **Import paused source** saves your bindings. Select **Resume** to activate the source with the usual baseline and duplicate-event rules.
+
+Version 1 requires the same installed template and resource revisions. A run with a one-off runtime override needs a matching saved template. The repository-build pilot uses its separate deployment profile.
+
 ## Connect a provider
 
 In a local workspace, sign in as a developer and open **Work intake → Sources → Add connection**. Choose **GitHub** or **Jira Cloud**, enter the repository or project allowlist and its read token, and select the Flywheel users who may review the resulting runs. Save the connection, select a workflow and runner, and complete the source form. Use **Preview** to check access before choosing **Enable source**.
