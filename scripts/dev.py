@@ -1,6 +1,7 @@
 """Start a persistent development workspace with separate UI and runtime processes. Python 3.9+, standard library."""
 
 import argparse
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -114,7 +115,7 @@ def main():
     parser.add_argument("--copilot-cli", nargs="?", const="", metavar="MODEL",
                         help="Connect your GitHub Copilot CLI sign-in for local Hermes workflows")
     parser.add_argument("--github-publisher", type=Path, metavar="PROFILE",
-                        help="Enable draft publication using a scoped GitHub App")
+                        help="Enable draft publication using a GitHub publisher profile")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
@@ -308,7 +309,9 @@ def launch(args, parser):
         private_json(keys,creds)
         from enterprise.bootstrap import validate_connections
         publisher_cfg=json.loads(args.github_publisher.read_text())
-        reserved={publisher_cfg["webhook_secret_env"],"FLYWHEEL_SHIM_TOKEN"}
+        reserved={"FLYWHEEL_SHIM_TOKEN"}
+        if publisher_cfg.get("webhook_secret_env"):
+            reserved.add(publisher_cfg["webhook_secret_env"])
         if coding_profile.get("key_env"):
             if coding_profile["key_env"] in reserved:
                 parser.error("Choose distinct model and publication credentials")
@@ -343,7 +346,10 @@ def launch(args, parser):
                    if (key := adapter.get("key_env")) and key in os.environ}
     runtime_env.setdefault("FLYWHEEL_SHIM_TOKEN", creds["shim"])
     from runner.console_service import CodingConsole
+    workspace_id = hashlib.sha256(os.fsencode(STATE.resolve())).hexdigest()
+    publisher_file = Path.home() / ".flywheel" / "publishers" / (workspace_id + ".json")
     coding = CodingConsole(STATE/"hub.sqlite", coding_profile, args.github_publisher,
+                           publisher_file=publisher_file if editable_worker else None,
                            profile_file=worker_file if editable_worker else None,
                            active_settings=active_worker_settings,
                            model_key_available=bool(active_worker_settings and active_worker_settings.get("api_key")),
@@ -414,7 +420,7 @@ def launch(args, parser):
             fixture_env.pop(metrics.ENV,None)
             for profile in profiles.values():
                 fixture_env.pop(profile["token_env"], None)
-            if coding.publisher:
+            if coding.publisher and "webhook_secret_env" in coding.publisher.cfg:
                 fixture_env.pop(coding.publisher.cfg["webhook_secret_env"], None)
             fixture_env["FLYWHEEL_SHIM_TOKEN"] = runtime_env["FLYWHEEL_SHIM_TOKEN"]
             start(command, **fixture_env)

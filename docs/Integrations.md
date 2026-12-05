@@ -140,16 +140,16 @@ It has no GitHub write credential and never pushes the candidate.
    console, open **Workflows → Hermes coding → Configure worker**.
 2. Use **Browse folders** to pick your Git checkout. Flywheel reads the name
    from the Git origin and pins the current commit. You can edit the repository
-   name and commit in the **Repository** section.
+   name and commit under **Project folder → Repository and commit**.
    If your checkout no longer contains the pinned commit, use **Use current commit**
-   in the Repository section and save, or fetch the original commit to keep the pin.
+   in that section and save, or fetch the original commit to keep the pin.
    If the current branch has no commit, check out a branch with a commit or
    enter an existing SHA in **Pinned commit**.
 3. For terminal setup, sign in with `copilot login`, launch with `./run.sh --copilot-cli`,
-   and select **GitHub Copilot CLI** under **Model source**. Restart with the same flag after saving.
-   Choose **ChatGPT / Codex** or **GitHub Copilot (VS Code)** under **Model source** to
+   and select **GitHub Copilot CLI** under **Model connection**. Restart with the same flag after saving.
+   Choose **ChatGPT / Codex** or **GitHub Copilot (VS Code)** under **Model connection** to
    use a plan connected through the [Flywheel VS Code extension](../desktop/subscriptions/README.md).
-   **Save worker** uses the model selected in VS Code. The subscription is available
+   **Save worker** uses the model from the selected connection. The subscription is available
    to the local worker's owner and the worker container runs offline. For your own
    OpenAI-compatible URL, choose **Custom model endpoint** and enter the URL,
    model ID, and API key if required. Flywheel chooses the engine, prepares the pinned
@@ -177,8 +177,8 @@ checkout and returns nonzero on failure. The verifier runs as UID/GID 65532
 with a read-only root filesystem and writable temporary storage.
 
 Flywheel stores the profile and any optional model API key in the private
-`.flywheel/hermes-worker.json` file. **Check worker** inspects the local
-prerequisites before saving.
+`.flywheel/hermes-worker.json` file. **Save worker** prepares the worker and shows live progress. To inspect
+prerequisites separately, use **Check worker** and expand **Check results**.
 
 For operator-managed setup, copy `examples/hermes-coding.json` and launch with
 `./run.sh --hermes-coding /path/to/profile.json`. Install the specified Hermes
@@ -230,6 +230,29 @@ or existing branch. Publishing opens a **draft** PR. It has no merge action.
 A later change to the PR or base branch remains subject to GitHub's review and
 branch protections.
 
+### Connect a publisher in the local console
+
+Save a project folder under **Workflows → Hermes coding → Configure worker**, then open **GitHub publishing** in the same workflow.
+
+1. Under **Publish using**, choose **Personal access token** or **GitHub App**.
+   - For a token, use **Create a fine-grained token**, select the worker repository, and grant **Contents** and **Pull requests** read and write access. Paste the token in Flywheel. GitHub attributes the draft PR to the token owner.
+   - For an App, use **Create a GitHub App** to open registration with the publishing permissions preselected. Install the App on the worker repository, enter the **App ID**, and choose the downloaded **.pem** key.
+2. Click **Verify and save**. Flywheel checks repository access and selects the repository’s default branch. Token verification reads the repository and pull request list. GitHub enforces write permissions when the reviewer publishes. Set a different branch under **Target branch and webhook updates** if needed.
+3. Restart with your usual launcher command and start a new coding run. After approval, the assigned reviewer can select **Open draft PR**. Runs started before publishing was enabled have no publication target.
+4. To receive PR status updates or trigger intake from webhook events, enable **Receive GitHub webhook updates**, configure a public HTTPS route to `/webhooks/github`, and use the same signing secret in Flywheel and GitHub. For a PAT, configure a repository webhook. For an App, configure its webhook. Draft creation works with webhooks off.
+
+The local launcher keeps this workspace’s credentials in a private file under `~/.flywheel/publishers/`. **Disconnect** removes the saved connection and takes effect after restart. The Hermes worker remains editable when publishing is configured this way.
+
+### Operator-managed publisher profiles
+
+For a PAT, pass a profile such as the following with `--github-publisher`. Store the token as the only line in a private file on the launcher host outside the worker checkout. Paths are resolved relative to the profile. Add `webhook_secret_env` if you use a signed repository webhook.
+
+```json
+{"auth_method":"pat","token_file":"credentials/publisher-token","base_branch":"main"}
+```
+
+To configure an operator-managed GitHub App, follow these steps.
+
 1. Install a GitHub App on the intended GitHub.com repository with repository
    Contents and Pull requests read/write permissions. Subscribe to pull request
    events. Store its private key on the launcher host outside the repository
@@ -254,7 +277,7 @@ publication evidence are supported for the built-in Hermes coding template
 on the launcher-managed local and central runners. The external Fargate
 entry point and standalone shim do not provide this shared session channel.
 Checks in the setup view validate local prerequisites; the model connection
-and GitHub App permissions are exercised by their respective live operations.
+and GitHub publishing permissions are exercised by their respective live operations.
 
 ### Start Hermes from a GitHub issue
 
@@ -264,13 +287,15 @@ The signed webhook wakes the source. Flywheel reads the current issue from
 GitHub and applies the source’s label, hold, review, and launch-cap settings.
 The normal polling schedule also picks up eligible issues after a missed event.
 
-1. Configure the Hermes worker and publisher described above. On the publisher
-   App, grant **Issues: Read-only** and subscribe to **Issues** alongside
-   **Pull request** events. Keep the same webhook URL and signing secret.
-2. Copy the GitHub entry from `examples/intake-connections.json`. Scope its
-   read token to the pinned repository with read access to issues and metadata.
-   Set its named token environment variable and configure the appropriate
-   owners and audience. Start the launcher with all three profiles:
+1. Configure the Hermes worker and publisher described above. To receive issue
+   updates immediately, subscribe to **Issues** alongside **Pull requests** in
+   the repository webhook for a PAT or the App webhook for a GitHub App.
+   For an App, also grant read access to **Issues**. Use the webhook URL and
+   signing secret configured in Flywheel.
+2. In the local console, open **Work intake → Sources → Add connection**. Choose **GitHub**,
+   enter the worker repository and a token with read access to its issues and metadata,
+   then select the owners and audience. For an operator-managed installation, the equivalent
+   launcher command uses the three profiles:
 
    ```sh
    python3 scripts/dev.py --hermes-coding /path/to/coding.json \

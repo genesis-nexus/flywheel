@@ -69,7 +69,7 @@ class Intake:
         issue_recipe = s.get("kind") == "issue_to_pr" or review_recipe
         if issue_recipe:
             if not self.issue_repository:
-                raise ValueError("Configure the Hermes worker and GitHub App publisher first")
+                raise ValueError("Configure the Hermes worker and GitHub publishing first")
             if s.get("target", "central") not in ("central", "local"):
                 raise ValueError("Select a launcher-managed Hermes worker")
             label = s.get("ready", "flywheel-ready")

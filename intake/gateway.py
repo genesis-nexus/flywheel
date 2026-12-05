@@ -28,6 +28,41 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
             self.end_headers()
             self.wfile.write(data)
 
+        def stream_worker_setup(self, path, body, user):
+            from runner.console_service import CheckoutError
+            started = False
+            disconnected = False
+
+            def emit(event):
+                nonlocal started, disconnected
+                if disconnected:
+                    return
+                try:
+                    if not started:
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/x-ndjson")
+                        self.send_header("Cache-Control", "no-store")
+                        self.send_header("Connection", "close")
+                        self.end_headers()
+                        self.close_connection = True
+                        started = True
+                    self.wfile.write(json.dumps(event).encode() + b"\n")
+                    self.wfile.flush()
+                except OSError:
+                    # Closing the dialog or connection must not interrupt an accepted save.
+                    disconnected = True
+
+            try:
+                result = coding.profile_route("POST", path, body, user, local_worker_setup,
+                                              report=lambda message: emit({"activity":message}))
+            except Exception as error:
+                if not started and not disconnected:
+                    raise
+                message = str(error) if isinstance(error, ValueError) else "Worker setup failed. Check the launcher and try again."
+                emit({"error":message, "field":"checkout"} if isinstance(error, CheckoutError) else {"error":message})
+            else:
+                emit({"result":result})
+
         def handle_request(self):
             try:
                 n = int(self.headers.get("Content-Length","0"))
@@ -61,7 +96,7 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     return self.send(200,payload,
                                      "text/html; charset=utf-8" if html else "text/javascript")
                 if coding and path=="/webhooks/github" and self.command=="POST":
-                    if not coding.publisher:
+                    if not coding.publisher or not coding.secret:
                         return self.send(404,b"{}","application/json")
                     result=coding.publisher.webhook(self.headers,body or b"",coding.secret,intake.wake_issues)
                     return self.send(200,json.dumps(result).encode(),"application/json")
@@ -116,7 +151,11 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     from runner.publisher import RemoteError
                     from runner.console_service import CheckoutError
                     try:
-                        result=coding.route(self.command,path,json.loads(body or b"{}"),user,local=local_worker_setup)
+                        data = json.loads(body or b"{}")
+                        if (self.command == "POST" and path in ("/api/coding/profile", "/api/coding/profile/check")
+                                and self.headers.get("Accept") == "application/x-ndjson"):
+                            return self.stream_worker_setup(path, data, user)
+                        result=coding.route(self.command,path,data,user,local=local_worker_setup)
                     except PermissionError:
                         raise
                     except CheckoutError as ex:

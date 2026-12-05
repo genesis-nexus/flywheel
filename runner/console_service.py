@@ -12,7 +12,7 @@ import uuid
 from runtime.private_files import write_private_json
 from . import sessions
 from .hermes_coding import CodingError, validate_profile
-from .publisher import Publisher, publisher_profile
+from .publisher import Publisher, discover_publisher, publisher_profile
 from .subscription_transport import selected_model
 from .subscriptions import PROVIDERS
 
@@ -102,11 +102,17 @@ def checkout_commit(checkout, revision=""):
     return commit
 
 
+def ignore_activity(message):
+    pass
+
+
 class CodingConsole:
     def __init__(self, database, profile=None, publisher_config=None, *,
-                 profile_file=None, active_settings=None, model_key_available=False, startup_error=""):
+                 profile_file=None, publisher_file=None, active_settings=None, model_key_available=False, startup_error=""):
         self.path,self.profile,self.publisher,self.secret = database,profile,None,None
         self.profile_file = profile_file
+        self.publisher_file = publisher_file
+        self.publisher_load_error = ""
         self.active_settings = active_settings
         self.model_key_available = model_key_available
         self.startup_error = startup_error
@@ -114,11 +120,69 @@ class CodingConsole:
         sessions.initialize(database)
         if publisher_config:
             cfg=publisher_profile(publisher_config,profile)
-            key=os.environ.get(cfg["webhook_secret_env"],"")
-            if len(key)<24:
-                raise ValueError("Configure a webhook signing secret of at least 24 characters")
-            self.secret=key.encode()
+            if cfg.get("auth_method") != "pat" or "webhook_secret_env" in cfg:
+                key = os.environ.get(cfg.get("webhook_secret_env", ""), "")
+                if len(key) < 24:
+                    raise ValueError("Configure a webhook signing secret of at least 24 characters")
+                self.secret = key.encode()
             self.publisher=Publisher(database,profile,cfg)
+
+        elif publisher_file and profile:
+            try:
+                cfg = self.saved_publisher()
+                if cfg and cfg["repository"] == profile["repository"]:
+                    self.secret = cfg.get("webhook_secret", "").encode() or None
+                    self.publisher = Publisher(database, profile, cfg)
+            except (ValueError, KeyError, OSError):
+                self.publisher_load_error = "The saved connection could not be loaded. Reconnect GitHub publishing."
+
+    def saved_publisher(self):
+        if not self.publisher_file or not self.publisher_file.is_file():
+            return {}
+        cfg = json.loads(self.publisher_file.read_text(encoding="utf-8"))
+        method = cfg.get("auth_method", "app") if isinstance(cfg, dict) else None
+        credentials = {"app":("app_id","installation_id","private_key_pem"), "pat":("pat",)}
+        if not isinstance(method, str) or method not in credentials or not all(cfg.get(k) for k in ("repository","base_branch",*credentials[method])):
+            raise ValueError("Incomplete publisher connection")
+        return cfg
+
+    def publisher_route(self, method, body, user, local):
+        if user["role"] not in ("editor", "admin"):
+            raise PermissionError("Only workflow authors can inspect publishing settings")
+        editable = self.publisher_file and local and (user["id"] == LOCAL_WORKER_OWNER or user["role"] == "admin")
+        if not editable:
+            if method != "GET":
+                raise PermissionError("Configure publishing in the local developer workspace")
+            return dict(editable=False, active=bool(self.publisher))
+        with self.profile_lock:
+            repository = self.saved_settings().get("repository", "")
+            try:
+                saved = self.saved_publisher()
+            except (ValueError, OSError):
+                saved = {}
+                self.publisher_load_error = "The saved connection could not be loaded. Reconnect GitHub publishing."
+            if method == "POST":
+                if not isinstance(body, dict):
+                    raise ValueError("Expected publishing settings")
+                if body.get("action") == "disconnect":
+                    self.publisher_file.unlink(missing_ok=True)
+                    saved = {}
+                elif body.get("action") == "connect":
+                    if not repository or body.get("repository") != repository:
+                        raise ValueError("Reopen publishing settings after saving the worker repository")
+                    saved = discover_publisher(repository, body, saved)
+                    self.publisher_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    write_private_json(self.publisher_file, saved)
+                else:
+                    raise ValueError("Choose a publishing action")
+                self.publisher_load_error = ""
+            elif method != "GET":
+                raise ValueError("Unknown publishing action")
+            active = self.publisher.cfg if self.publisher else {}
+            return dict(editable=True, repository=repository, auth_method=saved.get("auth_method", "app"), app_id=saved.get("app_id", ""),
+                        target=saved.get("repository", ""), base_branch=saved.get("base_branch", ""),
+                        branch_override=saved.get("branch_override", ""), webhooks=bool(saved.get("webhook_secret")),
+                        active=bool(active), pending=active != saved, error=self.publisher_load_error)
 
     @staticmethod
     def run_check(cmd):
@@ -127,7 +191,7 @@ class CodingConsole:
         except (OSError,subprocess.TimeoutExpired):
             return False
 
-    def worker_checks(self, p, saved_key=False, *, preparing=False):
+    def worker_checks(self, p, saved_key=False, *, preparing=False, report=ignore_activity):
         checks=[dict(label="Hermes coding profile",ready=bool(p),
                      detail=p["repository"] if p else "Open Configure worker from the Hermes workflow.")]
         if p:
@@ -140,6 +204,7 @@ class CodingConsole:
                 ("Model network",[engine,"network","inspect",p["network"]],p["network"])]:
                 if label=="Model network" and "subscription" in p:
                     continue
+                report(f"Checking {label.lower()}")
                 ready = self.run_check(cmd)
                 on_save = False
                 if label=="Pinned Git commit" and not ready:
@@ -164,6 +229,7 @@ class CodingConsole:
                 checks.append(check)
             if "subscription" in p:
                 sub = p["subscription"]
+                report("Checking the model subscription")
                 connected = connected_model(sub["provider"]) == p["model"]
                 checks.append(dict(label=PROVIDERS[sub["provider"]], ready=connected,
                                    detail=f"Local worker for {sub['owner']} · {p['model']}"))
@@ -174,9 +240,10 @@ class CodingConsole:
 
     def setup(self):
         checks = self.worker_checks(self.profile, self.model_key_available)
-        checks.append(dict(label="GitHub App publisher",ready=bool(self.publisher and shutil.which("openssl")),
+        ready = self.publisher and (self.publisher.cfg.get("auth_method") == "pat" or shutil.which("openssl"))
+        checks.append(dict(label="GitHub publishing",optional=True,ready=bool(ready),
                            detail=("Draft PRs target "+self.publisher.cfg["base_branch"] if self.publisher else
-                                   "Optional. Start the launcher with --github-publisher PROFILE to publish reviewed patches.")))
+                                   "Optional. Open GitHub publishing in the local Hermes coding workflow to connect GitHub.")))
         return {"checks":checks}
 
     def saved_settings(self):
@@ -231,7 +298,8 @@ class CodingConsole:
             repository = ""
         return dict(checkout=root, revision=checkout_commit(root, revision), repository=repository)
 
-    def candidate_settings(self, body, saved):
+    def candidate_settings(self, body, saved, report=ignore_activity):
+        report("Reading the Git checkout and pinned commit")
         fields = {}
         for name in WORKER_FIELDS:
             value = body.get(name, "")
@@ -255,6 +323,7 @@ class CodingConsole:
         if not isinstance(saved_image, str) or not saved_image.strip():
             saved_image = DEFAULT_HERMES_IMAGE
         fields["hermes_image"] = official_hermes_image(saved_image) or saved_image
+        report("Validating the model and worker settings")
         source = body.get("model_source", "endpoint")
         if isinstance(source, str) and source in PROVIDERS:
             model = connected_model(source)
@@ -280,40 +349,46 @@ class CodingConsole:
             settings.update(api_key=key, key_env=WORKER_KEY_ENV)
         return settings
 
-    def prepare_hermes_image(self, settings):
+    def prepare_hermes_image(self, settings, report=ignore_activity):
         engine = settings["container_engine"]
-        self.prepare_image(engine, settings["hermes_image"], "Hermes")
+        self.prepare_image(engine, settings["hermes_image"], "Hermes", report)
         if settings.get("verification")=="patch" and settings["verifier_image"]!=settings["hermes_image"]:
-            self.prepare_image(engine,settings["verifier_image"],"verifier")
+            self.prepare_image(engine,settings["verifier_image"],"verifier", report)
 
-    def prepare_image(self, engine, image, name):
+    def prepare_image(self, engine, image, name, report=ignore_activity):
+        report(f"Looking for the {name} image in {engine}")
         inspect = [engine,"image","inspect",image]
         if self.run_check(inspect):
             return
+        report(f"Checking that {engine} is running")
         if not self.run_check([engine,"info"]):
             raise CodingError("Start the selected container engine and save the worker again")
         source = official_hermes_image(image)
         if not source:
             raise CodingError(f"Load the configured {name} image in the selected engine and save again")
+        report(f"Downloading the {name} image from Docker Hub")
         try:
             subprocess.run([engine,"pull",source], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=900, check=True)
         except (OSError,subprocess.SubprocessError):
             raise CodingError(f"Could not download the {name} image from Docker Hub. Check registry access and save again.") from None
+        report(f"Verifying the downloaded {name} image")
         if not self.run_check(inspect):
             raise CodingError(f"The downloaded {name} image is unavailable in the selected engine")
 
-    def prepare_model_network(self, settings):
+    def prepare_model_network(self, settings, report=ignore_activity):
         if settings["network"] != DEFAULT_MODEL_NETWORK:
             return
         engine = settings["container_engine"]
+        report("Checking the model network")
         inspect = [engine,"network","inspect",DEFAULT_MODEL_NETWORK]
         if self.run_check(inspect):
             return
+        report("Creating the model network")
         if not self.run_check([engine,"network","create","--driver","bridge",DEFAULT_MODEL_NETWORK]) and not self.run_check(inspect):
             raise CodingError("Could not create the Flywheel model network. Check the container engine and save again.")
 
-    def profile_route(self, method, path, body, user, local):
+    def profile_route(self, method, path, body, user, local, report=ignore_activity):
         if user["role"] not in ("editor","admin"):
             raise PermissionError("Only workflow authors can inspect worker configuration")
         can_edit = local and (user.get("id") == LOCAL_WORKER_OWNER or user["role"] == "admin")
@@ -344,24 +419,27 @@ class CodingConsole:
                 return dict(info, pinned_available=False, pin_message=MISSING_PIN)
             info["pinned_available"] = True
             return info
-        if path == "/api/coding/profile/check":
+        if path in ("/api/coding/profile", "/api/coding/profile/check"):
+            report("Waiting for access to the worker settings")
             with self.profile_lock:
-                settings = self.candidate_settings(body, self.saved_settings())
-            return {"checks":self.worker_checks(settings, bool(settings.get("api_key")), preparing=True)}
-        if path == "/api/coding/profile":
-            with self.profile_lock:
-                settings = self.candidate_settings(body, self.saved_settings())
-                self.prepare_hermes_image(settings)
-                self.prepare_model_network(settings)
-                if "subscription" in settings:
-                    for field in ("base_url", "network"):
-                        settings.pop(field)
-                write_private_json(self.profile_file, settings)
-                self.startup_error = ""
-                return self.profile_view(local)
+                settings = self.candidate_settings(body, self.saved_settings(), report)
+                if path == "/api/coding/profile":
+                    self.prepare_hermes_image(settings, report)
+                    self.prepare_model_network(settings, report)
+                    if "subscription" in settings:
+                        for field in ("base_url", "network"):
+                            settings.pop(field)
+                    report("Writing the worker profile")
+                    write_private_json(self.profile_file, settings)
+                    self.startup_error = ""
+                    report("Refreshing worker settings")
+                    return self.profile_view(local)
+            return {"checks":self.worker_checks(settings, bool(settings.get("api_key")), preparing=True, report=report)}
         raise CodingError("Unknown worker configuration action")
 
     def route(self,method,path,body,user,*,local=False):
+        if path == "/api/coding/publisher":
+            return self.publisher_route(method, body, user, local)
         if path == "/api/coding/profile" or path.startswith("/api/coding/profile/"):
             return self.profile_route(method,path,body,user,local)
         if method=="GET" and path=="/api/coding/setup":

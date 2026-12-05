@@ -212,6 +212,94 @@ class PhaseTwo(unittest.TestCase):
         self.assertEqual(self.publish()["number"],5)
         self.assertEqual((self.remote.branch_writes,self.remote.pr_writes),(1,1))
 
+    def test_pat_publisher_verifies_reloads_and_publishes_reviewed_patch(self):
+        self.prepare()
+        coding = dict(self.publisher.coding, repository=self.repo)
+        worker = self.dir/"worker.json"
+        worker.write_text(json.dumps(coding))
+        store = self.dir/"publisher.json"
+        def console():
+            return CodingConsole(self.path, coding, profile_file=worker, publisher_file=store)
+        route = "/api/coding/publisher"
+        payload = dict(action="connect", auth_method="pat", repository=self.repo, pat="test-personal-token")
+        calls = []
+        def request(api, method, path, body=None):
+            self.assertEqual(api.token, payload["pat"])
+            calls.append((method, path))
+            if path == "/repos/"+self.repo:
+                return {"default_branch":"main", "permissions":{"push":True}}
+            if path.endswith("/pulls?per_page=1"):
+                return []
+            return self.remote.request(method, path, body)
+        with patch.object(GitHub, "request", new=request):
+            service = console()
+            view = service.route("POST",route,payload,self.owner,local=True)
+            self.assertEqual(view["auth_method"], "pat")
+            self.assertTrue(view["pending"])
+            self.assertNotIn(payload["pat"],json.dumps(view))
+            self.assertTrue(all(method == "GET" for method, path in calls))
+            with patch.object(GitHub,"request",side_effect=RemoteError(401)):
+                with self.assertRaisesRegex(ValueError,"GitHub rejected the token"):
+                    service.route("POST",route,dict(payload,pat="bad"),self.owner,local=True)
+            active = console()
+            self.assertEqual(active.publisher.cfg["pat"], payload["pat"])
+            self.assertFalse(active.route("POST",route,dict(payload, pat=""),self.owner,local=True)["pending"])
+            with self.assertRaises(PermissionError):
+                active.publisher.publish(self.rid,self.owner,1,self.digest)
+            self.assertEqual(active.publisher.publish(self.rid,self.reviewer,1,self.digest)["number"],5)
+            self.assertEqual((self.remote.branch_writes,self.remote.pr_writes),(1,1))
+        # Token-based operator profiles do not need OpenSSL or an installation ID.
+        (self.dir/"token").write_text(payload["pat"]+"\n")
+        config = self.dir/"operator.json"
+        config.write_text(json.dumps(dict(auth_method="pat",token_file="token",base_branch="main")))
+        operator = CodingConsole(self.path, coding, config)
+        self.assertIsNone(operator.secret)
+        self.assertEqual(operator.publisher.cfg["pat"],payload["pat"])
+
+    @unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL")
+    def test_local_publisher_setup_discovers_target_and_stages_credentials(self):
+        worker = self.dir / "hermes-worker.json"
+        worker.write_text(json.dumps({"repository":self.repo}))
+        storage = self.dir / "private" / "publisher.json"
+        def console(repo):
+            return CodingConsole(self.path, {"repository":repo}, profile_file=worker, publisher_file=storage)
+        service = console(self.repo)
+        route = "/api/coding/publisher"
+        pem = subprocess.check_output(["openssl","genrsa","2048"], stderr=subprocess.DEVNULL, text=True)
+        secret = "a-test-webhook-signing-secret"
+        payload = dict(action="connect", repository=self.repo, app_id="10", private_key_pem=pem,
+                       webhooks=True, webhook_secret=secret)
+        for user, local in ((self.owner,False),(self.reviewer,True)):
+            with self.assertRaises(PermissionError):
+                service.route("POST",route,payload,user,local=local)
+        replies = [{"id":30,"permissions":{"contents":"write","pull_requests":"write"}},
+                   {"token":"fixture-installation-token"},{"default_branch":"trunk"}]
+        with patch.object(GitHub,"request",side_effect=replies) as request:
+            view = service.route("POST",route,payload,self.owner,local=True)
+            self.assertEqual(request.call_args_list[0].args, ("GET","/repos/acme/example/installation"))
+            self.assertEqual(request.call_args_list[1].args[1], "/app/installations/30/access_tokens")
+        self.assertTrue(view["pending"])
+        self.assertFalse(view["active"])
+        self.assertEqual(view["base_branch"], "trunk")
+        self.assertNotIn("PRIVATE KEY", json.dumps(view))
+        self.assertNotIn(secret,json.dumps(view))
+        if os.name != "nt":
+            self.assertEqual(storage.stat().st_mode & 0o777, 0o600)
+        original = storage.read_bytes()
+        self.assertNotIn(b"fixture-installation-token", original)
+        with patch.object(GitHub,"request",side_effect=RemoteError(404)):
+            with self.assertRaisesRegex(ValueError,"Install the GitHub App"):
+                service.route("POST",route,payload,self.owner,local=True)
+        self.assertEqual(storage.read_bytes(), original)
+        active = console(self.repo)
+        self.assertEqual(active.secret, secret.encode())
+        self.assertEqual(active.publisher.cfg["installation_id"], 30)
+        self.assertFalse(active.route("GET",route,{},self.owner,local=True)["pending"])
+        self.assertIsNone(console("acme/different").publisher)
+        view = active.route("POST",route,{"action":"disconnect"},self.owner,local=True)
+        self.assertTrue(view["pending"])
+        self.assertIsNone(console(self.repo).publisher)
+
     @unittest.skipUnless(shutil.which("openssl"), "requires OpenSSL")
     def test_scoped_installation_authentication(self):
         key=self.dir/"key.pem"; pub=self.dir/"public.pem"
