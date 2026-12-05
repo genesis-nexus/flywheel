@@ -72,8 +72,10 @@ class IssueWorkflow(unittest.TestCase):
         return [self.issue, dict(self.issue, pull_request={})] if "?" in url else {"id":9}
 
     def deliver(self, key=None, *, repo=REPO, installation=123, label="flywheel-ready", secret=None):
-        payload = dict(action="labeled",repository={"full_name":repo},installation={"id":installation},
+        payload = dict(action="labeled",repository={"full_name":repo},
                        label={"name":label},issue={"labels":[{"name":label}],"body":"Untrusted webhook brief"})
+        if installation is not None:
+            payload["installation"] = {"id":installation}
         body = json.dumps(payload).encode()
         headers = {"X-GitHub-Event":"issues","X-GitHub-Delivery":key or str(uuid.uuid4()),
                    "X-Hub-Signature-256":"sha256="+hmac.new(secret or self.secret,body,hashlib.sha256).hexdigest()}
@@ -98,6 +100,16 @@ class IssueWorkflow(unittest.TestCase):
         self.intake.action("developer","toggle",{"source":self.source})
         self.assertFalse(self.deliver())
         self.assertEqual(self.counts(),(0,0,0))
+
+    def test_pat_publisher_receives_signed_repository_webhook(self):
+        self.console.publisher.cfg = {"auth_method":"pat", "repository":REPO, "base_branch":"main"}
+        self.assertFalse(self.deliver(installation=123))
+        self.assertFalse(self.deliver(repo="other/repo", installation=None))
+        with self.assertRaises(HTTPError) as error:
+            self.deliver(installation=None, secret=b"incorrect")
+        self.assertEqual(error.exception.code, 403)
+        self.assertTrue(self.deliver(installation=None))
+        self.assertEqual(self.counts(), (1,1,0))
 
     def test_redelivery_restart_and_scheduled_reconciliation(self):
         delivery = str(uuid.uuid4())

@@ -36,7 +36,8 @@ async function main() {
     }
     const auth = await client.getAuthStatus();
     if (!auth.isAuthenticated) throw new Error('Run copilot login, then start Flywheel again with --copilot-cli.');
-    const model = await selectModel(await client.listModels(), process.argv[2]);
+    const catalog = await client.rpc.models.list({});
+    const model = await selectModel(catalog.models, process.argv[2], catalog.auto);
     connection = await desktop.listen(path.join(homedir(), '.flywheel-subscriptions'), 'copilot-cli', model,
       (body, signal) => complete(client, model, directory, body, signal));
     console.error('Copilot CLI connected · ' + model);

@@ -1,5 +1,6 @@
 import { extensionCatalog, activityPanel, mountActivity } from "./assets/extensions.js";
 import { codingAvailable, mountCoding, mountSetup, mountWorkerConfig } from "./assets/coding.js";
+import { mountPublishing } from "./assets/publishing.js";
 import { pickFolder } from "./assets/folder-picker.js";
 import { mountMetrics } from "./assets/metrics.js";
 import { mountHub } from "./assets/hub.js";
@@ -170,16 +171,40 @@ function notice(msg) {
   $("#notice").textContent = msg;
   $("#notice").hidden = !msg;
 }
-async function api(path, body) {
+async function readActivity(response, onActivity) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let pending = "";
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) throw new Error("Lost contact with the launcher. Reopen worker settings to check the result.");
+      const lines = (pending + value).split("\n");
+      pending = lines.pop();
+      for (const line of lines) {
+        const event = JSON.parse(line);
+        if (event.error) throw Object.assign(new Error(event.error), {field:event.field});
+        if (event.result) return event.result;
+        onActivity(event.activity);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+async function api(path, body, onActivity) {
   const current = token();
   const response = await fetch("/api/" + path, {
     method: body === undefined ? "GET" : "POST",
     headers: {
       Authorization: "Bearer " + current,
       "Content-Type": "application/json",
+      ...(onActivity ? {Accept:"application/x-ndjson"} : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (onActivity && response.ok && response.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
+    return readActivity(response, onActivity);
+  }
   const text = await response.text();
   let value;
   try {
@@ -309,6 +334,7 @@ function inspector(t) {
       <div class="launch-actions">${canStart() ? `
         ${workerSetup ? btn("coding-worker", "Configure worker", "", workerNeeded ? "primary" : "secondary") : ""}
         <button type="button" class="${workerNeeded ? "secondary" : "primary"}" data-action="launch" data-id="${esc(t.id)}" ${note ? 'aria-describedby="setup-note"' : ""}>${icon("play")}Configure run</button>
+        ${t.id === "hermes-coding" && codingAvailable() ? btn("github-publisher","GitHub publishing","","secondary") : ""}
         ${btn("edit", "Customize", t.id, "secondary")}` : ""}${w.memory && state.memory_available ? btn("memory","Workflow memory",t.id,"secondary") : ""}</div>
     </div><div class="art-stage" aria-hidden="true"><div class="figure" data-figure="${fig}"></div></div></div>
     ${note ? `<p id="setup-note" class="setup-note">${icon("lock")}${esc(note)}</p>` : ""}
@@ -794,6 +820,10 @@ document.addEventListener("click", (e) => {
   if (action === "coding-worker" && codingAvailable() && canStart()) {
     modal("Configure Hermes worker", '<div id="worker-settings" role="region" aria-label="Worker settings">Loading worker settings…</div>', "worker");
     mountWorkerConfig($("#worker-settings"), api, options=>pickFolder(api, options));
+  }
+  if (action === "github-publisher" && codingAvailable() && canStart()) {
+    modal("GitHub publishing", '<div id="publisher-settings">Loading publishing settings…</div>', "worker");
+    mountPublishing($("#publisher-settings"), api);
   }
   if (action === "detail") detail(id, true);
   if (action === "approval") approval(id);

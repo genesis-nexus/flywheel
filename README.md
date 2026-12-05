@@ -54,6 +54,7 @@ Press **Ctrl+C** to stop. Restart from the same folder to resume with your crede
 
 | Starting point | What to open |
 | --- | --- |
+| Publish an approved patch | **Hermes coding → GitHub publishing**. Connect a GitHub App or personal access token for the worker repository. [Connect a publisher](docs/Integrations.md#connect-a-publisher-in-the-local-console) |
 | A labeled GitHub issue | **Hermes coding → Connect GitHub issues**. Track the issue, test result and draft PR on the **Work intake** board. [Issue-to-PR setup](docs/Integrations.md#start-hermes-from-a-github-issue) |
 | An incoming pull request | **Hermes pull request review → Connect pull requests**. The reviewer sees findings attached to changed lines in the captured revision. [PR review setup](docs/Integrations.md#review-an-incoming-pull-request) |
 | A personal model subscription | In local VS Code, run **Flywheel: Connect a model subscription** to use an eligible ChatGPT or GitHub Copilot plan. Claude Code users can open the review brief in their signed-in client. [Subscription setup](desktop/subscriptions/README.md) |

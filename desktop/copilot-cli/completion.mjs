@@ -19,20 +19,26 @@ export async function complete(client, model, directory, body, signal) {
         properties:{name:names.length ? {type:'string',enum:names} : {type:'string'}, arguments:{type:'string'}}}}
     }
   };
+  const fusion = model === 'fusion';
   const session = await client.createSession({
     model, workingDirectory:directory, tools:{availableTools:[]}, state:{infiniteSessions:{enabled:false}},
-    policy:{allowedModels:[model]}, enableConfigDiscovery:false,
+    ...(fusion ? {github:{capi:{fusionTier:'standard'}}} : {policy:{allowedModels:[model]}}),
+    enableConfigDiscovery:false,
     permissions:{onRequest:() => ({kind:'denied-interactively-by-user'})},
     systemMessage:{mode:'replace', content:[...instructions,
       'Produce the next assistant message in the supplied conversation. Return content and calls. ' +
       'For a tool call use an offered tool name and its arguments encoded as a JSON object string. ' +
-      'Use an empty calls array for a final response. Hermes will execute the requested tools.'].join('\n\n')}
+      'Use an empty calls array for a final response. Hermes will execute the requested tools.',
+      ...(fusion ? ['Return only a JSON object matching this schema: ' + JSON.stringify(responseSchema)] : [])].join('\n\n')}
   });
   const abort = () => { session.abort().catch(() => {}); };
   signal.addEventListener('abort', abort, {once:true});
   try {
     signal.throwIfAborted();
-    const result = await session.sendAndWait({prompt:JSON.stringify({messages:history, tools}), responseSchema}, 140000);
+    const request = {prompt:JSON.stringify({messages:history, tools})};
+    // Some Fusion routes reject the SDK response format before inference.
+    if (!fusion) request.responseSchema = responseSchema;
+    const result = await session.sendAndWait(request, 140000);
     signal.throwIfAborted();
     const message = JSON.parse(result.data.content);
     if (typeof message.content !== 'string' || !Array.isArray(message.calls)) throw new Error('Invalid CLI response');

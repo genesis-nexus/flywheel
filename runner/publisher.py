@@ -1,4 +1,4 @@
-"""Publish a verified patch with a repository-scoped GitHub App installation."""
+"""Publish an approved patch through the configured GitHub connection."""
 import base64
 from datetime import datetime, timezone
 import hashlib
@@ -47,32 +47,136 @@ class GitHub:
         except HTTPError as exc:
             raise RemoteError(exc.code) from exc
 
-    def authenticate(self):
+    def app_token(self):
         def enc(value):
             return base64.urlsafe_b64encode(value).rstrip(b"=")
         now = int(time.time())
         header = enc(b'{"alg":"RS256","typ":"JWT"}')
         claims = enc(json.dumps(dict(iss=str(self.profile["app_id"]),iat=now-60,exp=now+480)).encode())
         payload = header+b"."+claims
-        sig = subprocess.run(["openssl","dgst","-sha256","-sign",self.profile["private_key"]],
-                             input=payload,capture_output=True,check=True,timeout=10).stdout
-        jwt = (payload+b"."+enc(sig)).decode()
+        def sign(path):
+            return subprocess.run(["openssl","dgst","-sha256","-sign",str(path)],
+                                  input=payload,capture_output=True,check=True,timeout=10).stdout
+        if "private_key_pem" in self.profile:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "app.pem"
+                path.write_text(self.profile["private_key_pem"], encoding="ascii")
+                sig = sign(path)
+        else:
+            sig = sign(self.profile["private_key"])
+        return (payload+b"."+enc(sig)).decode()
+
+    def authenticate(self):
+        if self.profile.get("auth_method") == "pat":
+            self.token = self.profile["pat"]
+            return
+        jwt = self.app_token()
         data = self.request("POST",f"/app/installations/{self.profile['installation_id']}/access_tokens",
                             {"repositories":[self.profile["repository"].split("/")[1]],
                              "permissions":{"contents":"write","pull_requests":"write"}},token=jwt)
         self.token = data["token"]
 
 
+def personal_token(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[!-~]{1,4096}", value):
+        raise ValueError("Enter a valid GitHub personal access token")
+    return value
+
+
 def publisher_profile(path, coding):
     path = Path(path).resolve()
     cfg = json.loads(path.read_text())
-    if not all(str(cfg.get(k,"")).isdigit() for k in ("app_id","installation_id")):
-        raise ValueError("Supply GitHub App and installation IDs")
-    cfg["private_key"] = str((path.parent/cfg["private_key"]).resolve(strict=True))
+    method = cfg.get("auth_method", "app")
+    if method == "pat":
+        token_file = cfg.get("token_file")
+        if not isinstance(token_file, str) or not token_file:
+            raise ValueError("Specify the file containing the publisher token in token_file")
+        cfg["pat"] = personal_token((path.parent/token_file).read_text(encoding="utf-8").strip())
+    elif method == "app":
+        if not all(str(cfg.get(k,"")).isdigit() for k in ("app_id","installation_id")):
+            raise ValueError("Supply GitHub App and installation IDs")
+        cfg["private_key"] = str((path.parent/cfg["private_key"]).resolve(strict=True))
+    else:
+        raise ValueError("Choose GitHub App or personal access token authentication")
     cfg["repository"] = coding["repository"]
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",cfg["base_branch"]):
         raise ValueError("Invalid publication base branch")
     subprocess.run(["git","check-ref-format","refs/heads/"+cfg["base_branch"]],check=True)
+    return cfg
+
+
+def app_credentials(body, saved):
+    app_id = body.get("app_id")
+    if not isinstance(app_id, str) or not re.fullmatch(r"[1-9][0-9]{0,19}", app_id):
+        raise ValueError("Enter the numeric App ID from the GitHub App settings")
+    same_app = saved.get("app_id") == app_id
+    pem = body.get("private_key_pem") or (saved.get("private_key_pem") if same_app else None)
+    if (not isinstance(pem, str) or len(pem) > 16384 or
+            not re.fullmatch(r"-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----[a-zA-Z0-9+/=\r\n]+-----END \1-----\s*", pem)):
+        raise ValueError("Choose the private key (.pem) downloaded from this GitHub App")
+    return {"app_id":app_id, "private_key_pem":pem}, same_app
+
+
+def discover_publisher(repository, body, saved):
+    """Verify GitHub access before replacing the staged publisher configuration."""
+    method = body.get("auth_method", "app")
+    if method == "pat":
+        same = saved.get("auth_method") == "pat" and saved.get("repository") == repository
+        cfg = {"auth_method":"pat", "pat":personal_token(body.get("pat") or (saved.get("pat") if same else None))}
+    elif method == "app":
+        cfg, same = app_credentials(body, saved)
+    else:
+        raise ValueError("Choose GitHub App or personal access token authentication")
+    secret = body.get("webhook_secret") or (saved.get("webhook_secret", "") if same else "")
+    if body.get("webhooks") is not True:
+        secret = ""
+    elif not isinstance(secret, str) or not 24 <= len(secret) <= 4096:
+        raise ValueError("Use the same webhook secret as GitHub, at least 24 characters long")
+    branch = body.get("branch_override", "")
+    if not isinstance(branch, str) or len(branch) > 255:
+        raise ValueError("Enter a valid target branch")
+    cfg.update(repository=repository, webhook_secret=secret, branch_override=branch)
+    api = GitHub(cfg)
+    repo = "/repos/" + repository
+    try:
+        if method == "app":
+            installation = api.request("GET", repo+"/installation", token=api.app_token())
+            cfg["installation_id"] = installation["id"]
+            if installation.get("suspended_at") or any(installation["permissions"].get(key) != "write"
+                                                       for key in ("contents", "pull_requests")):
+                raise ValueError("Enable the installation and grant Contents and Pull requests read and write access")
+        api.authenticate()
+        if method == "pat":
+            repo_info = api.request("GET", repo)
+            if repo_info.get("permissions", {}).get("push") is False:
+                raise ValueError("The token owner needs write access to the worker repository")
+            api.request("GET", repo+"/pulls?per_page=1")
+            cfg["base_branch"] = branch or repo_info["default_branch"]
+        else:
+            cfg["base_branch"] = branch or api.request("GET", repo)["default_branch"]
+        if branch:
+            try:
+                api.request("GET", repo+"/branches/"+quote(branch, safe=""))
+            except RemoteError as error:
+                if error.status == 404:
+                    raise ValueError("The target branch was not found in the worker repository") from None
+                raise
+    except RemoteError as error:
+        if method == "pat":
+            if error.status == 401:
+                raise ValueError("GitHub rejected the token. Replace it if it expired or was revoked") from None
+            raise ValueError(f"GitHub returned HTTP {error.status}. Check the token’s repository access, permissions and organization approval") from None
+        if error.status == 401:
+            raise ValueError("GitHub rejected the App credentials. Check the App ID and private key") from None
+        if error.status == 404:
+            raise ValueError("Install the GitHub App on the worker repository and try again") from None
+        raise ValueError(f"GitHub returned HTTP {error.status}. Check the installation access and try again") from None
+    except FileNotFoundError:
+        raise ValueError("Install OpenSSL on the computer running Flywheel") from None
+    except subprocess.SubprocessError:
+        raise ValueError("OpenSSL could not sign with this key. Choose the private key for this GitHub App") from None
+    except (OSError, KeyError):
+        raise ValueError("Could not verify the publishing connection with GitHub. Check connectivity and try again") from None
     return cfg
 
 
@@ -264,8 +368,13 @@ class Publisher:
         payload=json.loads(body)
         if payload["repository"]["full_name"].lower()!=self.cfg["repository"].lower():
             return {"accepted":False}
+        installation = (payload.get("installation") or {}).get("id")
+        if self.cfg.get("auth_method") == "pat":
+            source_matches = installation is None
+        else:
+            source_matches = installation is not None and str(installation) == str(self.cfg.get("installation_id"))
         if event == "issues":
-            if (not wake_issues or str((payload.get("installation") or {}).get("id")) != str(self.cfg["installation_id"])
+            if (not wake_issues or not source_matches
                     or payload.get("action") not in ("opened","reopened","labeled","unlabeled","closed","edited")):
                 return {"accepted":False}
             labels = [label["name"] for label in payload["issue"]["labels"]]
@@ -274,7 +383,7 @@ class Publisher:
             return wake_issues(key, self.cfg["repository"], labels)
         pr=payload["pull_request"]
         queued = False
-        if (wake_issues and str((payload.get("installation") or {}).get("id")) == str(self.cfg.get("installation_id",""))
+        if (wake_issues and source_matches
                 and payload.get("action") in ("opened","reopened","synchronize","labeled","unlabeled","ready_for_review","closed","converted_to_draft")):
             labels = [v["name"] for v in pr.get("labels",[])]
             if payload.get("label"):

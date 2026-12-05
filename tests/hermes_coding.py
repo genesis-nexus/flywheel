@@ -9,6 +9,7 @@ import tempfile
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -187,6 +188,44 @@ class CodingTests(unittest.TestCase):
                 with self.assertRaisesRegex(CodingError,"Could not download the Hermes image"):
                     console.route("POST","/api/coding/profile",payload,developer,local=True)
         self.assertFalse(path.exists())
+
+    def test_worker_activity_streams_before_save_finishes_and_preserves_field_errors(self):
+        database = self.root / "hub.sqlite"
+        with db(database) as connection:
+            connection.executescript((ROOT/"db/schema.sql").read_text())
+        users = [{"id":"developer","role":"editor","token":"fixture-developer"}]
+        intake = Intake(database, {"users":users}, {}, "")
+        path = self.root / "hermes-worker.json"
+        console = CodingConsole(database, profile_file=path)
+        server = gateway(0, 1, intake, console, local_worker_setup=True)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        payload = dict(self.profile, checkout=str(self.repo), use_key=True, api_key="fixture-secret")
+
+        def submit(settings):
+            return urlopen(Request(f"http://127.0.0.1:{server.server_port}/api/coding/profile",
+                                   json.dumps(settings).encode(), headers={"Content-Type":"application/json",
+                                   "Authorization":"Bearer fixture-developer","Accept":"application/x-ndjson"}), timeout=5)
+
+        resume = Event()
+        def wait_for_reader(cmd):
+            if cmd[1:3] == ["image", "inspect"]:
+                return resume.wait(5)
+            return True
+
+        with patch.object(console, "run_check", side_effect=wait_for_reader), submit(payload) as response:
+            self.assertEqual(response.headers.get_content_type(), "application/x-ndjson")
+            while "Hermes image" not in json.loads(response.readline())["activity"]:
+                pass
+            self.assertFalse(path.exists())
+            resume.set()
+            remaining = response.read()
+            self.assertNotIn(b"fixture-secret", remaining)
+            self.assertTrue(json.loads(remaining.splitlines()[-1])["result"]["has_key"])
+        with submit(dict(payload, revision="0"*40)) as response:
+            last = json.loads(response.readlines()[-1])
+            self.assertEqual(last["field"], "checkout")
+            self.assertIn("pinned commit", last["error"])
 
     def test_worker_uses_explicit_commit_when_checkout_head_is_unborn(self):
         path = self.root / "hermes-worker.json"

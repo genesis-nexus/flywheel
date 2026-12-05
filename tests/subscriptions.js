@@ -33,6 +33,45 @@ test('CLI model selection accepts bare Copilot IDs with optional provider metada
   await assert.rejects(selectModel([{id:'blocked', policy:{state:'disabled'}}]), /disabled by policy/);
 });
 
+test('CLI offers Fusion Standard from enabled Copilot routing tiers', async () => {
+  const {selectModel} = await import('../desktop/copilot-cli/models.mjs');
+  const models = [{id:'auto', provider:{kind:'copilot', id:'gh'}}];
+  const auto = {providerId:'gh', tiers:[{fusionTier:'standard', status:{enabled:true}}]};
+  assert.equal(await selectModel(models, 'fusion', auto), 'fusion');
+  assert.equal(await selectModel([], undefined, auto), 'fusion');
+  assert.equal(await selectModel(models, 'fusion'), 'fusion');
+  assert.equal(await selectModel([{id:'fusion'}], 'fusion'), 'fusion');
+  await assert.rejects(selectModel(models, 'fusion', {...auto, providerId:'other'}), /Fusion Standard is unavailable/);
+  await assert.rejects(selectModel([{...models[0], policy:{state:'disabled'}}], 'fusion', auto), /unavailable/);
+  auto.tiers[0].status.enabled = false;
+  await assert.rejects(selectModel(models, 'fusion', auto), /Fusion Standard is unavailable/);
+  assert.equal(await selectModel(models, undefined, auto), 'auto');
+});
+
+test('Fusion requests Standard and validates Hermes tool calls from an unformatted turn', async () => {
+  const {complete} = await import('../desktop/copilot-cli/completion.mjs');
+  let content = JSON.stringify({content:'',calls:[call.function]});
+  const client = {
+    async createSession(config) {
+      assert.equal(config.model, 'fusion');
+      assert.equal(config.github.capi.fusionTier, 'standard');
+      assert.deepEqual(config.tools.availableTools, []);
+      assert.match(config.systemMessage.content, /Return only a JSON object/);
+      return {sessionId:'test', disconnect:async()=>{}, async sendAndWait(options) {
+        assert.equal(options.responseSchema, undefined);
+        return {data:{content}};
+      }};
+    },
+    deleteSession:async()=>{}
+  };
+  const run = () => complete(client, 'fusion', '/tmp', body, new AbortController().signal);
+  assert.deepEqual((await run()).tool_calls[0].function, call.function);
+  content = JSON.stringify({content:'done',calls:[]});
+  assert.equal((await run()).content, 'done');
+  content = JSON.stringify({content:'',calls:[{name:'other',arguments:'{}'}]});
+  await assert.rejects(run(), /Unknown tool/);
+});
+
 test('CLI completions return tool calls to Hermes with host tools disabled', async () => {
   const {complete} = await import('../desktop/copilot-cli/completion.mjs');
   const closed = [];
