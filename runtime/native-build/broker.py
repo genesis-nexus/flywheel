@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import socket
 
+from jsonschema import ValidationError, validators
+
 from isolation import LIMIT, canonical, digest, require
 
 DEFS = json.loads((Path(__file__).resolve().parents[2] / "contracts/build-v1/messages.schema.json").read_text())["$defs"]
@@ -18,30 +20,32 @@ def decode(data):
     return json.loads(data, object_pairs_hook=unique)
 
 
+def _is_integer(checker, instance):
+    # Match the closed contract: JSON integers only. Booleans and floats such as 1.0 are rejected.
+    return type(instance) is int
+
+
+def _pattern(validator, pattern, instance, schema):
+    # The contract anchors identifiers with fullmatch. The stock keyword uses search, which
+    # lets "$" accept a trailing newline.
+    if validator.is_type(instance, "string") and not re.fullmatch(pattern, instance):
+        yield ValidationError(f"{instance!r} does not fully match {pattern!r}")
+
+
+_Validator = validators.extend(
+    validators.Draft202012Validator,
+    validators={"pattern": _pattern},
+    type_checker=validators.Draft202012Validator.TYPE_CHECKER.redefine("integer", _is_integer),
+)
+
+
 def validate(value, schema):
-    """Evaluate the keywords in FW01's closed submit, identity, lookup and cancel schemas."""
-    if "$ref" in schema:
-        return validate(value, DEFS[schema["$ref"].split("/")[-1]])
-    if "const" in schema:
-        require(value == schema["const"], "Invalid constant")
-    if "enum" in schema:
-        require(value in schema["enum"], "Invalid enumeration")
-    kind = schema.get("type")
-    if kind == "object":
-        require(isinstance(value, dict) and set(value) == set(schema["required"]), "Invalid fields")
-        for key, prop in schema["properties"].items():
-            validate(value[key], prop)
-    elif kind == "string":
-        require(isinstance(value, str) and schema.get("minLength", 0) <= len(value)
-                <= schema.get("maxLength", len(value)), "Invalid string")
-        if "pattern" in schema:
-            require(re.fullmatch(schema["pattern"], value), "Invalid identifier")
-    elif kind == "integer":
-        require(type(value) is int and schema["minimum"] <= value <= schema["maximum"], "Invalid integer")
-    elif kind == "array":
-        require(isinstance(value, list) and len(value) >= schema["minItems"], "Invalid array")
-        for item in value:
-            validate(item, schema["items"])
+    """Validate against FW01's closed submit, identity, lookup and cancel schemas with jsonschema."""
+    root = {**schema, "$defs": DEFS}
+    try:
+        _Validator(root).validate(value)
+    except ValidationError as error:
+        raise ValueError(f"Invalid message: {error.message}") from None
 
 
 def broker_timeout(profile):
