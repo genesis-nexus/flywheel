@@ -190,6 +190,29 @@ an environment variable with `key_env` for model authentication. The HTTPS
 identity deployment requires operator profiles. The local launcher can use
 its saved worker profile with `--github-publisher` or `--subscription`.
 
+### mini-swe-agent as the coding agent
+
+Set `"agent": "mini-swe-agent"` in the worker profile (see `examples/mini-swe-agent-coding.json`)
+to run [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) instead of Hermes in the agent
+stage. Checkout, patch collection, the independent check, receipts and `tests_passed` are the same
+code path. Only the agent container changes. (This prototype is a draft, see the pull request for the
+tested and untested parts.)
+
+- Build the agent image with `runner/images/mini-swe-agent/Dockerfile`, and put its name in
+  `hermes_image` (the field names the agent-stage image). Pin it by digest for production.
+- It calls an OpenAI-compatible `base_url` through litellm as `openai/<model>`, on the same dedicated
+  Docker network and `key_env` credential as Hermes. Subscription connections do not work with it.
+- Limits live under `mini`: `step_limit` (default 50), `cost_limit` in dollars (default 0.5),
+  `wall_time_limit_seconds` (default 540, at most 570) and `command_timeout` (default 60). The agent
+  stage is killed at 600 seconds and the whole attempt at 960, so the wall-time limit must stay below 600.
+- Exit status mapping: `Submitted` is a normal run. `LimitsExceeded`, `TimeExceeded` and
+  `RepeatedFormatError` still produce a patch that the independent check runs against, but
+  `tests_passed` is false and the label says the agent stopped. Any other failure, including a rejected
+  credential, fails the step with no patch.
+- The artifact body carries the exit status, steps, model calls, cost, the trajectory's SHA-256 and size,
+  and the first 30 commands. The full trajectory JSON is not stored, because the receipt and 24 KB patch
+  caps leave no room for it.
+
 Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,
 and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and
 LFS content hydration are outside this version. The model has up to ten
