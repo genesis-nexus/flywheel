@@ -1,0 +1,49 @@
+{
+ "tasks": [
+  {
+   "id": "t1_slugify",
+   "split": "train",
+   "habit": "empty",
+   "good": "def f(s):\n    return '-'.join(s.lower().split()) if s.strip() else ''\n",
+   "bad": "def f(s):\n    return '-'.join(s.lower().split())\n",
+   "test": "from sol import f\nassert f('Hello World')=='hello-world'\nassert f('   ')==''\n",
+   "ceiling_cents": 5
+  },
+  {
+   "id": "t2_mean",
+   "split": "train",
+   "habit": "empty",
+   "good": "def f(xs):\n    return sum(xs)/len(xs) if xs else 0.0\n",
+   "bad": "def f(xs):\n    return sum(xs)/len(xs)\n",
+   "test": "from sol import f\nassert f([1,2,3])==2\nassert f([])==0.0\n",
+   "ceiling_cents": 5
+  },
+  {
+   "id": "t3_maxlen",
+   "split": "heldout",
+   "habit": "empty",
+   "good": "def f(ws):\n    return max((len(w) for w in ws), default=0)\n",
+   "bad": "def f(ws):\n    return max(len(w) for w in ws)\n",
+   "test": "from sol import f\nassert f(['a','abc'])==3\nassert f([])==0\n",
+   "ceiling_cents": 5
+  },
+  {
+   "id": "t4_firstdup",
+   "split": "heldout",
+   "habit": "order",
+   "good": "def f(xs):\n    seen=set()\n    for x in xs:\n        if x in seen: return x\n        seen.add(x)\n    return None\n",
+   "bad": "def f(xs):\n    d=[x for x in set(xs) if xs.count(x)>1]\n    return d[0] if d else None\n",
+   "test": "from sol import f\nassert f([3,1,3,1])==3\nassert f([2,2,1,1])==2\nassert f([5,1,1,5])==1\nassert f([1,2])is None\n",
+   "ceiling_cents": 5
+  },
+  {
+   "id": "t5_parse",
+   "split": "heldout",
+   "habit": "none",
+   "good": "def f(s):\n    try:\n        return int(s)\n    except (ValueError, TypeError):\n        return None\n",
+   "bad": "def f(s):\n    return int(s)\n",
+   "test": "from sol import f\nassert f('12')==12\nassert f('x') is None\nassert f(None) is None\n",
+   "ceiling_cents": 5
+  }
+ ]
+}
