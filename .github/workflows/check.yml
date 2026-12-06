@@ -18,6 +18,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install native broker dependencies
+        run: python -m pip install -r runtime/native-build/requirements.txt
+      - name: Verify native broker schema validation
+        run: python tests/broker_schema.py -v
       - name: Verify adaptive agent tools and pilot accounting
         if: runner.os == 'Linux'
         run: python tests/repository_context_agent.py -v
