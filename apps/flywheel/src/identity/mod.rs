@@ -3,7 +3,8 @@ use super::*;
 use anyhow::{anyhow, ensure};
 use axum::{extract::Request, middleware::Next};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use ring::{digest, signature};
+use jsonwebtoken as jwt;
+use ring::digest;
 use rusqlite::params;
 use std::collections::BTreeMap;
 
@@ -22,39 +23,43 @@ impl Profile {
     }
     fn owner(&self, token: &str) -> Result<&str> {
         ensure!(token.len() < 16384, "Invalid bearer");
-        let (input, sig) = token.rsplit_once('.').context("Invalid bearer")?;
-        let (header, payload) = input.split_once('.').context("Invalid bearer")?;
-        let header: Value = serde_json::from_slice(&B64.decode(header)?)?;
+        // jsonwebtoken does not surface `crit`. Reject any critical-header token explicitly,
+        // because this verifier understands no critical extensions.
+        let raw = token.split('.').next().context("Invalid bearer")?;
+        let raw: Value = serde_json::from_slice(&B64.decode(raw)?)?;
+        ensure!(raw.get("crit").is_none(), "Invalid signature algorithm");
+        let header = jwt::decode_header(token).map_err(|_| anyhow!("Invalid bearer"))?;
         ensure!(
-            header["alg"] == "EdDSA" && header.get("crit").is_none(),
+            header.alg == jwt::Algorithm::EdDSA,
             "Invalid signature algorithm"
         );
-        let key = &self
+        let key = self
             .keys
-            .get(header["kid"].as_str().context("Missing key")?)
+            .get(header.kid.as_deref().context("Missing key")?)
             .context("Unknown key")?;
-        signature::UnparsedPublicKey::new(&signature::ED25519, B64.decode(key)?)
-            .verify(input.as_bytes(), &B64.decode(sig)?)
-            .map_err(|_| anyhow!("Invalid signature"))?;
-        let claims: Value = serde_json::from_slice(&B64.decode(payload)?)?;
-        let now = now();
-        ensure!(
-            claims["iss"] == self.issuer
-                && (claims["aud"] == self.audience
-                    || claims["aud"]
-                        .as_array()
-                        .is_some_and(|a| a.iter().any(|v| v == &self.audience)))
-                && claims["exp"].as_u64().is_some_and(|t| t > now)
-                && claims
-                    .get("nbf")
-                    .is_none_or(|v| v.as_u64().is_some_and(|t| t <= now)),
-            "Invalid claims"
-        );
+        let mut rules = jwt::Validation::new(jwt::Algorithm::EdDSA);
+        rules.leeway = 0;
+        rules.validate_nbf = true;
+        rules.set_issuer(&[&self.issuer]);
+        rules.set_audience(&[&self.audience]);
+        rules.set_required_spec_claims(&["exp", "iss", "aud"]);
+        let claims = jwt::decode::<Claims>(
+            token,
+            &jwt::DecodingKey::from_ed_der(&B64.decode(key)?),
+            &rules,
+        )
+        .map_err(|_| anyhow!("Invalid claims or signature"))?
+        .claims;
         self.subjects
-            .get(claims["sub"].as_str().context("Missing subject")?)
+            .get(&claims.sub)
             .map(String::as_str)
             .context("Unknown subject")
     }
+}
+
+#[derive(Deserialize)]
+struct Claims {
+    sub: String,
 }
 
 fn schema(h: &Hub) -> Result<()> {
@@ -207,4 +212,130 @@ pub(super) fn scoped_run(
             params![id,actor,review,target],|r|r.get(0))?;
         Ok(serde_json::from_str(&raw)?)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::{
+        rand::SystemRandom,
+        signature::{Ed25519KeyPair, KeyPair},
+    };
+
+    fn keypair() -> Ed25519KeyPair {
+        let doc = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap();
+        Ed25519KeyPair::from_pkcs8(doc.as_ref()).unwrap()
+    }
+
+    fn profile(pair: &Ed25519KeyPair) -> Profile {
+        Profile {
+            issuer: "https://issuer.test".into(),
+            audience: "flywheel".into(),
+            keys: BTreeMap::from([("k1".into(), B64.encode(pair.public_key().as_ref()))]),
+            subjects: BTreeMap::from([("sub-1".into(), "owner-1".into())]),
+        }
+    }
+
+    fn sign(pair: &Ed25519KeyPair, header: Value, claims: Value) -> String {
+        let input = format!(
+            "{}.{}",
+            B64.encode(header.to_string()),
+            B64.encode(claims.to_string())
+        );
+        let sig = pair.sign(input.as_bytes());
+        format!("{input}.{}", B64.encode(sig.as_ref()))
+    }
+
+    fn header() -> Value {
+        json!({"alg":"EdDSA","kid":"k1"})
+    }
+
+    fn claims() -> Value {
+        json!({"iss":"https://issuer.test","aud":"flywheel","sub":"sub-1","exp":now()+300})
+    }
+
+    fn rejects(p: &Profile, token: &str) {
+        assert!(p.owner(token).is_err(), "token should be rejected");
+    }
+
+    #[test]
+    fn accepts_a_valid_token_and_maps_the_subject() {
+        let pair = keypair();
+        let p = profile(&pair);
+        assert_eq!(
+            p.owner(&sign(&pair, header(), claims())).unwrap(),
+            "owner-1"
+        );
+    }
+
+    #[test]
+    fn accepts_audience_arrays_and_past_nbf() {
+        let pair = keypair();
+        let p = profile(&pair);
+        let mut c = claims();
+        c["aud"] = json!(["other", "flywheel"]);
+        c["nbf"] = json!(now() - 10);
+        assert_eq!(p.owner(&sign(&pair, header(), c)).unwrap(), "owner-1");
+    }
+
+    #[test]
+    fn rejects_bad_headers() {
+        let pair = keypair();
+        let p = profile(&pair);
+        rejects(
+            &p,
+            &sign(&pair, json!({"alg":"EdDSA","kid":"unknown"}), claims()),
+        );
+        rejects(&p, &sign(&pair, json!({"alg":"EdDSA"}), claims()));
+        rejects(
+            &p,
+            &sign(&pair, json!({"alg":"HS256","kid":"k1"}), claims()),
+        );
+        rejects(&p, &sign(&pair, json!({"alg":"none","kid":"k1"}), claims()));
+        rejects(
+            &p,
+            &sign(
+                &pair,
+                json!({"alg":"EdDSA","kid":"k1","crit":["exp"]}),
+                claims(),
+            ),
+        );
+    }
+
+    #[test]
+    fn rejects_bad_claims() {
+        let pair = keypair();
+        let p = profile(&pair);
+        let bad = |key: &str, value: Value| {
+            let mut c = claims();
+            c[key] = value;
+            sign(&pair, header(), c)
+        };
+        rejects(&p, &bad("iss", json!("https://evil.test")));
+        rejects(&p, &bad("aud", json!("someone-else")));
+        rejects(&p, &bad("aud", json!(["a", "b"])));
+        rejects(&p, &bad("exp", json!(now() - 1)));
+        rejects(&p, &bad("nbf", json!(now() + 3600)));
+        rejects(&p, &bad("sub", json!("sub-unmapped")));
+        for missing in ["iss", "aud", "exp", "sub"] {
+            let mut c = claims();
+            c.as_object_mut().unwrap().remove(missing);
+            rejects(&p, &sign(&pair, header(), c));
+        }
+    }
+
+    #[test]
+    fn rejects_forged_malformed_and_oversized_tokens() {
+        let pair = keypair();
+        let p = profile(&pair);
+        let other = keypair();
+        rejects(&p, &sign(&other, header(), claims()));
+        let good = sign(&pair, header(), claims());
+        let (head, _) = good.rsplit_once('.').unwrap();
+        rejects(&p, &format!("{head}.{}", B64.encode([0u8; 64])));
+        rejects(&p, "");
+        rejects(&p, "a.b");
+        rejects(&p, "not.a.token");
+        rejects(&p, &"a".repeat(16384));
+    }
 }
