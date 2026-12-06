@@ -13,18 +13,28 @@ class Refused(Exception):
     pass
 
 
-def propose(ledger, evidence_list, distiller, banned_terms=()):
-    """Distill one candidate lesson from verifier-failed evidence. It is not live until it passes replay and approval."""
+def propose(ledger, evidence_list, distiller, banned_terms=(), kind="correctness", metric=""):
+    """Distill one candidate lesson from verifier evidence. It is not live until it passes replay and approval.
+
+    kind "correctness" takes verifier-failed evidence and is scored on pass rate. kind "efficiency" takes
+    verifier-passed evidence with measurements and is scored on `metric` (cost_cents or steps), with pass rate as a hard floor.
+    """
+    if kind not in ("correctness", "efficiency"):
+        raise Refused("Unknown lesson kind %r" % kind)
+    if kind == "efficiency" and metric not in ("cost_cents", "steps"):
+        raise Refused("Efficiency lessons need metric cost_cents or steps")
     if not evidence_list:
-        raise Refused("No verifier-failed evidence")
+        raise Refused("No verifier evidence")
+    if any(e.get("kind", "correctness") != kind for e in evidence_list):
+        raise Refused("Evidence kind does not match a %s lesson" % kind)
     template_ids = {e["template_id"] for e in evidence_list}
     if len(template_ids) != 1:
         raise Refused("Evidence must come from one template")
     for item in evidence_list:
         ledger.add_evidence(item)
     lesson = " ".join(distiller(evidence_list[0] if len(evidence_list) == 1 else evidence_list).split())
-    problems = distill.check_lesson(lesson, banned_terms)
-    candidate = ledger.add_candidate(template_ids.pop(), lesson, [e["id"] for e in evidence_list])
+    problems = distill.check_lesson(lesson, banned_terms, kind)
+    candidate = ledger.add_candidate(template_ids.pop(), lesson, [e["id"] for e in evidence_list], kind, metric)
     if problems:
         ledger.set_state(candidate["id"], "rejected", "candidate")
         raise Refused("Lesson rejected: " + "; ".join(problems))
@@ -42,18 +52,30 @@ def evaluate(ledger, cid, tasks_path, runner, budget_cents, repeats=1, frozen_di
     if len(proposed) > MAX_ACTIVE or sum(len(x.encode()) for x in proposed) > MAX_ACTIVE_BYTES:
         raise Refused("Retire a lesson first: limit is %d lessons, %d bytes" % (MAX_ACTIVE, MAX_ACTIVE_BYTES))
     spent = [0]
+    efficient = candidate["kind"] == "efficiency"
     try:
-        baseline = replay.score(tasks, runner, active, repeats, spent, budget_cents)
-        scores = replay.score(tasks, runner, proposed, repeats, spent, budget_cents)
+        if efficient:
+            baseline, base_means = replay.score_detailed(tasks, runner, active, repeats, spent, budget_cents)
+            scores, cand_means = replay.score_detailed(tasks, runner, proposed, repeats, spent, budget_cents)
+        else:
+            baseline = replay.score(tasks, runner, active, repeats, spent, budget_cents)
+            scores = replay.score(tasks, runner, proposed, repeats, spent, budget_cents)
     except replay.BudgetExceeded as error:
         ledger.run("INSERT INTO replays (candidate,evalset_digest,baseline,scores,promote,reasons,spent_cents,at) VALUES (?,?,?,?,?,?,?,?)",
                    (cid, found, "{}", "{}", 0, json.dumps([str(error)]), spent[0], int(time.time())))
         ledger.set_state(cid, "blocked", "candidate")
         return gate.GateResult(False, (str(error),), (), {}, {})
-    result = gate.decide(evalset.splits(tasks), baseline, scores, **gate_options)
-    ledger.run("INSERT INTO replays (candidate,evalset_digest,baseline,scores,promote,reasons,spent_cents,at) VALUES (?,?,?,?,?,?,?,?)",
+    detail = {}
+    if efficient:
+        metric = candidate["metric"]
+        detail = {"metric": metric, "baseline": base_means.get(metric, {}), "candidate": cand_means.get(metric, {})}
+        result = gate.decide_efficiency(evalset.splits(tasks), baseline, scores, detail["baseline"], detail["candidate"],
+                                        **gate_options)
+    else:
+        result = gate.decide(evalset.splits(tasks), baseline, scores, **gate_options)
+    ledger.run("INSERT INTO replays (candidate,evalset_digest,baseline,scores,promote,reasons,spent_cents,at,detail) VALUES (?,?,?,?,?,?,?,?,?)",
                (cid, found, json.dumps(baseline), json.dumps(scores), int(result.promote), json.dumps(list(result.reasons)),
-                spent[0], int(time.time())))
+                spent[0], int(time.time()), json.dumps(detail)))
     ledger.set_state(cid, "proposed" if result.promote else "rejected", "candidate")
     return result
 

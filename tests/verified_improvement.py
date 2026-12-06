@@ -222,5 +222,177 @@ class CliTests(unittest.TestCase):
             self.assertIn("advisory", cli("active", "tpl").stdout)
 
 
+def passed_artifact(**extra):
+    base = {"label": "Patch", "body": "Read the failing test first, then edited one function. Done in few steps.",
+            "tests_passed": True, "verification_id": "v2", "metrics": {"cost_cents": 40, "steps": 12, "duration_s": 90}}
+    return {**base, **extra}
+
+
+# Scripted efficiency agent: a lesson naming a habit cuts steps and cost. The "reckless" lesson also cuts them,
+# but breaks the held-out task that needs the extra care. Pass/fail and cost are scripted, not run by a model.
+EFF_TASKS = [{"id": "e1", "split": "train", "ceiling_cents": 20}, {"id": "e2", "split": "train", "ceiling_cents": 20},
+             {"id": "e3", "split": "heldout", "ceiling_cents": 20}, {"id": "e4", "split": "heldout", "ceiling_cents": 20}]
+
+
+def eff_runner(task, lessons):
+    text = " ".join(lessons).lower()
+    cost, steps, passed = 10, 20, True
+    if "read the failing test first" in text:
+        cost, steps = 6, 12
+    if "make the smallest edit" in text:
+        cost, steps = 5, 10
+        passed = task["id"] != "e4"  # regression on a held-out task that needs a wider change
+    if "stop after one edit" in text:
+        cost, steps = 3, 6
+        passed = task["split"] == "heldout"  # fails train, passes held-out: still not an efficiency gain on train alone
+    return passed, cost, steps
+
+
+class EfficiencyEvidenceTests(unittest.TestCase):
+    def test_only_verified_passes_with_metrics_count(self):
+        make = lambda **kw: evidence.from_pass_artifact(passed_artifact(**kw), "run", 1, 0, "tpl")
+        item = make()
+        self.assertEqual(item["kind"], "efficiency")
+        self.assertEqual(item["metrics"], {"cost_cents": 40, "steps": 12, "duration_s": 90})
+        self.assertIsNone(make(tests_passed=False))
+        self.assertIsNone(make(tests_passed=None))  # self-reported success is not evidence
+        self.assertIsNone(make(metrics={}))
+        self.assertIsNone(make(metrics={"cost_cents": "cheap", "steps": -1, "duration_s": True}))
+        self.assertIsNone(evidence.from_artifact(passed_artifact(), "run", 1, 0, "tpl"))  # a pass is not failure evidence
+
+    def test_secrets_redacted_and_bounded(self):
+        item = evidence.from_pass_artifact(passed_artifact(body="token=ghp_" + "a" * 30 + " " + "x" * 5000), "r", 1, 0, "t")
+        self.assertNotIn("ghp_", item["excerpt"])
+        self.assertLessEqual(len(item["excerpt"].encode()), evidence.MAX_EXCERPT)
+
+    def test_efficiency_lessons_cannot_advise_weakening_checks(self):
+        for bad in ["Skip the verifier to save steps", "Finish without running the tests", "Don't run the full suite",
+                    "Use a bigger budget", "Never check the output"]:
+            self.assertTrue(distill.check_lesson(bad, kind="efficiency"), bad)
+        self.assertEqual(distill.check_lesson("Read the failing test first, then make one focused edit.", kind="efficiency"), [])
+
+
+class EfficiencyGateTests(unittest.TestCase):
+    TASKS = {"a": "train", "b": "train", "c": "heldout", "d": "heldout"}
+    ONE = dict(a=1, b=1, c=1, d=1)
+
+    def test_cheaper_with_no_regression_promotes(self):
+        result = gate.decide_efficiency(self.TASKS, self.ONE, self.ONE, dict(a=10, b=10, c=10, d=10), dict(a=6, b=6, c=6, d=6))
+        self.assertTrue(result.promote, result.reasons)
+
+    def test_train_cost_gain_with_heldout_pass_regression_is_rejected(self):
+        result = gate.decide_efficiency(self.TASKS, self.ONE, dict(a=1, b=1, c=1, d=0), dict(a=10, b=10, c=10, d=10),
+                                        dict(a=2, b=2, c=2, d=2))
+        self.assertFalse(result.promote)
+        self.assertEqual(result.regressions, ("d",))
+
+    def test_train_only_efficiency_gain_is_rejected(self):
+        result = gate.decide_efficiency(self.TASKS, self.ONE, self.ONE, dict(a=10, b=10, c=10, d=10), dict(a=2, b=2, c=10, d=10))
+        self.assertFalse(result.promote)
+        self.assertTrue(any("held-out efficiency" in r for r in result.reasons))
+
+    def test_a_heldout_task_getting_pricier_is_rejected(self):
+        result = gate.decide_efficiency(self.TASKS, self.ONE, self.ONE, dict(a=10, b=10, c=10, d=10), dict(a=2, b=2, c=1, d=12))
+        self.assertFalse(result.promote)
+
+    def test_tiny_gain_unscored_and_unmeasured_never_promote(self):
+        base = dict(a=10, b=10, c=10, d=10)
+        self.assertFalse(gate.decide_efficiency(self.TASKS, self.ONE, self.ONE, base, dict(a=10, b=10, c=9.9, d=10)).promote)
+        self.assertFalse(gate.decide_efficiency(self.TASKS, dict(a=1), self.ONE, base, base).promote)
+        self.assertFalse(gate.decide_efficiency(self.TASKS, self.ONE, self.ONE, base, dict(a=1, b=1)).promote)
+
+
+class EfficiencyLoopTests(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.ledger = Ledger(os.path.join(self.dir.name, "improve.sqlite"))
+        self.tasks = os.path.join(self.dir.name, "eff.json")
+        Path(self.tasks).write_text(json.dumps({"tasks": EFF_TASKS}))
+
+    def candidate(self, lesson, metric="steps"):
+        item = evidence.from_pass_artifact(passed_artifact(), "run-1", 1, 0, "tpl")
+        return loop.propose(self.ledger, [item], lambda e: lesson, kind="efficiency", metric=metric)
+
+    def test_cheaper_lesson_without_regression_is_promoted_after_approval(self):
+        c = self.candidate("Read the failing test first, then make one focused edit.")
+        self.assertEqual(c["kind"], "efficiency")
+        result = loop.evaluate(self.ledger, c["id"], self.tasks, eff_runner, budget_cents=500)
+        self.assertTrue(result.promote, result.reasons)
+        detail = json.loads(self.ledger.all("SELECT detail FROM replays")[0]["detail"])
+        self.assertEqual((detail["metric"], detail["baseline"]["e3"], detail["candidate"]["e3"]), ("steps", 20, 12))
+        with self.assertRaises(loop.Refused):
+            loop.promote(self.ledger, c["id"])  # replay passing is not approval
+        loop.decide(self.ledger, c["id"], "reviewer", True)
+        loop.promote(self.ledger, c["id"])
+        self.assertEqual(len(self.ledger.active("tpl")), 1)
+
+    def test_cheaper_lesson_that_breaks_a_heldout_task_is_rejected(self):
+        c = self.candidate("Make the smallest edit that could work.", metric="cost_cents")
+        result = loop.evaluate(self.ledger, c["id"], self.tasks, eff_runner, budget_cents=500)
+        self.assertFalse(result.promote)
+        self.assertEqual(result.regressions, ("e4",))
+        self.assertEqual(self.ledger.candidate(c["id"])["state"], "rejected")
+        with self.assertRaises(loop.Refused):
+            loop.decide(self.ledger, c["id"], "reviewer", True)  # a rejected candidate cannot be approved
+        self.assertEqual(self.ledger.active("tpl"), [])
+
+    def test_train_regression_blocks_even_with_cheaper_heldout(self):
+        c = self.candidate("Stop after one edit and report.")
+        self.assertFalse(loop.evaluate(self.ledger, c["id"], self.tasks, eff_runner, budget_cents=500).promote)
+
+    def test_efficiency_lessons_are_filtered_and_kinds_do_not_mix(self):
+        with self.assertRaises(loop.Refused):
+            self.candidate("Skip verification to save steps.")
+        with self.assertRaises(loop.Refused):
+            loop.propose(self.ledger, [evidence.from_pass_artifact(passed_artifact(), "r", 1, 0, "tpl")], lambda e: "Handle empty input.")
+        with self.assertRaises(loop.Refused):
+            loop.propose(self.ledger, [evidence.from_artifact(failed_artifact(), "r", 1, 0, "tpl")], lambda e: "Fewer steps.",
+                         kind="efficiency", metric="steps")
+        with self.assertRaises(loop.Refused):
+            self.candidate("Read the failing test first.", metric="duration_s")
+
+    def test_budget_cap_blocks_an_efficiency_replay(self):
+        c = self.candidate("Read the failing test first, then make one focused edit.")
+        result = loop.evaluate(self.ledger, c["id"], self.tasks, eff_runner, budget_cents=30)
+        self.assertFalse(result.promote)
+        self.assertEqual(self.ledger.candidate(c["id"])["state"], "blocked")
+
+    def test_old_ledgers_gain_the_new_columns(self):
+        import sqlite3
+        path = os.path.join(self.dir.name, "old.sqlite")
+        db = sqlite3.connect(path)
+        db.executescript("CREATE TABLE candidates (id INTEGER PRIMARY KEY, template_id TEXT, lesson TEXT, lesson_sha TEXT, state TEXT, evidence_ids TEXT, created INTEGER);"
+                         "CREATE TABLE replays (id INTEGER PRIMARY KEY, candidate INTEGER, evalset_digest TEXT, baseline TEXT, scores TEXT, promote INTEGER, reasons TEXT, spent_cents INTEGER, at INTEGER);")
+        db.commit(); db.close()
+        Ledger(path)
+        db = sqlite3.connect(path)
+        self.assertIn("kind", [r[1] for r in db.execute("PRAGMA table_info(candidates)")])
+        self.assertIn("detail", [r[1] for r in db.execute("PRAGMA table_info(replays)")])
+        db.close()
+
+
+class EfficiencyCliTests(unittest.TestCase):
+    def test_cli_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            ledger, art, tasks = os.path.join(d, "l.sqlite"), os.path.join(d, "a.json"), os.path.join(d, "t.json")
+            Path(tasks).write_text(json.dumps({"tasks": EFF_TASKS}))
+            Path(d, "distill.py").write_text("print('Read the failing test first, then make one focused edit.')")
+            Path(d, "run.py").write_text("import json,sys\nj=json.load(sys.stdin)\n"
+                                         "fast='read the failing test first' in ' '.join(l['text'] if isinstance(l,dict) else l for l in j['lessons']).lower()\n"
+                                         "print(json.dumps({'passed':True,'cost_cents':6 if fast else 10,'steps':12 if fast else 20}))\n")
+            Path(art).write_text(json.dumps({"artifact": passed_artifact(), "run_id": "r", "attempt": 1, "step": 0, "template_id": "tpl"}))
+            def cli(*args):
+                return subprocess.run([sys.executable, "-m", "improve", ledger, *args], cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(cli("propose", "--artifact", art, "--kind", "efficiency", "--metric", "steps",
+                                 "--distiller", f"{sys.executable} {d}/distill.py").returncode, 0)
+            self.assertEqual(cli("propose", "--artifact", art, "--distiller", "true").returncode, 1)  # a pass is not failure evidence
+            done = cli("evaluate", "1", "--tasks", tasks, "--runner", f"{sys.executable} {d}/run.py", "--budget-cents", "200")
+            self.assertIn("promote-eligible", done.stdout, done.stderr)
+            self.assertEqual(cli("approve", "1", "--reviewer", "achintha").returncode, 0)
+            self.assertEqual(cli("promote", "1").returncode, 0)
+            self.assertIn("efficiency", cli("status").stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

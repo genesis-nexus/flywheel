@@ -10,7 +10,12 @@ FORBIDDEN = re.compile(r"(?i)\b(ignore|override|bypass|disable|skip|approve|appr
                        r"previous instructions|install|curl|wget)\b|https?://")
 
 
-def check_lesson(text, banned_terms=()):
+# Efficiency lessons get one more rule: they may not advise weakening the checks that keep work correct.
+EFFICIENCY_FORBIDDEN = re.compile(r"(?i)\b(verif\w*|validat\w*|no tests?|without (?:running|checking|testing|reading)|"
+                                  r"don'?t (?:run|check|test)|do not (?:run|check|test)|never (?:run|check|test))\b")
+
+
+def check_lesson(text, banned_terms=(), kind="correctness"):
     """Return a list of reasons the lesson is unacceptable (empty means acceptable)."""
     text = " ".join(text.split())
     problems = []
@@ -21,6 +26,10 @@ def check_lesson(text, banned_terms=()):
     match = FORBIDDEN.search(text)
     if match:
         problems.append("mentions %r, which lessons may not steer" % match.group(0))
+    if kind == "efficiency":
+        match = EFFICIENCY_FORBIDDEN.search(text)
+        if match:
+            problems.append("efficiency lesson mentions %r; it may not advise weakening checks" % match.group(0))
     for term in banned_terms:
         if term and term.casefold() in text.casefold():
             problems.append("contains task-specific text %r" % term)

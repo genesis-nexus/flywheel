@@ -10,11 +10,12 @@ CREATE TABLE IF NOT EXISTS evidence (id TEXT PRIMARY KEY, template_id TEXT NOT N
 CREATE TABLE IF NOT EXISTS candidates (
   id INTEGER PRIMARY KEY, template_id TEXT NOT NULL, lesson TEXT NOT NULL, lesson_sha TEXT NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('candidate','rejected','blocked','proposed','approved','promoted','declined','retired')),
-  evidence_ids TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE (template_id, lesson_sha));
+  evidence_ids TEXT NOT NULL, created INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'correctness', metric TEXT NOT NULL DEFAULT '',
+  UNIQUE (template_id, lesson_sha));
 CREATE TABLE IF NOT EXISTS replays (
   id INTEGER PRIMARY KEY, candidate INTEGER NOT NULL REFERENCES candidates(id), evalset_digest TEXT NOT NULL,
   baseline TEXT NOT NULL, scores TEXT NOT NULL, promote INTEGER NOT NULL, reasons TEXT NOT NULL,
-  spent_cents INTEGER NOT NULL, at INTEGER NOT NULL);
+  spent_cents INTEGER NOT NULL, at INTEGER NOT NULL, detail TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS approvals (
   id INTEGER PRIMARY KEY, candidate INTEGER NOT NULL REFERENCES candidates(id), replay INTEGER NOT NULL REFERENCES replays(id),
   lesson_sha TEXT NOT NULL, reviewer TEXT NOT NULL, decision TEXT NOT NULL CHECK (decision IN ('approve','decline')),
@@ -31,6 +32,12 @@ class Ledger:
         self.path = path
         with self.connect() as db:
             db.executescript(SCHEMA)
+            # Ledgers created before efficiency lessons existed get the new columns.
+            for table, column, ddl in (("candidates", "kind", "TEXT NOT NULL DEFAULT 'correctness'"),
+                                       ("candidates", "metric", "TEXT NOT NULL DEFAULT ''"),
+                                       ("replays", "detail", "TEXT NOT NULL DEFAULT '{}'")):
+                if column not in [r[1] for r in db.execute("PRAGMA table_info(%s)" % table)]:
+                    db.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, ddl))
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -52,9 +59,10 @@ class Ledger:
         self.run("INSERT OR IGNORE INTO evidence VALUES (?,?,?,?)",
                  (evidence["id"], evidence["template_id"], json.dumps(evidence), int(time.time())))
 
-    def add_candidate(self, template_id, lesson, evidence_ids):
-        self.run("INSERT OR IGNORE INTO candidates (template_id,lesson,lesson_sha,state,evidence_ids,created) "
-                 "VALUES (?,?,?,?,?,?)", (template_id, lesson, sha(lesson), "candidate", json.dumps(evidence_ids), int(time.time())))
+    def add_candidate(self, template_id, lesson, evidence_ids, kind="correctness", metric=""):
+        self.run("INSERT OR IGNORE INTO candidates (template_id,lesson,lesson_sha,state,evidence_ids,created,kind,metric) "
+                 "VALUES (?,?,?,?,?,?,?,?)", (template_id, lesson, sha(lesson), "candidate", json.dumps(evidence_ids),
+                                              int(time.time()), kind, metric))
         return self.all("SELECT * FROM candidates WHERE template_id=? AND lesson_sha=?", (template_id, sha(lesson)))[0]
 
     def candidate(self, cid):
