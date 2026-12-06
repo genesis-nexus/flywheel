@@ -3,7 +3,7 @@ pub mod build_backend;
 mod sandbox;
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
-use flywheel_engine::{Artifact, Job, Receipt};
+use flywheel_engine::{AgentPhase, Artifact, Job, Receipt};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -105,6 +105,18 @@ fn demo(j: &Job) -> Artifact {
     }
 }
 pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Receipt> {
+    execute_with_progress(client, registry, j, |_| std::future::ready(())).await
+}
+
+pub async fn execute_with_progress<F>(
+    client: &Client,
+    registry: &Registry,
+    j: &Job,
+    report: impl Fn(AgentPhase) -> F,
+) -> Result<Receipt>
+where
+    F: std::future::Future<Output = ()>,
+{
     let adapter = registry
         .get(&j.adapter)
         .ok_or_else(|| anyhow!("Adapter is unavailable on this runner"))?;
@@ -114,7 +126,10 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
         "Adapter charge exceeds reservation"
     );
     let artifact = match adapter {
-        Adapter::Demo => demo(j),
+        Adapter::Demo => {
+            report(AgentPhase::PreparingExample).await;
+            demo(j)
+        }
         Adapter::Http {
             endpoint: address,
             key_env,
@@ -139,6 +154,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
             let request_id: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
             let (url, payload) = match adapter {
                 Adapter::Openai { model, .. } | Adapter::Sandbox { model, .. } => {
+                    report(AgentPhase::PreparingModelInput).await;
                     let path = format!("{}/chat/completions", address.trim_end_matches('/'));
                     let context = json!({"brief":j.brief,"previous_outcome":j.previous,"revision_feedback":j.feedback,"attempt":j.attempt,"workflow_memory":j.memory});
                     let prompt = if let Adapter::Sandbox { module, sha256, .. } = adapter {
@@ -182,6 +198,14 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 request = request
                     .bearer_auth(std::env::var(name).context("Adapter credential is missing")?);
             }
+            report(
+                if matches!(adapter, Adapter::Openai { .. } | Adapter::Sandbox { .. }) {
+                    AgentPhase::RequestingModel
+                } else {
+                    AgentPhase::ContactingAgent
+                },
+            )
+            .await;
             let mut response = request
                 .send()
                 .await
@@ -199,6 +223,7 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                 );
                 bytes.extend_from_slice(&part);
             }
+            report(AgentPhase::CheckingOutput).await;
             let value: Value =
                 serde_json::from_slice(&bytes).context("Adapter returned invalid JSON")?;
             match adapter {

@@ -1,0 +1,11 @@
+# Keep CI and its fixtures in the repository and out of release archives.
+/tests export-ignore
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/benchmarks/check_ticket.py export-ignore
+/benchmarks/workflows.py export-ignore
+/benchmarks/repository_context/__main__.py export-ignore
+/benchmarks/repository_context/agent_demo.py export-ignore
+/benchmarks/repository_context/agent_pilot.py export-ignore
+/benchmarks/repository_context/paired* export-ignore

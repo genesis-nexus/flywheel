@@ -1,6 +1,6 @@
-# Preparing Flywheel 0.1.0
+# Building a Flywheel release
 
-The Cargo workspace sets the release version. The package builder reads it directly and records the Git commit in the build log. Candidate builds produce downloadable archives for testing. Publishing the first GitHub Release is a separate maintainer action.
+The Cargo workspace sets the release version. The package builder reads it directly and records the Git commit in the build log. Candidate builds produce downloadable archives for testing.
 
 ## Assemble the release revision
 
@@ -22,8 +22,8 @@ python3 scripts/package_release.py --output dist
 python3 tests/release_package.py dist
 ```
 
-The builder archives Git-tracked project files and adds the compiled executable under `bin/`. Extract the package in a writable folder for the local workspace. The two launchers also work directly from a source checkout.
+The builder packages the runtime, setup guides and compiled executable under `bin/`. The archive smoke test checks its contents, starts both consoles and exercises a review through restart. CI tests and fixtures remain available in a Git checkout. Extract the package in a writable folder for the local workspace. The two launchers also work directly from a source checkout.
 
 ## Publish after feature sign-off
 
-Create the annotated tag `v0.1.0` on the tested commit. Draft the release for that tag, attach all four archives and their checksum files, and verify that the selected tag resolves to the commit used by the successful jobs. Use the README quick start as the installation section. In the notes, describe the user-visible features actually included, the verified platforms, and any live integrations that still need operator qualification. Publish the draft when the release owner is ready.
+Create the annotated tag `v0.1.0` on the tested commit. Draft the release for that tag, attach each platform archive that passed its native smoke test and its checksum file, and verify that the selected tag resolves to the commit used by the successful jobs. Use the README quick start as the installation section. In the notes, describe the user-visible features actually included, the verified platforms, and any live integrations that still need operator qualification. Publish the draft when the release owner is ready.

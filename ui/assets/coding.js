@@ -60,14 +60,14 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
     <section class="form-section worker-main-section" aria-labelledby="worker-repository-title">
       <h3 id="worker-repository-title"><label for="worker-checkout">Project folder</label></h3>
       <div class="folder-field-controls">
-        <input id="worker-checkout" name="checkout" placeholder="Choose a Git checkout or paste its path" required>
+        <input id="worker-checkout" name="checkout" placeholder="Choose the folder containing your project" required>
         <button type="button" id="browse-checkout" class="secondary" aria-haspopup="dialog">Browse folders</button>
       </div>
       <p id="worker-repository-summary" class="form-description" role="status"></p>
       <details id="worker-git" class="form-disclosure" hidden>
         <summary>Repository and commit</summary>
         <div class="form-fields">
-          <label>Repository name<input name="repository" placeholder="owner/repository" spellcheck="false"></label>
+          <label>Repository name<input name="repository" list="workspace-repositories" placeholder="Choose or enter a repository" spellcheck="false"></label>
           <label>Pinned commit<input name="revision" pattern="[a-f0-9]{40}" maxlength="40" placeholder="Use current commit" spellcheck="false"></label>
         </div>
         <button type="button" id="worker-head" class="text-button">Use current commit</button>
@@ -75,7 +75,7 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
       <p id="worker-revision-error" class="form-error" role="alert"></p>
     </section>
     <section class="form-section worker-main-section" aria-labelledby="worker-model-title">
-      <h3 id="worker-model-title"><label for="worker-model-source">Model connection</label></h3>
+      <h3 id="worker-model-title"><label for="worker-model-source">AI model</label></h3>
       <select id="worker-model-source" name="model_source" required>
         <option value="">Choose a connection</option>
         <option value="copilot-cli">GitHub Copilot CLI</option>
@@ -116,6 +116,7 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
             <small id="worker-check-help">Executable path under /opt in the test image.</small></label>
         </fieldset>
     </details>
+    ${profile.active || profile.pending || profile.settings.checkout ? '<button type="button" class="text-button" data-action="github-publisher">Set up draft pull requests</button>' : ""}
     <section id="worker-activity" class="form-section" aria-labelledby="worker-activity-title" hidden>
       <div class="worker-activity-heading">
         <h3 id="worker-activity-title" aria-live="polite"></h3><span id="worker-elapsed" aria-label="Elapsed time"></span>
@@ -124,11 +125,11 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
       <details id="worker-check-results" class="form-disclosure" hidden>
         <summary>Check results</summary><ul id="worker-check-list"></ul>
       </details>
-      <button type="button" class="text-button" data-action="github-publisher" hidden>Set up draft PR publishing</button>
+      <button type="button" class="text-button" data-action="github-publisher" hidden>Set up draft pull requests</button>
     </section>
     <div class="form-footer form-footer--sticky">
-      <button type="submit" class="primary" value="save">Save worker</button>
-      <button type="submit" class="text-button" value="check">Check worker</button>
+      <button type="submit" class="primary" value="save">Save Hermes settings</button>
+      <button type="submit" class="text-button" value="check">Check settings</button>
     </div>
   </form>`;
   const form = root.querySelector("form");
@@ -154,8 +155,8 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
     status.dataset.state = profile.startup_error ? "setup" : profile.pending ? "pending" : profile.active ? "active" : "setup";
     status.hidden = !(profile.startup_error || profile.pending || profile.active);
     status.textContent = profile.startup_error ? "Worker could not start. " + profile.startup_error
-      : profile.pending ? "Profile saved. Restart Flywheel after active runs finish to apply it."
-      : profile.active ? "This profile is active."
+      : profile.pending ? "Settings saved. Restart Flywheel after active runs finish to apply it."
+      : profile.active ? "Hermes is ready to use."
         : "";
     form.querySelector("#worker-key-help").textContent = profile.has_key
       ? "Leave blank to keep the saved key for the same endpoint and network."
@@ -400,7 +401,7 @@ export async function mountWorkerConfig(root, api, chooseFolder) {
         showStatus();
         showRepository();
         activity.dataset.state = "done";
-        activityTitle.textContent = "Worker saved";
+        activityTitle.textContent = "Hermes settings saved";
         log(status.textContent);
         activity.querySelector('[data-action="github-publisher"]').hidden = false;
       }
@@ -449,10 +450,11 @@ export function mountCoding(root, run, api, refresh, initialNote = "") {
   label.hidden = true;
   function show(data) {
     state = data;
-    activity.replaceChildren(...data.events.map(e =>
+    const followups = data.events.filter(e => e.kind === "followup");
+    activity.hidden = !followups.length;
+    activity.replaceChildren(...followups.map(e =>
       node("li", "Attempt " + e.attempt + " · " + new Date(e.at * 1000).toLocaleTimeString() + " · " +
-        (e.kind === "followup" ? "Follow-up received · " : "") + e.message)));
-    if (!data.events.length) activity.append(node("li", "Waiting for the coding worker."));
+        "Follow-up received · " + e.message)));
     evidence.replaceChildren();
     const candidate = data.candidate;
     if (candidate) {

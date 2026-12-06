@@ -62,6 +62,8 @@ class GitHubFixture:
             return {"sha":self.target}
         if path=="/git/commits":
             assert body["tree"]==self.target and body["parents"]==[self.base]
+            assert body["author"]==body["committer"]
+            assert body["author"]["email"]=="publisher@flywheel.invalid"
             return {"sha":self.head}
         if path=="/git/refs":
             self.branch=body["ref"].removeprefix("refs/heads/")
@@ -222,6 +224,20 @@ class PhaseTwo(unittest.TestCase):
             self.assertTrue(view["pending"])
             self.assertNotIn(payload["pat"],json.dumps(view))
             self.assertTrue(all(method == "GET" for method, path in calls))
+            from intake.service import Intake
+            accounts = Intake(self.path, {"users":[self.owner]}, {}, "", connection_file=self.dir/"accounts.json")
+            def account(repo):
+                return accounts.save_connection(self.owner["id"], dict(provider="github",repositories=repo,
+                                                                       token=payload["pat"]))["name"]
+            allowed, other = account(self.repo), account("other/repo")
+            reuse = dict(action="connect", repository=self.repo, connection=allowed)
+            view = service.route("POST",route,reuse,self.owner,local=True,intake=accounts)
+            self.assertEqual([choice["id"] for choice in view["connections"]], [allowed])
+            self.assertNotIn(payload["pat"],json.dumps(view))
+            with self.assertRaises(PermissionError):
+                service.route("POST",route,{**reuse,"connection":other},self.owner,local=True,intake=accounts)
+            with self.assertRaises(PermissionError):
+                service.route("POST",route,reuse,{"id":"other","role":"admin"},local=True,intake=accounts)
             with patch.object(GitHub,"request",side_effect=RemoteError(401)):
                 with self.assertRaisesRegex(ValueError,"GitHub rejected the token"):
                     service.route("POST",route,dict(payload,pat="bad"),self.owner,local=True)

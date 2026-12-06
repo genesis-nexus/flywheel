@@ -16,7 +16,7 @@ use axum::{
     Json, Router,
 };
 use flywheel_adapters::validate_artifact;
-use flywheel_engine::{Job, Receipt, Run, Step, Workflow};
+use flywheel_engine::{AgentPhase, Job, Receipt, Run, Step, Workflow};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -527,6 +527,27 @@ async fn finish(
     Ok(Json(json!({"accepted":true})))
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    lease_id: String,
+    phase: AgentPhase,
+}
+async fn progress(
+    State(h): State<Hub>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(update): Json<Progress>,
+) -> Api<Value> {
+    let u = principal(&h, &headers, true)?;
+    let target = worker_target(u, &headers);
+    identity::scoped_run(&h, &id, &u.id, false, Some(&target)).map_err(|_| unavailable())?;
+    h.store
+        .progress(&id, &target, now(), &update.lease_id, update.phase)
+        .map_err(conflict)?;
+    Ok(Json(json!({"accepted":true})))
+}
+
+#[derive(Deserialize)]
 struct Heartbeat {
     lease_id: String,
 }
@@ -593,6 +614,7 @@ pub async fn start() -> Result<()> {
                 .merge(pilot::routes())
                 .route("/api/worker/demand", get(demand))
                 .route("/api/worker/claim", post(claim))
+                .route("/api/worker/{id}/progress", post(progress))
                 .route("/api/worker/{id}/renew", post(renew))
                 .route("/api/worker/{id}/finish", post(finish));
             let api=identity::configure(api,&h)?.with_state(h);

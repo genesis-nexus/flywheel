@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from runtime.private_files import write_private_json
 from .connections import local_profile
+from .github_repositories import REPOSITORY
 from .files import extract
 from .providers import collect, digest, item, RemoteError
 from .board import cards
@@ -58,7 +59,7 @@ class Intake:
             connector(conn,s)
         c = self.local_profiles.get(s["connection"]) or self.profiles.get(s["connection"],{})
         if s.get("recipe") in ("issue-to-pr","pr-review") and (c.get("provider") != "github" or
-                s["selector"] not in c.get("resources", [])):
+                not any(s["selector"].casefold() == repo.casefold() for repo in c.get("resources", []))):
             raise PermissionError("The GitHub connection no longer includes this repository")
         if source["owner"] not in c.get("owners",[]) or not self.audience(s,source["owner"])<=set(c.get("audience",[])):
             raise PermissionError("Connection access does not cover this workflow audience")
@@ -265,31 +266,49 @@ class Intake:
                 items.append(dict(id=x["id"],source=x["source"],title=r["title"],state=x["state"],revision=digest_snapshot(x["snapshot"]),
                              brief=brief(s,r),evidence=r["evidence"],key=r["key"],hold=held.get(identity(owner,s,r))))
             runs = [dict(x) for x in c.execute("SELECT id,item,canonical,run,error,actor,brief,snapshot FROM intake_dispatch WHERE owner=? ORDER BY rowid DESC",(owner,))]
-        connections = [{"name":key, "provider":profile["provider"]}
+        return {"issue_repository":self.issue_repository,"sources":sources,"items":items,"runs":runs,
+                "connections":self.connections(owner),"manage_connections":self.connection_file is not None}
+
+    def connections(self, owner):
+        connections = [{"name":key, **{field:profile[field] for field in ("provider","resources","projects","audience")
+                                       if field in profile}}
                        for key, profile in self.profiles.items() if owner in profile.get("owners", [])]
         for key, profile in self.local_profiles.items():
             if owner in profile["owners"]:
                 connections.append({"name":key, **{field:profile[field] for field in
-                    ("provider", "label", "resources", "site", "email", "cloud_id", "projects", "audience")
+                    ("provider", "label", "resources", "site", "email", "cloud_id", "projects", "audience",
+                     "auth_method", "app_id", "discovered")
                     if field in profile}})
-        return {"issue_repository":self.issue_repository,"sources":sources,"items":items,"runs":runs,
-                "connections":connections,"manage_connections":self.connection_file is not None}
+        return connections
+
+    def repositories(self, owner):
+        return sorted({repo for c in self.connections(owner) if c["provider"] == "github"
+                       for repo in c.get("resources", []) if REPOSITORY.fullmatch(repo)}, key=str.casefold)
 
     def save_connection(self, owner, data):
         if self.connection_file is None:
             raise PermissionError("Connections are managed by your workspace operator")
         name = data.get("id")
+        previous = {}
+        if name is not None:
+            if not isinstance(name, str):
+                raise ValueError("Choose a saved connection")
+            previous = self.local_profiles.get(name, {})
+            if owner not in previous.get("owners", []):
+                raise PermissionError("Choose one of your saved connections")
+        else:
+            name = str(uuid.uuid4())
+        profile = local_profile(owner, data, self.users, previous)
         with self.lock:
-            previous = {}
-            if name is not None:
-                if not isinstance(name, str):
-                    raise ValueError("Choose a saved connection")
-                previous = self.local_profiles.get(name, {})
-                if owner not in previous.get("owners", []):
-                    raise PermissionError("Choose one of your saved connections")
-            else:
-                name = str(uuid.uuid4())
-            profile = local_profile(owner, data, self.users, previous)
+            if self.local_profiles.get(name, {}) != previous:
+                raise ValueError("This connection changed. Reopen it before saving.")
+            if not data.get("name", "").strip():
+                labels = {c["label"] for key,c in self.local_profiles.items() if key != name and owner in c["owners"]}
+                base = profile["label"]
+                number = 1
+                while profile["label"] in labels:
+                    number += 1
+                    profile["label"] = f"{base} ({number})"
             if previous and profile.get("site") != previous.get("site"):
                 with db(self.path, write=False) as c:
                     if c.execute("SELECT 1 FROM intake_sources WHERE json_extract(spec,'$.connection')=?",

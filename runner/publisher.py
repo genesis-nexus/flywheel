@@ -279,7 +279,8 @@ def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
         built = post("/git/trees",{"base_tree":original,"tree":entries})
         if built["sha"]!=target:
             raise Conflict("GitHub did not reconstruct the verified tree")
-        identity = dict(name="Flywheel",email="flywheel@users.noreply.github.com",
+        # GitHub noreply addresses belong to specific accounts.
+        identity = dict(name="Flywheel automation",email="publisher@flywheel.invalid",
                         date=datetime.fromtimestamp(created,timezone.utc).isoformat())
         head = post("/git/commits",dict(message="Flywheel reviewed change "+rid,tree=target,parents=[base],
                                         author=identity,committer=identity))["sha"]

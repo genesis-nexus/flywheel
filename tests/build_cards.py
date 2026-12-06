@@ -18,7 +18,7 @@ class Cards(unittest.TestCase):
                 def serve(route):
                     path=route.request.url.split(".test",1)[1].split("?")[0]
                     assets={"/intake-board.js":"intake/board.js","/assets/outcomes.js":"ui/assets/outcomes.js",
-                            "/intake-board.css":"intake/board.css"}
+                            "/assets/extensions.js":"ui/assets/extensions.js","/intake-board.css":"intake/board.css"}
                     if path in assets:
                         return route.fulfill(path=str(ROOT/assets[path]),content_type="text/css" if path.endswith("css") else "text/javascript")
                     return route.fulfill(body=(ROOT/"intake/index.html").read_text().replace('src="/intake.js"','type="application/json"'),content_type="text/html")
@@ -29,8 +29,11 @@ class Cards(unittest.TestCase):
                     document.querySelector('#workspace').hidden=false;
                     document.querySelector('#board-view').hidden=false;
                     window.rows=[{id:'CAL-7',title:'Weekend count',kind:'jira',label:'Build',lane:'active',build:views.needs_review}];
-                    window.board=createBoard({intake:async()=>rows,api:async()=>{throw Error('Unexpected private history read')},
-                        user:()=>({id:'reviewer-lee'}),editor:()=>false,refreshLegacy:()=>{}});
+                    window.actor='reviewer-lee';
+                    window.board=createBoard({intake:async()=>rows,api:async path=>{
+                      if(actor==='build-owner' && path==='/api/builds/owned/events')return journal;
+                      throw Error('Unexpected private history read')},
+                        user:()=>({id:actor}),editor:()=>false,refreshLegacy:()=>{}});
                     await board.refresh();
                 }""",VIEWS)
                 page.locator('[data-task="CAL-7"].review').click()
@@ -47,6 +50,19 @@ class Cards(unittest.TestCase):
                 page.evaluate("async()=>{window.rows=[];await board.refresh()}")
                 expect(page.locator("#task-detail")).not_to_be_visible()
                 expect(page.locator("[data-task]")).to_have_count(0)
+                page.evaluate("""async v=>{
+                    window.actor='build-owner';
+                    window.rows=[{id:'owner-build',owner:actor,kind:'jira',title:'Build change',lane:'active',
+                      build:{...v,lane:'In progress',operation_id:'owned'}}];
+                    window.journal=[{seq:1,attempt:1,kind:'progress',phase:'building'}];
+                    await board.refresh();
+                }""",VIEWS["needs_review"])
+                page.locator('[data-task="owner-build"]').click()
+                activity=page.get_by_role("region",name="Activity in chronological order")
+                expect(activity).to_contain_text("Preparing the candidate change")
+                page.evaluate("journal.push({seq:2,attempt:1,kind:'progress',phase:'validating'})")
+                expect(activity).to_contain_text("Checking the candidate change",timeout=7000)
+                page.locator("#close-task").click()
                 page.evaluate("""async view=>{
                     const root=document.body.appendChild(document.createElement('div'));root.id='outcomes-test';
                     const {mountOutcomes}=await import('/assets/outcomes.js');

@@ -2,9 +2,11 @@
 
 The development launcher serves both consoles and starts one scheduler for the hub. Python 3.9+ and the existing Rust toolchain or a compatible Flywheel binary are required. Intake persists in the hub SQLite database. Use one launcher per database.
 
+For a first connection, follow the [illustrated Hermes and work intake setup guide](Workspace-Setup.md).
+
 ## Try a file
 
-1. Run `python3 scripts/dev.py` and sign in using either developer link. Open **Work intake**. In **Configure a workflow source**, select **Uploaded definitions**, a workflow, repository, runner and reviewer. Click **Enable source**.
+1. Run `python3 scripts/dev.py` and sign in using either developer link. Open **Work intake → Sources**. Select **Uploaded definitions**, a workflow and a repository. Choose a different runner or reviewer under **Advanced settings** if needed. Click **Enable source**.
 2. Import a CSV with the columns `ID,Title,Criteria`. The source also accepts different column names through **Workbook mapping**. Open the inbox row, inspect the original, edit the brief and select **Launch reviewed brief**.
 3. Refresh **Launch history** and inspect the run. The normal run dialog offers **View captured source** to users who can read that run. Reimporting the same keyed row produces one launch under the default first-match policy.
 4. For a build that changes or compiles code, register an HTTP build adapter, import a workflow that uses it, and bind the source to that workflow. The destination and source revision accompany the job brief. Configure the adapter's checkout and allowed repositories server-side. The bundled Delivery workflow prepares a proposal.
@@ -13,7 +15,7 @@ XLSX/XLS, DOCX, PDF and raster images use `intake/requirements.txt`. Install Tes
 
 ## Connect a provider
 
-In a local workspace, sign in as a developer and open **Work intake → Sources → Add connection**. Choose **GitHub** or **Jira Cloud**, enter the repository or project allowlist and its read token, and select the Flywheel users who may review the resulting runs. Save the connection, select a workflow and runner, and complete the source form. Use **Preview** to check access before choosing **Enable source**.
+In a local workspace, sign in as a developer and open **Work intake → Sources → Add connection**. For GitHub, save a personal access token or installed App and select a repository from the list. For Jira Cloud, enter the site, account email, project keys and API token. To share reviews, select the reviewers under **Name and reviewer access**. Save the connection, select a workflow and complete the source form. Use **Preview** to check access before choosing **Enable source**.
 
 Use **Edit** under **Provider connections** to replace a token or change reviewer access. The launcher keeps these credentials in the private `.flywheel/intake-credentials.json` file. The app stores the token on the launcher host and never displays it after saving.
 
@@ -27,8 +29,8 @@ python3 scripts/dev.py --intake-connections ./connections.json
 | --- | --- |
 | Jira Cloud | Supply the site, allowlisted project keys, account email and API token. Include the cloud ID for a scoped API token. Enter a JQL condition such as `issuetype = Story`, the actual ready status, and the acceptance-criteria field ID. Flywheel observes other statuses in the selected collection so a later transition can trigger a build. |
 | QMetry in Jira Cloud | Configure the regional QMetry site and an Open API key. Define a named collection for each read operation, such as cases within a project or executions within a cycle. Verify its search path, method, project/cycle parameters, pagination, result list and field paths against your tenant's Open API response. The example mapping is illustrative. Set the ready value to the exact mapped status. Use a unique execution ID for an execution collection and include cycle, failure, steps or expected results in its evidence mapping. |
-| GitHub Issues | Allowlist the repository and use a PAT with Issues read access. Select a ready label or leave blank for all open issues. Pull requests are excluded. |
-| Dependabot and code scanning | Give the PAT read access to the corresponding alert type. Select the repository, severity and optional ecosystem for Dependabot or ref, tool and rule for code scanning. Alerts retain their typed IDs and evidence. |
+| GitHub Issues | Choose a repository from a connection with Issues read access. Select a ready label or leave blank for all open issues. Pull requests are excluded. |
+| Dependabot and code scanning | Grant the token or App read access to the corresponding alert type. Select the repository, severity and optional ecosystem for Dependabot or ref, tool and rule for code scanning. Alerts retain their typed IDs and evidence. |
 | GitHub Projects | Allowlist the ProjectV2 node ID and use a token that can read the board and its underlying issues. Select its status field and ready option. Enter additional text, numeric, date, single-select or iteration fields by name. Board drafts enter review. |
 
 Only the configured owners can use a connection. Its audience must cover the run owner and assigned reviewer. Check the audience in **Preview** before enabling a source. The private network readers use only operator-specified connections. Provider secrets stay out of the run and worker processes.

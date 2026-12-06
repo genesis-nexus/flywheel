@@ -1,4 +1,4 @@
-"""Build the native binary and package it with the tracked files from the same revision."""
+"""Package the native binary and its runtime files from one committed revision."""
 import argparse
 import hashlib
 import json
@@ -12,6 +12,14 @@ PLATFORMS = {
     "x86_64-apple-darwin": "macos-x64",
     "x86_64-pc-windows-msvc": "windows-x64",
 }
+PACKAGE_PATHS = (
+    "README.md", "run.sh", "run.cmd", "scripts/dev.py", "scripts/check_build_setup.py",
+    "scripts/preview.py", "examples", "templates", "db", "desktop", "docs", "enterprise",
+    "infra", "intake", "memory", "runner", "runtime", "ui", "contracts", "benchmarks",
+    "apps/flywheel/src/identity/README.md", "apps/flywheel/src/pr_checks",
+    "apps/flywheel/src/repository_build/*.py", "crates/adapters/src/build_delivery/*.py",
+    ":(exclude)*.rs", ":(exclude)docs/Release.md",
+)
 
 
 def output(*args):
@@ -38,7 +46,8 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     archive = folder / (name + (".zip" if windows else ".tar.gz"))
     subprocess.run(["git", "archive", "-o", str(archive), "--prefix=" + name + "/bin/",
-                    "--add-file=" + binary.as_posix(), "--prefix=" + name + "/", "HEAD"], cwd=ROOT, check=True)
+                    "--add-file=" + binary.as_posix(), "--prefix=" + name + "/", "HEAD", "--", *PACKAGE_PATHS],
+                   cwd=ROOT, check=True)
     checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
     (folder / (archive.name + ".sha256")).write_bytes(f"{checksum}  {archive.name}\n".encode("ascii"))
     print(f"Built {archive.name} from {output('git', 'rev-parse', 'HEAD')}")

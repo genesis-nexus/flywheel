@@ -75,9 +75,10 @@ class Extensions(unittest.TestCase):
         return ext
 
     def start(self):
-        run=dict(template_id="hermes-coding",status="running",attempt=1,lease=dict(id="lease",expires_at=time.time()+90))
+        run=dict(template_id="hermes-coding",cursor=0,workflow={"steps":[
+            {"name":"Implement the change","adapter":"hermes-coding","instruction":"PRIVATE"}]},status="running",attempt=1,lease=dict(id="lease",expires_at=time.time()+90))
         with db(self.path) as c:
-            c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)",("run-one","dev","rev","central","running",1,0,json.dumps(run)))
+            c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)",("run-one","dev","rev","central","running",int(time.time()),0,json.dumps(run)))
 
     def test_three_packages_pin_once_across_edits_and_restarts(self):
         skill=self.select(self.spec)
@@ -193,6 +194,9 @@ sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
         self.assertEqual(after["tools"]["read_file"],dict(calls=1,failed=0,running=0,duration_ms=13))
         self.assertEqual(len(after["models"]),2)
         self.assertNotIn("SECRET",json.dumps(after))
+        self.assertEqual([e["call"] for e in after["timeline"] if e["kind"].startswith("tool_")],[1,1])
+        self.assertTrue(all(e["step"]==0 for e in after["timeline"]))
+        self.assertNotIn("PRIVATE",json.dumps(after))
         self.assertTrue(after["observed"])
         with self.assertRaises(PermissionError):
             activity(self.path,"run-one",self.admin)
@@ -213,7 +217,7 @@ sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
             def log_message(self,*args): pass
             def do_GET(self):
                 if self.path=="/":
-                    data = b"""<html><head></head><body><main></main><dialog open style="position:static"></dialog><button id="show-metrics">Metrics</button><script type="module">
+                    data = b"""<html><head><link rel="stylesheet" href="/style.css"></head><body><main></main><dialog open style="position:static;max-height:none"></dialog><button id="show-metrics">Metrics</button><script type="module">
 import {mountHub} from '/assets/hub.js';
 import {mountMetrics} from '/assets/metrics.js';
 import {extensionCatalog,activityPanel,mountActivity} from '/assets/extensions.js';
@@ -230,6 +234,8 @@ mountActivity(dialog.firstElementChild,run,api,esc);
 document.querySelector("#show-metrics").onclick=()=>{dialog.remove();mountMetrics(document.querySelector("main"),{api,esc,mountActivity});};
 </script></body></html>"""
                     mime="text/html"
+                elif self.path=="/style.css":
+                    data=(ROOT/"ui/style.css").read_bytes();mime="text/css"
                 elif self.path in ("/assets/hub.js","/assets/extensions.js","/assets/metrics.js"):
                     data=(ROOT/"ui"/self.path[1:]).read_bytes()
                     mime="text/javascript"
@@ -253,19 +259,62 @@ document.querySelector("#show-metrics").onclick=()=>{dialog.remove();mountMetric
             page.get_by_role("button",name="Import revision").click()
             page.get_by_role("button",name="Enable for my runs").click()
             expect(page.get_by_role("button",name="Disable")).to_be_visible()
+            log = page.get_by_role("region",name="Activity in chronological order")
+            page.get_by_text("Model and tool usage",exact=True).click()
             expect(page.get_by_text("No skill invocations recorded.")).to_be_visible()
+            for n in range(85):
+                record(self.path,self.job,"fixture",dict(kind="tool_start",id=f"{n:032x}",name="read_file"))
+            expect(log).to_contain_text("Call 85",timeout=7000)
+            page.get_by_role("button",name="Load earlier activity").click()
+            expect(log.locator("li").first).to_contain_text("Call 1")
+            log.evaluate("el=>el.scrollTop=80")
+            expect(page.get_by_role("button",name="Jump to latest")).to_be_visible()
             record(self.path,self.job,"fixture",dict(kind="skill",id="a"*32,name="review"))
             record(self.path,self.job,"fixture",dict(kind="response",id="b"*32,name="model",status="ok",total=123))
+            expect(log).to_contain_text("Loaded skill · review",timeout=7000)
+            expect(log).to_contain_text("Implement the change")
+            expect(log).to_contain_text("Received a model response · model")
             expect(page.get_by_text("review × 1")).to_be_visible(timeout=7000)
+            self.assertLess(log.evaluate("el=>el.scrollTop"),100)
+            page.get_by_role("button",name="Jump to latest").click()
+            self.assertTrue(log.evaluate("el=>el.scrollHeight-el.clientHeight-el.scrollTop<12"))
             expect(page.locator("meter")).to_have_attribute("value","1")
             expect(page.locator(".ledger dd").first).to_have_text("123")
             page.get_by_role("button",name="Metrics",exact=True).click()
             expect(page.get_by_role("heading",name="Graph indexes")).to_be_visible()
             expect(page.get_by_text("512 B",exact=True).first).to_be_visible()
+            expect(page.locator("[data-bin]")).to_have_count(24)
+            expect(page.locator("[data-stats] .metric-stat").first.locator("dd").first).to_have_text("1")
+            expect(page.locator("[data-outcomes] .metric-legend")).to_contain_text("100%")
+            page.locator('[data-bin="0"]').focus()
+            page.keyboard.press("End")
+            expect(page.locator('[data-bin="23"]')).to_be_focused()
             page.get_by_label("Reporting window").select_option("168")
+            expect(page.locator("[data-bin]")).to_have_count(28)
             expect(page.locator("[data-agent] .ledger dd").first).to_have_text("123")
+            page.locator("[data-detail]").get_by_text("Model and tool usage",exact=True).click()
             expect(page.locator("[data-detail]").get_by_text("review × 1")).to_be_visible()
             browser.close()
+
+    def test_paged_activity_keeps_call_numbers_and_checks_visibility(self):
+        from runner.activity import record
+        self.start()
+        with db(self.path) as c:
+            run = json.loads(c.execute("SELECT snapshot FROM runs").fetchone()[0])
+            run["events"] = [dict(at=1,attempt=1,step=0,message="Private reviewer note"),
+                             dict(at=2,attempt=1,step=0,message="Preparing the model input",phase="preparing_model_input")]
+            c.execute("UPDATE runs SET snapshot=?",(json.dumps(run),))
+        for n in range(83):
+            record(self.path,self.job,"worker",dict(id=f"{n:032x}",kind="tool_start",name="read_file",step=19))
+        latest = activity(self.path,"run-one",self.rev)
+        self.assertEqual(len(latest["timeline"]),80)
+        self.assertEqual(latest["timeline"][0]["call"],4)
+        self.assertEqual(latest["timeline"][-1]["step"],0)
+        self.assertNotIn("Private reviewer note",json.dumps(latest))
+        older = activity(self.path,"run-one",self.dev,latest["before"])
+        self.assertEqual([e["call"] for e in older["timeline"]],[1,2,3])
+        self.assertIsNone(older["before"])
+        self.assertIn("Private reviewer note",json.dumps(older))
 
     def test_gateway_requires_identity_and_checks_run_audience(self):
         self.start()

@@ -34,6 +34,15 @@ def dashboard(hub,journal,service,user,hours):
     owner=user["id"]
     result=metrics.report(journal,owner,hours)
     with db(hub,write=False) as c:
+        # Anchor bins to the same reporting window as the context journal.
+        # The run inspector below is capped independently from these totals.
+        interval = {24:3600,168:6*3600,720:24*3600}[hours]
+        result["run_interval"] = interval
+        result["run_activity"] = [dict(row) for row in c.execute("""
+            SELECT (created - :since) / :interval AS bucket, status, count(*) AS runs
+            FROM runs WHERE (owner=:owner OR reviewer=:owner) AND created BETWEEN :since AND :until
+            GROUP BY bucket,status ORDER BY bucket,status""",
+            dict(since=result["since"],until=result["until"],owner=owner,interval=interval))]
         result["runs"]=[dict(r) for r in c.execute("""SELECT id,status,created,
             json_extract(snapshot,'$.template_id') AS template_id FROM runs
             WHERE (owner=? OR reviewer=?) AND template_id IN ('hermes-coding','hermes-pr-review')

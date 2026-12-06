@@ -17,6 +17,57 @@ from intake.store import db
 
 
 class Sources(unittest.TestCase):
+    def test_github_repository_discovery_and_rotation(self):
+        from runner.publisher import RemoteError
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            users = [{"id":"developer","role":"editor"}]
+            with db(root/"hub") as c:
+                c.executescript((ROOT/"db/schema.sql").read_text())
+            intake = Intake(root/"hub", {"users":users}, {}, "", connection_file=root/"connections")
+            data = dict(provider="github", token="fixture", audience=[])
+            batch = [{"full_name":f"team/repo-{i}"} for i in range(100)]
+            with patch("intake.github_repositories.GitHub.request", side_effect=[batch,[{"full_name":"other/app"}]]) as request:
+                key = intake.save_connection("developer", data)["name"]
+            self.assertIn("/user/repos?per_page=100&page=2", request.call_args.args)
+            self.assertEqual(len(intake.repositories("developer")), 101)
+            self.assertEqual(intake.repositories("another-user"), [])
+            with patch("intake.github_repositories.GitHub.request", side_effect=[batch,RemoteError(403)]):
+                with self.assertRaisesRegex(ValueError, "HTTP 403"):
+                    intake.save_connection("developer", {**data,"id":key,"token":"replacement"})
+            self.assertEqual(intake.local_profiles[key]["token"], "fixture")
+            self.assertEqual(len(intake.repositories("developer")), 101)
+            with patch("intake.github_repositories.GitHub.request", return_value=[]):
+                intake.save_connection("developer", {**data,"id":key,"token":""})
+            self.assertEqual(intake.repositories("developer"), [])
+
+    def test_app_lists_each_active_installation_and_reads_only_the_selected_repo(self):
+        from intake.connections import local_profile
+        from unittest.mock import call
+        pem = "-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----"
+        responses = [[{"id":1},{"id":2},{"id":3,"suspended_at":"today"}],
+                     {"token":"first"},{"repositories":[{"full_name":"first/api"}]},
+                     {"token":"second"},{"repositories":[{"full_name":"second/web"}]}]
+        with patch("intake.github_repositories.GitHub.app_token", return_value="signed"), \
+                patch("intake.github_repositories.GitHub.request", side_effect=responses) as request:
+            profile = local_profile("me", dict(provider="github", auth_method="app", app_id="123",
+                                    private_key_pem=pem), [], {})
+            self.assertEqual(profile["resources"], ["first/api","second/web"])
+            self.assertEqual(profile["installations"], {"first/api":1,"second/web":2})
+            self.assertEqual(request.call_count, 5)
+            request.reset_mock(side_effect=True)
+            request.return_value = {"token":"short-lived"}
+            source = dict(kind="issues", selector="second/web", ready="")
+            def read(url, headers):
+                self.assertEqual(headers["Authorization"], "Bearer short-lived")
+                return [] if "?" in url else {"id":1}
+            self.assertEqual(collect(profile, source, get=read), [])
+            self.assertEqual(request.call_args, call("POST","/app/installations/2/access_tokens",
+                             {"permissions":{"issues":"read"},"repositories":["web"]},token="signed"))
+            with self.assertRaisesRegex(ValueError, "outside"):
+                collect(profile, {**source,"selector":"other/api"}, get=read)
+            self.assertEqual(request.call_count, 1)
+
     def test_local_connections_are_owner_scoped_and_keep_tokens_private(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -42,6 +93,8 @@ class Sources(unittest.TestCase):
                 self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
 
             intake.action("developer","save-connection",{**github,"id":key,"name":"Renamed","token":""})
+            intake.save_connection("developer", dict(provider="github",id=key,name="Renamed",audience=["reviewer"]))
+            self.assertEqual(intake.local_profiles[key]["resources"], ["team/repo"])
             intake = Intake(path/"hub.sqlite",config,profiles,"",connection_file=credentials)
             source = dict(owner="developer",spec=json.dumps(dict(connection=key,reviewer="reviewer",
                                                                   selector="team/repo",kind="issues")))

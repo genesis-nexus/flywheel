@@ -263,8 +263,8 @@ class IssueWorkflow(unittest.TestCase):
                     data = dict(user={"id":"developer","role":"editor","has_central":True}, reviewers=["reviewer"],
                                 templates=[{"id":"hermes-coding","workflow":suite.template}])
                     body, mime = json.dumps(data).encode(), "application/json"
-                elif self.path == "/assets/outcomes.js":
-                    body, mime = (ROOT/"ui/assets/outcomes.js").read_bytes(), "text/javascript"
+                elif self.path in ("/assets/outcomes.js","/assets/extensions.js"):
+                    body, mime = (ROOT/"ui"/self.path[1:]).read_bytes(), "text/javascript"
                 else:
                     body, mime = b"", "text/css"
                 self.send_response(200); self.send_header("Content-Type",mime); self.end_headers(); self.wfile.write(body)
@@ -294,6 +294,22 @@ class IssueWorkflow(unittest.TestCase):
                 expect(page.locator("#sources article")).to_have_count(2)
                 self.assertTrue(any(source["spec"].get("daily")=="09:30"
                                     for source in self.intake.state(self.users[0]["id"])["sources"]))
+                self.intake.connection_file = self.root/"accounts.json"
+                page.goto(f"http://127.0.0.1:{server.server_port}/intake?setup=1")
+                page.get_by_role("button",name="Add connection",exact=True).click()
+                page.get_by_label("Personal access token",exact=True).fill("fixture")
+                rows = [{"full_name":repo} for repo in ("team/api","team/web")]
+                with patch("intake.github_repositories.GitHub.request", return_value=rows):
+                    page.get_by_role("button",name="Save connection").click()
+                    expect(page.locator("#connection-status")).to_contain_text("2 repositories available")
+                picker = page.get_by_label("Repository to watch",exact=True)
+                picker.select_option("team/web")
+                destination = page.get_by_label("Repository destination")
+                expect(destination).to_have_value("team/web")
+                page.locator("#source select[name=connection]").select_option("issues")
+                expect(picker).to_have_value(REPO)
+                expect(destination).to_have_value(REPO)
+                expect(picker.locator("option")).to_have_count(2)
             finally:
                 browser.close()
 

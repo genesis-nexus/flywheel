@@ -268,10 +268,18 @@ def qmetry(c, s, token, get):
 
 def collect(connection, source, get=fetch):
     token = os.environ.get(connection["token_env"]) if "token_env" in connection else connection.get("token")
+    if connection["provider"] == "github" and source["selector"] not in connection["resources"]:
+        selector = source["selector"]
+        canonical = next((r for r in connection["resources"] if isinstance(selector, str)
+                          and source["kind"] != "projects" and r.lower() == selector.lower()), None)
+        if not canonical:
+            raise ValueError("Repository or Project is outside the connection scope")
+        source = {**source, "selector":canonical}
+    if connection["provider"] == "github" and connection.get("auth_method") == "app":
+        from .github_repositories import app_read_token
+        token = app_read_token(connection, source)
     if not token:
         raise ValueError("Connection token unavailable")
-    if connection["provider"] == "github" and source["selector"] not in connection["resources"]:
-        raise ValueError("Repository or Project is outside the connection scope")
     if connection["provider"] == "jira":
         source = dict(source)
         projects = connection["projects"]

@@ -50,7 +50,7 @@ Run `python3 tests/build_backend.py` on a Docker host with the listed controller
 
 For an opted-in coding agent, `runtime.repository_tools.RepositoryTools(snapshot)` supplies the pinned map, paged file listing, literal search and targeted line reads. The operator creates the Snapshot from the authenticated owner, logical repository, base SHA and admitted paths. Passing a private `sqlite_cache` directory adds the `relationships` tool. Its first use builds an immutable generation for that grant. A question answered with ordinary reads incurs no graph build. Static relationship results include cited lines for checking against source.
 
-A local agent can use these tools directly with the same trusted mirror/grant profile as the [context inspection utility](../../docs/plans/repository-context/export-v1.md).
+A local agent can use these tools directly with a private JSON profile containing a local `mirror` path and a `grant` object with `owner`, `repository`, full commit `sha` and the exact list of admitted `paths`.
 
 ```sh
 python -m runtime.repository_tools "$PROFILE" map
@@ -61,4 +61,4 @@ python -m runtime.repository_tools "$PROFILE" --sqlite-cache "$PRIVATE_CACHE" ca
 
 To integrate the tools into an existing authorized Unix-socket broker, call `runtime.repository_agent.build_patch_reply` from its assignment handler. Pass the parsed native request, the independently admitted `identity`, scoped `tools`, operator `authorized_cents`, a persistent private `journal` directory, pinned `model`, `max_turns`, `max_output_tokens` and the operator's metered `send_once` transport. The function returns the native identity, base64 patch and cumulative charge in whole cents. The journal stores private candidate bytes and receipts, returns completed replies on replay, and fences incomplete dispatches for reconciliation. Each operation has one broker profile. An operator can set `provider.timeout_seconds` for a multi-turn session (default 15, range 1–600). Size this within the deployment's dispatch deadline.
 
-The patch broker and pilot runner use the [same transport and receipt contract](../../docs/plans/repository-context/handoffs/RC05.md). The ordinary build validator independently checks the candidate before a production decision.
+The transport returns the request ID, SHA-256 digest of the forwarded bytes, reconciled charge in microdollars and upstream response. The ordinary build validator independently checks the candidate before a production decision.

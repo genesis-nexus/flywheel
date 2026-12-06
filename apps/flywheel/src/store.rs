@@ -3,7 +3,7 @@ pub mod builds;
 
 use crate::config::User;
 use anyhow::{anyhow, Result};
-use flywheel_engine::{Decision, Job, Receipt, Run, Workflow};
+use flywheel_engine::{AgentPhase, Decision, Job, Receipt, Run, Workflow};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::Serialize;
 use std::{path::Path, sync::Mutex};
@@ -189,7 +189,12 @@ impl Store {
                     continue;
                 }
                 result.push(serde_json::json!({
-                    "id":r.id, "template_id":r.template_id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
+                    "id":r.id, "template_id":r.template_id, "status":r.status, "workflow":{"name":r.workflow.name,
+                        "steps":r.workflow.steps.iter().map(|step| match step {
+                            flywheel_engine::Step::Agent{name,adapter,..} => serde_json::json!({"name":name,"adapter":adapter}),
+                            step => serde_json::json!({"name":step.name()}),
+                        }).collect::<Vec<_>>()}, "brief":r.brief,
+                    "events":r.events.iter().filter(|e| e.attempt == Some(r.attempt) && e.phase.is_some()).collect::<Vec<_>>(),
                     "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
                     "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),
                     "grade":r.grades.last().filter(|g| g.attempt == r.attempt)
@@ -315,11 +320,26 @@ impl Store {
             let lease = run.lease.as_ref().ok_or_else(|| anyhow!("Missing lease"))?;
             let active = lease.id == job.lease_id && lease.expires_at > now;
             anyhow::ensure!(active, "Inactive memory lease");
-            run.events.push(flywheel_engine::Event {
-                at: now,
-                actor: "memory".into(),
-                message: format!("Recalled workflow lessons {}", ids.join(", ")),
-            });
+            run.event(
+                now,
+                "memory",
+                &format!("Recalled workflow lessons {}", ids.join(", ")),
+            );
+            write(tx, &run)
+        })
+    }
+    pub fn progress(
+        &self,
+        id: &str,
+        target: &str,
+        now: u64,
+        lease: &str,
+        phase: AgentPhase,
+    ) -> Result<()> {
+        self.tx(|tx| {
+            let mut run = load(tx, id)?;
+            anyhow::ensure!(run.target == target, "Runner target mismatch");
+            run.agent_progress(now, lease, phase)?;
             write(tx, &run)
         })
     }

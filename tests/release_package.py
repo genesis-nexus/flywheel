@@ -53,6 +53,11 @@ def main():
         root, = Path(temp).iterdir()
         assert (root / "bin" / ("flywheel.exe" if os.name == "nt" else "flywheel")).is_file()
         assert not (root / ".flywheel").exists(), "Packaged local state"
+        for path in ("tests", ".github", "docs/plans", "Cargo.toml", "benchmarks/workflows.py"):
+            assert not (root / path).exists(), f"Packaged development file: {path}"
+        for path in ("docs/Workspace-Setup.md", "intake/github_repositories.py",
+                     "runner/hermes_observer.py", "benchmarks/repository_context/retrieval.py"):
+            assert (root / path).is_file(), f"Missing release file: {path}"
         hub_port, local_port = port(), port()
         while hub_port == local_port:
             local_port = port()

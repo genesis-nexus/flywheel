@@ -2,23 +2,28 @@
 
 Run an agent workflow, inspect the evidence it produced, and give a named reviewer the final say. Flywheel’s local and central consoles share one run history, so a reviewer can request a change and see exactly what happened on the next attempt.
 
-![Workflow library with Delivery review selected. The template list includes Hermes coding and Hermes pull request review. The selected workflow shows its budget, attempt limit and three steps.](docs/images/workflow-library.png)
+## Start Flywheel
 
-On a phone, **Choose workflow** opens the template picker. Select a template marked **Setup needed** to see which runtime it requires.
+Install Python 3.9 or later. Download a native archive for your platform if one is listed, extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler. [Download Flywheel 0.1.0](https://github.com/genesis-nexus/flywheel/releases/tag/v0.1.0)
 
-## Run Flywheel
-
-Install **Python 3.9+**. From the extracted Flywheel package or the root of a source checkout, run one command.
-
-| Operating system | Command |
+| Platform | Start command |
 | --- | --- |
-| macOS | `./run.sh` |
-| Linux | `./run.sh` |
-| Windows (PowerShell or Command Prompt) | `.\run.cmd` |
+| macOS or Linux | `./run.sh` |
+| Windows | `.\run.cmd` |
 
-**Release package.** Choose the archive for your OS and processor from the release assets when available. Extract it into a writable folder. The package includes the native Flywheel binary. [GitHub Releases](https://github.com/genesis-nexus/flywheel/releases)
+Open the **Local developer** sign-in link printed in the terminal. Keep the terminal running while you use Flywheel. To try a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
 
-**Source checkout.** The same command builds Flywheel on first use. Install Rust 1.90+ with Cargo and a native C toolchain first. Use Xcode Command Line Tools on macOS, GCC or Clang with a linker on Linux, or Visual Studio Build Tools with **Desktop development with C++** on Windows.
+## Set up your first coding workflow
+
+1. **Connect Hermes.** Start Docker or Podman. In the local console, choose **Setup → Set up Hermes**. Select your local Git checkout and choose the **AI model** connection. Choose **Save Hermes settings**. [Model subscription setup](desktop/subscriptions/README.md)
+2. **Connect work intake.** Open **Setup → Set up intake → Add connection**. For GitHub, save a token or installed App and select a repository from the list Flywheel loads. For Jira Cloud, connect your site and choose a project and ready status. Use **Preview** to check what will be picked up before enabling a source.
+3. **Enable draft PRs.** From Hermes setup, choose **Set up draft pull requests**. Select the GitHub connection for the checkout and choose **Verify and save**. Restart Flywheel from the same folder to activate the saved settings.
+4. **Try one GitHub issue.** In work intake, choose **GitHub issue to draft PR**. Set the issue label and reviewer. For a manual first run, open **Advanced settings**, choose **My local runner** for a personal subscription and **After inbox review** under **When to start**. Preview and enable the source. Label an issue, choose **Pull now**, then open **Intake inbox**, check the brief and select **Launch reviewed brief**.
+5. **Follow and publish.** Open the issue card on the **Task board** and follow **Agent activity**. In the **In review** lane, the assigned reviewer checks the candidate diff and verification output, chooses **Approve**, then reopens the card and selects **Open draft PR**.
+
+The illustrated guide covers GitHub tokens and Apps, Jira, publishing and the activity log. [Step-by-step setup with screenshots](docs/Workspace-Setup.md)
+
+![Flywheel setup with options for Hermes and work intake](docs/images/setup/01-setup.png)
 
 ## Inspect memory and agent metrics
 
@@ -36,7 +41,7 @@ In **Agent Hub → GitHub extensions**, paste a GitHub folder link, or enter the
 
 Editors can import skills. Administrators can also import executable plugins and MCP servers. Imports are available to the workspace. For a private repository, the operator can set `FLYWHEEL_EXTENSION_GITHUB_REPOS` to an exact comma-separated list of repositories approved for workspace-wide sharing and `FLYWHEEL_EXTENSION_GITHUB_TOKEN` to a read-only contents token for them. Only administrator imports use that credential. Packages are fetched at import time. The worker receives a read-only bundle and keeps its existing network policy.
 
-Open **Agent activity** in the run or review detail to see skill loads, tool calls and model usage as they arrive. The meter shows the received totals, input, output, cache reads/writes and reasoning tokens, with model and attempt breakdowns. Input estimates and the count of calls that supplied a total show where coverage is partial. Tool activity identifies calls and duration. Providers meter model requests, so individual tool calls have no separate token charge in this view. Use a Hermes image with the API-request, tool-call and skill-lifecycle plugin hooks. Old runs without those receipts display an empty history.
+Open a run or a running task on the intake board to follow **Agent activity**. The log groups actions by workflow step and attempt. Select a step to follow one agent. Scroll back to inspect earlier work and choose **Jump to latest** to resume following. Hermes coding and PR review workers with observer hooks also report model requests, tool calls, durations and results. For example, a failed tool call followed by another call to the same tool shows a retry pattern. Expand **Model and tool usage** for token coverage and totals. Other adapters report the stages their workers can observe. Older runs show the events recorded when they ran. [Illustrated run walkthrough](docs/Workspace-Setup.md#follow-your-first-run)
 
 ## Try a delivery review
 
@@ -48,16 +53,9 @@ The built-in demo runs locally and needs no AI account or cloud credentials.
 
 Press **Ctrl+C** to stop. Restart from the same folder to resume with your credentials and run history in `.flywheel/`. Use `./run.sh --help` or `.\run.cmd --help` for ports, adapters and other launch options.
 
-## Work with a repository
+## Review an incoming pull request
 
-**Hermes coding** prepares a patch against a pinned commit. A separate verifier checks it before review. The run owner can steer or stop an attempt. With a GitHub publisher configured, the assigned reviewer can publish the verified patch as a draft PR. Open **Hermes coding → Configure worker** from the local console, choose a Git checkout, and select a connected subscription or custom model endpoint. Flywheel prepares the container image and built-in patch check when you save. Restart Flywheel to activate the profile. [Worker setup](docs/Integrations.md#hermes-coding-worker) · [Run controls and publication](docs/Integrations.md#steer-a-run-and-publish-a-reviewed-draft)
-
-| Starting point | What to open |
-| --- | --- |
-| Publish an approved patch | **Hermes coding → GitHub publishing**. Connect a GitHub App or personal access token for the worker repository. [Connect a publisher](docs/Integrations.md#connect-a-publisher-in-the-local-console) |
-| A labeled GitHub issue | **Hermes coding → Connect GitHub issues**. Track the issue, test result and draft PR on the **Work intake** board. [Issue-to-PR setup](docs/Integrations.md#start-hermes-from-a-github-issue) |
-| An incoming pull request | **Hermes pull request review → Connect pull requests**. The reviewer sees findings attached to changed lines in the captured revision. [PR review setup](docs/Integrations.md#review-an-incoming-pull-request) |
-| A personal model subscription | In local VS Code, run **Flywheel: Connect a model subscription** to use an eligible ChatGPT or GitHub Copilot plan. Claude Code users can open the review brief in their signed-in client. [Subscription setup](desktop/subscriptions/README.md) |
+Choose **Hermes pull request review → Connect pull requests** and select the repository, ready label and reviewer. Each review is tied to the captured PR revision. [Pull request review setup](docs/Integrations.md#review-an-incoming-pull-request)
 
 ## Go further
 
@@ -69,5 +67,5 @@ Press **Ctrl+C** to stop. Restart from the same folder to resume with your crede
 | Take a corporate Jira defect through to a reviewed draft PR | [Corporate pilot](examples/corporate-build/README.md) |
 | Configure federated sign-in, repository policy and independent approvals for Hermes | [Private organization setup](docs/Integrations.md#corporate-pilot-on-a-private-worker) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
-| Give an agent scoped file search and optional SQLite relationship lookup at a pinned commit | [Agent tools](docs/plans/repository-context/handoffs/RC05.md) · [Offline benchmark](docs/plans/repository-context/README.md) · [Supervised issue trial](scripts/issue21_trial.py) |
+| Give an agent scoped file search and optional SQLite relationship lookup at a pinned commit | [Repository tools and SQLite lookup](runtime/native-build/README.md#adaptive-repository-tools-for-a-private-patch-broker) |
 | Set Fargate task limits and reconcile reported usage | [Capacity and accounting](infra/fargate/Capacity.md) |

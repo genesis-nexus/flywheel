@@ -163,8 +163,36 @@ pub struct Grade {
     pub total: usize,
     pub misses: Vec<String>,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentPhase {
+    PreparingExample,
+    PreparingModelInput,
+    RequestingModel,
+    ContactingAgent,
+    CheckingOutput,
+}
+
+impl AgentPhase {
+    fn description(self) -> &'static str {
+        match self {
+            Self::PreparingExample => "Preparing the example output",
+            Self::PreparingModelInput => "Preparing the model input",
+            Self::RequestingModel => "Requesting a model response",
+            Self::ContactingAgent => "Sending the task to the agent",
+            Self::CheckingOutput => "Checking the returned output",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<AgentPhase>,
     pub at: u64,
     pub actor: String,
     pub message: String,
@@ -270,12 +298,35 @@ impl Run {
         run.event(now, &owner, "Started run");
         Ok(run)
     }
-    fn event(&mut self, now: u64, actor: &str, message: &str) {
+    pub fn event(&mut self, now: u64, actor: &str, message: &str) {
+        self.push_event(now, actor, message, None);
+    }
+    fn push_event(&mut self, now: u64, actor: &str, message: &str, phase: Option<AgentPhase>) {
         self.events.push(Event {
+            step: self.workflow.steps.get(self.cursor).map(|_| self.cursor),
+            attempt: Some(self.attempt),
+            phase,
             at: now,
             actor: actor.into(),
             message: message.into(),
         });
+    }
+    pub fn agent_progress(&mut self, now: u64, lease_id: &str, phase: AgentPhase) -> Result<()> {
+        let lease = self.lease.as_ref().context("No active lease")?;
+        ensure!(
+            self.status == Status::Running && lease.id == lease_id && now < lease.expires_at,
+            "Stale worker progress"
+        );
+        if !self
+            .events
+            .iter()
+            .rev()
+            .take_while(|e| e.step == Some(self.cursor) && e.attempt == Some(self.attempt))
+            .any(|e| e.phase == Some(phase))
+        {
+            self.push_event(now, "runner", phase.description(), Some(phase));
+        }
+        Ok(())
     }
     fn revise(&mut self, now: u64, feedback: String) {
         self.feedback = feedback;
@@ -287,6 +338,7 @@ impl Run {
             self.attempt += 1;
             self.cursor = self.workflow.rework_from;
             self.status = Status::Queued;
+            self.event(now, "engine", "Queued another attempt");
         }
     }
     pub fn advance(&mut self, now: u64) {

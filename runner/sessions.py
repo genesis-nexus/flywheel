@@ -32,7 +32,7 @@ def lease_matches(lease, presented):
 
 def event(c, rid, attempt, kind, message):
     c.execute("INSERT INTO coding_events(run,attempt,kind,message,at) VALUES(?,?,?,?,?)",
-              (rid, attempt, kind, message, int(time.time())))
+              (rid, attempt, kind, message, time.time()))
 
 
 def evidence_id(candidate):

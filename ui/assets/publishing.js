@@ -18,12 +18,19 @@ export async function mountPublishing(root, api) {
         '<button type="button" class="primary" data-action="coding-worker">Configure worker</button>';
       return;
     }
+    const connectLink = '<a href="/intake?setup=publishing">Connect a GitHub account</a>';
+    if (connection.manage_connections && !connection.target && !connection.connections.length) {
+      root.innerHTML = '<p>Choose a GitHub account with access to <strong></strong>. To publish draft pull requests, grant read and write access to Contents and Pull requests.</p>' + connectLink;
+      root.querySelector("strong").textContent = connection.repository;
+      return;
+    }
     root.innerHTML = `<form>
       <p id="publisher-state" class="worker-state" role="status"></p>
       <section class="form-section">
         <label>Publish using<select name="auth_method">
           <option value="app">GitHub App</option><option value="pat">Personal access token</option>
         </select></label>
+        ${connection.manage_connections ? '<p id="publisher-account" class="form-description"></p>' + connectLink : ""}
         <fieldset id="publisher-app" class="worker-fieldset" aria-label="GitHub App credentials">
         <p class="form-description">Install your App on <strong id="publisher-repo"></strong> with read and write access to Contents and Pull requests.
           In the App settings, copy the App ID and generate a private key.</p>
@@ -76,7 +83,21 @@ export async function mountPublishing(root, api) {
     root.querySelector("#create-pat").href = "https://github.com/settings/personal-access-tokens/new?" + new URLSearchParams({
       name:"Flywheel draft PRs", target_name:repository.split("/")[0], contents:"write", pull_requests:"write"
     });
-    fields.auth_method.value = connection.auth_method || "app";
+    for (const choice of connection.connections || []) {
+      fields.auth_method.add(new Option("Use " + choice.label, "saved/" + choice.id), fields.auth_method.options[0]);
+    }
+    if (connection.manage_connections) {
+      for (const method of ["app","pat"]) {
+        const option = fields.auth_method.querySelector(`option[value="${method}"]`);
+        if (!connection.target || method !== connection.auth_method) option.remove();
+        else option.textContent = "Saved publishing credential";
+      }
+      root.querySelector("#publisher-account").textContent = "Draft pull requests will target " + repository + ". The connection needs write access to Contents and Pull requests.";
+    }
+    fields.auth_method.value = !connection.target && connection.connections?.length ?
+      "saved/" + connection.connections[0].id : connection.auth_method || "app";
+    const chosen = new URLSearchParams(location.search).get("connection");
+    if (connection.connections?.some(c=>c.id===chosen)) fields.auth_method.value = "saved/" + chosen;
     fields.app_id.value = connection.app_id;
     fields.branch.value = connection.branch_override;
     fields.webhooks.checked = connection.webhooks;
@@ -93,13 +114,14 @@ export async function mountPublishing(root, api) {
     const button = form.querySelector('[type="submit"]');
     function updateFields() {
       const pat = fields.auth_method.value === "pat";
+      const saved = fields.auth_method.value.startsWith("saved/");
       const appFields = root.querySelector("#publisher-app");
       const patFields = root.querySelector("#publisher-pat");
-      appFields.hidden = appFields.disabled = pat;
+      appFields.hidden = appFields.disabled = pat || saved;
       patFields.hidden = patFields.disabled = !pat;
       const same = pat ? connection.auth_method === "pat" && connection.target === connection.repository
         : Boolean(connection.app_id && fields.app_id.value === connection.app_id);
-      fields.pem.required = !pat && !same;
+      fields.pem.required = !saved && !pat && !same;
       fields.pat.required = pat && !same;
       root.querySelector("#pat-help").textContent = same && pat ? "Leave blank to keep the saved token." :
         "Flywheel checks access now. GitHub checks write permissions when you publish.";
@@ -129,7 +151,7 @@ export async function mountPublishing(root, api) {
     async function save(action) {
       if (form.dataset.busy) return;
       const pat = fields.auth_method.value === "pat";
-      const file = !pat && fields.pem.files[0];
+      const file = fields.auth_method.value === "app" && fields.pem.files[0];
       if (action === "connect" && file?.size > 16384) {
         problem.textContent = "Choose the .pem private key downloaded from GitHub (up to 16 KB).";
         return;
@@ -137,6 +159,9 @@ export async function mountPublishing(root, api) {
       const payload = {action, repository:connection.repository, auth_method:fields.auth_method.value,
         ...(pat ? {pat:fields.pat.value.trim()} : {app_id:fields.app_id.value}),
         branch_override:fields.branch.value.trim(), webhooks:fields.webhooks.checked, webhook_secret:fields.secret.value};
+      if (fields.auth_method.value.startsWith("saved/")) {
+        payload.connection = fields.auth_method.value.slice(6);
+      }
       const controls = [...fields].filter(field => !field.disabled);
       form.dataset.busy = "true";
       controls.forEach(field => { field.disabled = true; });

@@ -8,20 +8,23 @@ const chatgpt = require('./chatgpt');
 
 function activate(ctx) {
   let connection, busy = false, closing = Promise.resolve();
+  let disconnects = 0;
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 20);
   status.command = 'flywheel.stop';
   const manageUsage = () => vscode.env.openExternal(vscode.Uri.parse('https://chatgpt.com/settings/usage'));
   function stop() {
+    disconnects++;
     if (connection) closing = connection.stop();
     connection = undefined;
     status.hide();
     return closing;
   }
   async function connect() {
-    if (busy || connection) return vscode.window.showInformationMessage('Disconnect the current session before connecting another plan.');
+    if (busy) return vscode.window.showInformationMessage('Finish the open subscription prompt in this window.');
     if (vscode.env.remoteName)
       return vscode.window.showErrorMessage('Open a local VS Code window on the machine running the Flywheel worker.');
     busy = true;
+    const version = disconnects;
     try {
       await closing;
       const choice = await vscode.window.showQuickPick([
@@ -44,7 +47,7 @@ function activate(ctx) {
       const confirm = await vscode.window.showWarningMessage(
         'Allow local Flywheel coding and review runs to send project text to ' + choice.label + ' using ' + picked.label +
         '? Runs can consume plan allowance or enabled overage until you disconnect.', {modal:true}, 'Connect');
-      if (confirm !== 'Connect') return;
+      if (confirm !== 'Connect' || version !== disconnects) return;
       if (choice.id === 'chatgpt') {
         const infer = complete;
         complete = async (body,signal) => {
@@ -57,14 +60,23 @@ function activate(ctx) {
           }
         };
       }
-      connection = await listen(path.join(os.homedir(), '.flywheel-subscriptions'),choice.id,picked.id,complete);
-      status.text = 'Flywheel · ' + choice.label;
+      const selected = await listen(path.join(os.homedir(), '.flywheel-subscriptions'),choice.id,picked.id,complete);
+      if (version !== disconnects) {
+        await selected.stop();
+        return;
+      }
+      if (connection) closing = connection.stop();
+      connection = selected;
+      status.text = 'Flywheel · ' + picked.label;
       status.tooltip = picked.id + ' · Click to disconnect';
       status.show();
       const snippet = JSON.stringify({model:picked.id,subscription:{provider:choice.id,owner:'developer'}},null,2);
-      const next = await vscode.window.showInformationMessage('Connected to ' + choice.label + '. Set these fields in the local coding profile.', 'Copy profile fields', ...(choice.id === 'chatgpt' ? ['Manage usage'] : []));
-      if (next === 'Copy profile fields') await vscode.env.clipboard.writeText(snippet);
-      if (next === 'Manage usage') await manageUsage();
+      // The notification can stay open after the bridge is ready, even across a disconnect.
+      return vscode.window.showInformationMessage('Connected to ' + choice.label + ' using ' + picked.label + '.',
+        'Copy profile fields', ...(choice.id === 'chatgpt' ? ['Manage usage'] : [])).then(next => {
+        if (next === 'Copy profile fields') return vscode.env.clipboard.writeText(snippet);
+        if (next === 'Manage usage') return manageUsage();
+      });
     } finally { busy = false; }
   }
   const register = (name,fn) => ctx.subscriptions.push(vscode.commands.registerCommand('flywheel.' + name,async () => {

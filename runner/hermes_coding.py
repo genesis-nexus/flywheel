@@ -141,7 +141,7 @@ VERIFY = RECONSTRUCT + """
 exec "$2" 2>&1
 """
 VERIFY_PATCH = RECONSTRUCT + """
-git diff --cached --check --
+git diff --cached --check "$1" --
 printf '%s\n' 'The patch applies cleanly and passes Git whitespace and conflict-marker checks.'
 """
 
@@ -257,7 +257,8 @@ def coding_artifact(profile, job, session=None):
             if rc:
                 raise CodingError("Could not check out the pinned revision")
             from .activity import mounts
-            extra = ["--env", "HERMES_HOME=/tmp/hermes", *mounts(profile)]
+            extra = ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
+                     *mounts(profile)]
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
             from .subscriptions import hermes_command, worker_command
@@ -275,8 +276,12 @@ def coding_artifact(profile, job, session=None):
                     break
             rc, patch = container("diff", verifier, "sh", ["-c", DIFF, "diff", tree],
                                   work=True, inputs_mount=True, output_limit=24000)
-            if rc or not patch or len(patch) > 24000:
-                raise CodingError("Expected a nonempty patch up to 24 KB")
+            if rc:
+                raise CodingError(f"Patch collection failed (exit {rc})")
+            if not patch:
+                raise CodingError("Hermes exited successfully but produced an empty Git diff")
+            if len(patch) > 24000:
+                raise CodingError("Hermes produced a patch larger than the 24,000-byte limit")
             patch_text = patch.decode("utf-8")
             (inputs / "candidate.patch").write_bytes(patch)
             (inputs / "candidate.patch").chmod(0o644)

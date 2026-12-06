@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 .env
 /desktop/copilot-cli/node_modules/
+/dist/
+.DS_Store

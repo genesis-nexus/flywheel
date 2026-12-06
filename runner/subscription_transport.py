@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import uuid
 
 
 def connection(provider):
@@ -78,6 +79,10 @@ def run(provider, model, command):
                 if frame["kind"] != "completion" or len(data) > 2 * 1024 * 1024 or json.loads(data).get("model") != model:
                     raise ValueError("Unexpected subscription request or model")
                 status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data)
+                print("FW_EVENT " + json.dumps({
+                    "id": uuid.uuid4().hex, "kind": "subscription", "name": provider,
+                    "status": "ok" if 200 <= status < 300 else "error", "http_status": status,
+                }), file=sys.stderr, flush=True)
                 answer = {"status":status, "mime":mime, "data":base64.b64encode(payload).decode("ascii")}
                 child.stdin.write(json.dumps(answer).encode() + b"\n")
                 child.stdin.flush()

@@ -34,7 +34,8 @@ class CodingTests(unittest.TestCase):
             return subprocess.check_output(["git", "-C", str(self.repo), *args], text=True).strip()
         git("init", "-q")
         (self.repo / "value").write_text("before\n")
-        git("add", "value")
+        (self.repo / "legacy").write_text("Existing trailing space \n")
+        git("add", "value", "legacy")
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
         self.base = git("rev-parse", "HEAD")
         self.tree = git("rev-parse", "HEAD^{tree}")
@@ -332,6 +333,7 @@ class CodingTests(unittest.TestCase):
         context.mkdir()
         (context/"hermes").write_text(
             '#!/bin/sh\nset -eu\ntest "$(id -u)" = 65532\ntest "$1" = chat\n'
+            'test "$HERMES_WRITE_SAFE_ROOT" = /work\ntest "$PWD" = "$HERMES_WRITE_SAFE_ROOT"\n'
             'test ! -e /inputs/base.pack\ncat >/dev/null\nv=$(cat value)\ncase "$v" in old) echo new;; before) echo after;; *) exit 1;; esac > value\n')
         (context/"check").write_text('#!/bin/sh\nset -eu\ntest -z "${OPENAI_API_KEY:-}"\n'
                                     'case "$(cat value)" in after|new) echo checked;; *) exit 1;; esac\n')

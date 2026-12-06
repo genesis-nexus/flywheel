@@ -146,7 +146,7 @@ class CodingConsole:
             raise ValueError("Incomplete publisher connection")
         return cfg
 
-    def publisher_route(self, method, body, user, local):
+    def publisher_route(self, method, body, user, local, intake=None):
         if user["role"] not in ("editor", "admin"):
             raise PermissionError("Only workflow authors can inspect publishing settings")
         editable = self.publisher_file and local and (user["id"] == LOCAL_WORKER_OWNER or user["role"] == "admin")
@@ -156,6 +156,9 @@ class CodingConsole:
             return dict(editable=False, active=bool(self.publisher))
         with self.profile_lock:
             repository = self.saved_settings().get("repository", "")
+            matches = {key:c for key,c in (intake.local_profiles.items() if intake else [])
+                       if c["provider"] == "github" and user["id"] in c["owners"]
+                       and any(repo.lower() == repository.lower() for repo in c["resources"])}
             try:
                 saved = self.saved_publisher()
             except (ValueError, OSError):
@@ -170,6 +173,15 @@ class CodingConsole:
                 elif body.get("action") == "connect":
                     if not repository or body.get("repository") != repository:
                         raise ValueError("Reopen publishing settings after saving the worker repository")
+                    if "connection" in body:
+                        key = body["connection"]
+                        if not isinstance(key, str) or key not in matches:
+                            raise PermissionError("Choose a GitHub connection that includes the worker repository")
+                        connection = matches[key]
+                        method_name = connection.get("auth_method", "pat")
+                        credential = ({"pat":connection["token"]} if method_name == "pat" else
+                                      {key:connection[key] for key in ("app_id","private_key_pem")})
+                        body = {**body, **credential, "auth_method":method_name}
                     saved = discover_publisher(repository, body, saved)
                     self.publisher_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                     write_private_json(self.publisher_file, saved)
@@ -179,7 +191,9 @@ class CodingConsole:
             elif method != "GET":
                 raise ValueError("Unknown publishing action")
             active = self.publisher.cfg if self.publisher else {}
-            return dict(editable=True, repository=repository, auth_method=saved.get("auth_method", "app"), app_id=saved.get("app_id", ""),
+            choices = [{"id":key, "label":c["label"]} for key,c in matches.items()]
+            return dict(editable=True, repository=repository, connections=choices,
+                        manage_connections=bool(intake and intake.connection_file), auth_method=saved.get("auth_method", "app"), app_id=saved.get("app_id", ""),
                         target=saved.get("repository", ""), base_branch=saved.get("base_branch", ""),
                         branch_override=saved.get("branch_override", ""), webhooks=bool(saved.get("webhook_secret")),
                         active=bool(active), pending=active != saved, error=self.publisher_load_error)
@@ -437,9 +451,9 @@ class CodingConsole:
             return {"checks":self.worker_checks(settings, bool(settings.get("api_key")), preparing=True, report=report)}
         raise CodingError("Unknown worker configuration action")
 
-    def route(self,method,path,body,user,*,local=False):
+    def route(self,method,path,body,user,*,local=False,intake=None):
         if path == "/api/coding/publisher":
-            return self.publisher_route(method, body, user, local)
+            return self.publisher_route(method, body, user, local, intake)
         if path == "/api/coding/profile" or path.startswith("/api/coding/profile/"):
             return self.profile_route(method,path,body,user,local)
         if method=="GET" and path=="/api/coding/setup":

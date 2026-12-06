@@ -229,6 +229,72 @@ test('ChatGPT sign-in exercises PKCE, loopback state, signed identity, consent, 
   } finally { global.fetch = native; }
 });
 
+test('models can be switched or reconnected while the previous success notification is open', async () => {
+  const Module = require('node:module');
+  const commands = new Map(), sessions = [], notices = [];
+  let model = 'first', confirm = true;
+  const status = {show(){},hide(){}};
+  const vscode = {
+    StatusBarAlignment:{Right:2}, env:{},
+    lm:{selectChatModels:async () => [{id:model,name:model}]},
+    commands:{registerCommand(id,fn) { commands.set(id,fn); return {dispose(){}}; }},
+    window:{
+      createStatusBarItem:()=>status,
+      showQuickPick:async choices => choices.find(c=>c.id==='copilot') || choices[0],
+      showWarningMessage:async () => confirm ? 'Connect' : undefined,
+      showInformationMessage(message) {
+        if (message.startsWith('Connected')) return new Promise(resolve=>notices.push(resolve));
+        return Promise.resolve();
+      },
+      showErrorMessage(message) { throw Error(message); }
+    }
+  };
+  const key = require.resolve('../desktop/subscriptions/extension');
+  const original = Module._load, cached = require.cache[key];
+  delete require.cache[key];
+  let activate;
+  try {
+    Module._load = function(name,...args) {
+      if (name === 'vscode') return vscode;
+      if (name === './bridge') return {listen:async (_dir,_provider,id)=>{
+        const session = {id,stopped:false,async stop(){this.stopped=true;}};
+        sessions.push(session);
+        return session;
+      }};
+      return original.call(this,name,...args);
+    };
+    ({activate} = require(key));
+  } finally {
+    Module._load = original;
+    if (cached) require.cache[key] = cached;
+    else delete require.cache[key];
+  }
+  activate({subscriptions:[]});
+  const connect = commands.get('flywheel.connect'), stop = commands.get('flywheel.stop');
+  const settle = () => new Promise(resolve=>setImmediate(resolve));
+  try {
+    const first = connect();
+    await settle();
+    assert.equal(notices.length,1);
+    await stop();
+    model = 'second';
+    const second = connect();
+    await settle();
+    assert.deepEqual(sessions.map(s=>s.id),['first','second']);
+    assert.ok(sessions[0].stopped);
+    confirm = false;
+    await connect();
+    assert.equal(sessions[1].stopped,false);
+    model = 'third'; confirm = true;
+    const third = connect();
+    await settle();
+    assert.deepEqual(sessions.map(s=>s.id),['first','second','third']);
+    assert.ok(sessions[1].stopped);
+    notices.forEach(done=>done());
+    await Promise.all([first,second,third]);
+  } finally { notices.forEach(done=>done()); await stop(); }
+});
+
 test('Claude handoff opens the installed interactive client with only the chosen brief', async () => {
   const Module = require('node:module');
   const manifest = require('../desktop/subscriptions/package.json');

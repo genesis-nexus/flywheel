@@ -315,6 +315,14 @@ def main():
             assert lease["run_id"] == queued["id"]
             assert api(hub, "/api/worker/demand", tokens["worker"]) == []
             assert api(hub, "/api/worker/claim", tokens["worker"], dict(cap, run_id=sibling["id"])) is None
+            progress_path = "/api/worker/" + queued["id"] + "/progress"
+            update = {"lease_id":lease["lease_id"],"phase":"preparing_example"}
+            api(hub, progress_path, tokens["central"], dict(update,lease_id="stale"), 409)
+            api(hub, progress_path, tokens["other-worker"], update, 404)
+            for _ in range(2):
+                api(hub, progress_path, tokens["central"], update)
+            events = [e for e in get(queued)["events"] if e.get("phase")]
+            assert [(e["phase"],e["attempt"],e["step"]) for e in events] == [("preparing_example",1,0)]
             receipt = {"lease_id": lease["lease_id"], "result": {"Err": "Fixture finished"}}
             path = "/api/worker/" + queued["id"] + "/finish"
             api(hub, path, tokens["other-worker"], receipt, 404)
@@ -322,6 +330,8 @@ def main():
             start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["worker"])
             start("runtime", FLYWHEEL_WORKER_TOKEN=tokens["central"])
             r = at(sibling, "review")
+            assert any(e.get("phase")=="preparing_example" for e in r["events"])
+            api(hub, progress_path, tokens["central"], update, 409)
             api(hub, "/api/runs/" + r["id"], tokens["stranger"], status=404)
             for base in (local, hub):
                 for user in ("viewer", "admin", "reviewer", "stranger"):

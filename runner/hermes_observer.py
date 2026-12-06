@@ -15,7 +15,17 @@ def label(value):
 def emit(kind, identity=None, **payload):
     key = hashlib.sha256(str(identity).encode()).hexdigest() if identity else uuid.uuid4().hex
     data = {"kind":kind,"id":key,**{k:v for k,v in payload.items() if v is not None}}
-    os.write(2, b"FW_EVENT "+json.dumps(data, separators=(",",":")).encode()+b"\n")
+    frame = b"FW_EVENT "+json.dumps(data, separators=(",",":")).encode()+b"\n"
+    # The detached Hermes gateway redirects its own stderr to a log. The
+    # container entrypoint still has the bounded worker telemetry stream.
+    if os.environ.get("FLYWHEEL_CONTAINER_OBSERVER") == "1":
+        try:
+            with open("/proc/1/fd/2", "ab", buffering=0) as stream:
+                stream.write(frame)
+            return
+        except OSError:
+            pass
+    os.write(2, frame)
 
 
 def number(*values):

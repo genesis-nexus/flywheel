@@ -24,18 +24,18 @@
     <div class="source-main">
       <section id="editor" class="source-editor" aria-labelledby="source-editor-title">
         <header class="source-editor-heading">
-          <h3 id="source-editor-title">Configure a workflow source</h3>
-          <p class="form-description">Choose where work comes from and what Flywheel should do with it.</p>
+          <h3 id="source-editor-title">Choose the work to bring in</h3>
         </header>
         <form id="source">
           <section class="form-section" aria-labelledby="feed-title">
             <h4 id="feed-title">Incoming work</h4>
             <div class="form-fields">
-              <label>Source<select name="kind">
-                <option value="upload">Uploaded definitions</option><option value="jira">Jira stories</option><option value="qmetry">QMetry</option>
+              <label>Work to watch<select name="kind">
+                <option value="issues">GitHub issues</option><option value="jira">Jira stories</option>
+                <optgroup label="Other sources"><option value="upload">Uploaded definitions</option><option value="qmetry">QMetry</option>
                 <option value="pr_review">GitHub pull request review</option><option value="issue_to_pr">GitHub issue to draft PR</option>
-                <option value="issues">GitHub issues</option><option value="dependabot">Dependabot alerts</option>
-                <option value="scanning">Code scanning alerts</option><option value="projects">GitHub Projects</option>
+                <option value="dependabot">Dependabot alerts</option>
+                <option value="scanning">Code scanning alerts</option><option value="projects">GitHub Projects</option></optgroup>
               </select></label>
               <label id="source-connection-field" hidden>Connection<select name="connection" required></select></label>
             </div>
@@ -44,9 +44,10 @@
               <button id="add-source-connection" type="button" class="secondary" aria-controls="connection-editor" hidden>Add connection</button>
             </div>
             <p id="upload-guidance" class="form-description">Enable the source to upload files for review.</p>
-            <p id="issue-setup" class="form-description" hidden>In the local console, open Workflows → Hermes coding. Save the worker, connect GitHub publishing, then restart Flywheel to enable this source.</p>
+            <p id="issue-setup" class="form-description" hidden>Open <a href="/#/setup">Setup → Hermes</a> in the local console. Save your project and connect draft pull request publishing, then restart Flywheel.</p>
             <fieldset id="remote" class="form-fields source-fields" aria-label="Source filters" hidden>
-              <label><span id="selector-label">Selector</span><input name="selector"></label>
+              <label id="selector-field"><span id="selector-label">Repository</span><input name="selector"></label>
+              <label id="watch-field" hidden><span id="watch-label">Repository to watch</span><select id="watch-repository" aria-labelledby="watch-label"></select></label>
               <label><span id="ready-label">Ready value</span><input name="ready"></label>
             </fieldset>
           </section>
@@ -54,14 +55,17 @@
             <h4 id="routing-title">Workflow and review</h4>
             <div class="form-fields">
               <label>Workflow<select name="template"></select></label>
-              <label>Repository destination<input name="repository" placeholder="team/checkout" required></label>
-              <label>Runner<select name="target"></select></label>
-              <label>Reviewer<select name="reviewer"></select></label>
-              <label id="launch-mode">Launch mode<select name="automatic"><option value="">Review in inbox</option><option value="yes">Automatically when eligible</option></select></label>
+              <label id="destination-field">Repository destination<input name="repository" list="destination-repositories" placeholder="Choose or enter a repository" required></label>
             </div>
+            <p id="review-summary" class="form-description"></p>
           </section>
           <details class="form-section form-disclosure" id="source-options">
             <summary>Advanced settings</summary>
+            <div class="form-fields" id="routing-options">
+              <label>Where work runs<select name="target"></select></label>
+              <label>Reviewer<select name="reviewer"></select></label>
+              <label id="launch-mode">When to start<select name="automatic"><option value="">After inbox review</option><option value="yes">Automatically when ready</option></select></label>
+            </div>
             <fieldset id="poll-settings" class="source-fields" aria-label="Polling and source fields">
               <div class="form-fields">
                 <label>Polling schedule<select id="schedule-mode"><option value="interval">At an interval</option><option value="daily">At a set time each day</option></select></label>
@@ -89,15 +93,16 @@
             <button type="submit" class="primary" value="create">Enable source</button>
           </div>
         </form>
+        <datalist id="destination-repositories"></datalist>
       </section>
       <form id="connection-editor" class="source-editor" autocomplete="off" aria-labelledby="connection-form-title" hidden>
         <header class="source-editor-heading">
           <h3 id="connection-form-title" tabindex="-1">Add connection</h3>
-          <p class="form-description">Give Flywheel read access to the repositories or projects you choose.</p>
+          <p class="form-description">Choose the account Flywheel will read work from.</p>
         </header>
         <section class="form-section">
           <fieldset id="connection-providers" class="form-choices">
-            <legend>Provider</legend>
+            <legend>Where does your work live?</legend>
             <div class="form-fields">
               <label class="form-choice"><input type="radio" name="provider" value="github" aria-labelledby="github-choice" aria-describedby="github-choice-help" checked>
                 <span><strong id="github-choice">GitHub</strong><small id="github-choice-help">Repositories and issues</small></span>
@@ -110,13 +115,14 @@
         </section>
         <section class="form-section" aria-labelledby="connection-details-title">
           <h4 id="connection-details-title">Connection details</h4>
-          <div class="form-fields">
-            <label>Connection name<input name="name" required maxlength="80" placeholder="Team backlog"></label>
-          </div>
           <fieldset id="github-connection-fields" class="form-fields source-fields" aria-label="GitHub settings">
-            <label><span id="repositories-label">Repositories</span><input name="repositories" required maxlength="4000" placeholder="owner/repository" aria-labelledby="repositories-label" aria-describedby="github-scope">
-              <small id="github-scope">Separate multiple repositories with commas.</small>
+            <label><span id="github-method-label">Connect with</span><select name="auth_method" aria-labelledby="github-method-label"><option value="pat">Personal access token</option><option value="app">GitHub App</option></select>
             </label>
+            <p class="form-description">Flywheel loads all repositories this connection can access. You choose which one to watch next.</p>
+          </fieldset>
+          <fieldset id="github-app-fields" class="form-fields source-fields" hidden disabled>
+            <label>App ID<input name="app_id" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="20" required></label>
+            <label>App private key (.pem)<input name="pem" type="file" class="file-picker" accept=".pem"><small id="pem-help"></small></label>
           </fieldset>
           <fieldset id="jira-connection-fields" class="form-fields source-fields" aria-label="Jira Cloud settings" hidden disabled>
             <label>Jira site URL<input name="site" type="url" required maxlength="120" placeholder="https://your-team.atlassian.net"></label>
@@ -126,16 +132,22 @@
             </label>
             <label>Cloud ID (for scoped tokens)<input name="cloud_id" maxlength="36"></label>
           </fieldset>
-          <div class="form-fields">
+          <div id="token-field" class="form-fields">
             <label><span id="connection-token-label">Personal access token</span><input name="token" type="password" autocomplete="new-password" required maxlength="4096" aria-labelledby="connection-token-label" aria-describedby="connection-token-help">
               <small id="connection-token-help"></small>
             </label>
           </div>
         </section>
-        <section id="connection-reviewers" class="form-section" aria-labelledby="access-title">
-          <div><h4 id="access-title">Reviewer access</h4><p class="form-description">Choose who may review runs from this connection. Your account is included.</p></div>
-          <div id="connection-audience"></div>
-        </section>
+        <details class="form-section form-disclosure" id="connection-options">
+          <summary>Name and reviewer access</summary>
+          <label>Connection name (optional)<input name="name" maxlength="80" placeholder="Team backlog"></label>
+          <div id="connection-reviewers"><h4>Who else can review this work?</h4>
+            <p class="form-description">Your account is included.</p><div id="connection-audience"></div></div>
+        </details>
+        <div id="legacy-scope" hidden>
+          <label>Allowed repositories<input name="repositories" required maxlength="4000" disabled></label>
+          <label><input type="checkbox" id="expand-scope"> Use all repositories this credential can access</label>
+        </div>
         <p id="connection-error" class="form-error" role="alert"></p>
         <div class="form-footer">
           <button type="button" id="cancel-connection" class="secondary">Cancel</button>

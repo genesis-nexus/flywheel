@@ -115,7 +115,8 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     from runner.extensions import catalog
                     user = intake.user(auth.removeprefix("Bearer "),read_board=True)
                     if activity_match and self.command=="GET":
-                        result = activity(intake.path,activity_match[1],user)
+                        before = parse_qs(urlsplit(self.path).query).get("before",[None])[0]
+                        result = activity(intake.path,activity_match[1],user,int(before) if before else None)
                     elif activity_match:
                         raise ValueError("Read run activity with GET")
                     else:
@@ -149,7 +150,7 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                         if (self.command == "POST" and path in ("/api/coding/profile", "/api/coding/profile/check")
                                 and self.headers.get("Accept") == "application/x-ndjson"):
                             return self.stream_worker_setup(path, data, user)
-                        result=coding.route(self.command,path,data,user,local=local_worker_setup)
+                        result=coding.route(self.command,path,data,user,local=local_worker_setup,intake=intake)
                     except PermissionError:
                         raise
                     except CheckoutError as ex:
@@ -196,6 +197,10 @@ def gateway(port, backend, intake, coding=None, identity=None, organization=None
                     action = path.rsplit("/",1)[-1]
                     if action=="state" and self.command=="GET":
                         result = intake.state(user["id"])
+                        if coding and coding.profile and coding.profile.get("subscription", {}).get("owner") == user["id"]:
+                            result["hermes_target"] = "local"
+                    elif action=="repositories" and self.command=="GET":
+                        result = intake.repositories(user["id"])
                     elif self.command=="POST" and self.headers.get_content_type()=="application/json":
                         result = intake.action(user["id"],action,json.loads(body or b"{}"))
                     else:

@@ -1,6 +1,6 @@
 """Install pinned packages in a private worker bundle and persist bounded Hermes receipts."""
 import base64
-from collections import Counter
+from collections import Counter, deque
 from contextlib import contextmanager
 import json
 import os
@@ -18,16 +18,17 @@ from .sessions import lease_matches
 
 HOME_SIZES = ("session_db_bytes","session_wal_bytes","memory_note_bytes","user_note_bytes")
 METRICS = ("input","output","total","cached","cache_write","reasoning")
-KINDS = ("observer","request","response","tool_start","tool_end","skill")
+KINDS = ("observer","request","response","tool_start","tool_end","skill","subscription")
 TOKEN = re.compile(r"[A-Za-z0-9_./:@+-]{1,128}")
 
 
-def active(conn,job):
+def active_run(conn,job):
     row = conn.execute("SELECT snapshot FROM runs WHERE id=?",(job["run_id"],)).fetchone()
     r = json.loads(row[0]) if row else {}
     lease = r.get("lease") or {}
-    return (r.get("status")=="running" and r.get("attempt")==job["attempt"]
-            and lease.get("expires_at",0)>time.time() and lease_matches(lease.get("id"),job["lease_id"]))
+    if (r.get("status")=="running" and r.get("attempt")==job["attempt"]
+            and lease.get("expires_at",0)>time.time() and lease_matches(lease.get("id"),job["lease_id"])):
+        return r
 
 
 @contextmanager
@@ -36,7 +37,7 @@ def execution_context(path,job,profile):
         yield profile
         return
     with db(path,write=False) as c:
-        if not active(c,job):
+        if not active_run(c,job):
             raise ValueError("This worker lease is no longer active")
         packages = c.execute("""SELECT e.* FROM hermes_extensions e JOIN hermes_run_extensions p
                                ON p.extension=e.id WHERE p.run=? ORDER BY e.name""",(job["run_id"],)).fetchall()
@@ -77,6 +78,7 @@ def mounts(profile):
     if "bundle" not in profile:
         return []
     return ["--volume",profile["bundle"]+":/opt/flywheel-extensions:ro",
+            "--env","FLYWHEEL_CONTAINER_OBSERVER=1",
             "--env","FLYWHEEL_MODEL_SOURCE="+profile.get("subscription",{}).get("provider","api")]
 
 
@@ -89,11 +91,16 @@ def record(path,job,source,msg):
         data["name"] = msg["name"]
     if msg.get("status") in ("ok","success","error","blocked","failed","cancelled","timeout","unknown"):
         data["status"] = msg["status"]
+    if kind == "subscription" and type(msg.get("http_status")) is int and 100 <= msg["http_status"] <= 599:
+        data["http_status"] = msg["http_status"]
     for k in {"request":("estimate","messages","tools_offered","request_chars",*HOME_SIZES),"response":METRICS,"tool_end":("duration",)}.get(kind,()):
         if type(msg.get(k)) is int and 0<=msg[k]<10**12:
             data[k] = msg[k]
     with db(path) as c:
-        if active(c,job):
+        run = active_run(c,job)
+        if run:
+            if "cursor" in run:
+                data["step"] = run["cursor"]
             c.execute("INSERT OR IGNORE INTO hermes_activity VALUES(?,?,?,?,?,?,?)",
                       (job["run_id"],job["attempt"],source,msg["id"],kind,time.time(),json.dumps(data)))
 
@@ -122,7 +129,7 @@ def telemetry_stream(profile):
                     count += 1
                     if count==4096:
                         with db(path) as c:
-                            if active(c,job):
+                            if active_run(c,job):
                                 c.execute("INSERT OR IGNORE INTO hermes_activity VALUES(?,?,?,?,?,?,?)",
                                           (job["run_id"],job["attempt"],source,"limit","limit",time.time(),"{}"))
                 except (ValueError,TypeError):
@@ -136,16 +143,29 @@ def telemetry_stream(profile):
         thread.join()
 
 
-def activity(path,rid,user):
+def activity(path,rid,user,before=None):
     with db(path,write=False) as c:
-        run = c.execute("SELECT owner,reviewer FROM runs WHERE id=?",(rid,)).fetchone()
-        if not run or user["id"] not in tuple(run):
+        run = c.execute("SELECT owner,reviewer,snapshot FROM runs WHERE id=?",(rid,)).fetchone()
+        if not run or user["id"] not in (run["owner"],run["reviewer"]):
             raise PermissionError("Run activity is available to its owner and reviewer")
+        snapshot = json.loads(run["snapshot"])
+        steps = [{k:step[k] for k in ("name","kind","adapter") if k in step}
+                 for step in snapshot.get("workflow",{}).get("steps",[])]
+        events = snapshot.get("events",[])
+        if user["id"] != run["owner"]:
+            events = [e for e in events if e.get("phase") and e.get("attempt")==snapshot.get("attempt")]
+        phases = []
+        if snapshot.get("template_id")=="hermes-coding" and c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='coding_events'").fetchone():
+            phases = [dict(r) for r in c.execute("""SELECT at,attempt,message FROM coding_events
+                      WHERE run=? AND kind='phase' ORDER BY id""",(rid,))]
         pins = [dict(r) for r in c.execute(f"""SELECT {FIELDS} FROM hermes_extensions e
                     JOIN hermes_run_extensions p ON p.extension=e.id WHERE p.run=? ORDER BY e.kind,e.name""",(rid,))]
-        rows = c.execute("SELECT * FROM hermes_activity WHERE run=? ORDER BY at,rowid",(rid,)).fetchall()
-    calls,tools,skills,timeline = {},{},{},[]
-    for row in rows:
+        rows = c.execute("SELECT * FROM hermes_activity WHERE run=? ORDER BY rowid",(rid,)).fetchall()
+    calls,tools,skills = {},{},{}
+    timeline = deque(maxlen=81)
+    tool_counts = Counter()
+    for seq,row in enumerate(rows,1):
         data = json.loads(row["payload"])
         key = (row["attempt"],row["source"],row["event"])
         kind = row["kind"]
@@ -153,12 +173,18 @@ def activity(path,rid,user):
             call = calls.setdefault(key,{"attempt":row["attempt"],"status":"pending"})
             call.update(data)
         elif kind in ("tool_start","tool_end"):
-            tool = tools.setdefault(key,{"status":"running"})
+            if key not in tools:
+                group = (row["attempt"],data.get("step"),data.get("name"))
+                tool_counts[group] += 1
+                tools[key] = {"status":"running","call":tool_counts[group]}
+            tool = tools[key]
+            data["call"] = tool["call"]
             tool.update(data)
         elif kind=="skill":
             name = data.get("name","unknown")
             skills[name] = skills.get(name,0)+1
-        timeline.append({"at":row["at"],"attempt":row["attempt"],"kind":kind,**data})
+        if before is None or seq < before:
+            timeline.append({"seq":seq,"at":row["at"],"attempt":row["attempt"],"kind":kind,**data})
     def meter(group):
         result = {k:sum(v[k] for v in group if k in v) if any(k in v for v in group) else None for k in (*METRICS,"estimate")}
         return dict(result,calls=len(group),reported=sum("total" in v for v in group),
@@ -176,7 +202,10 @@ def activity(path,rid,user):
             stat["duration_ms"]+=tool["duration"]
     context = {k:max((row[k] for row in calls.values() if k in row),default=None)
                for k in ("messages","tools_offered","request_chars","input","estimate",*HOME_SIZES)}
-    return {"context":context,"extensions":pins,"usage":meter(list(calls.values())),"skills":skills,"tools":tool_stats,
+    timeline = list(timeline)
+    return {"status":snapshot.get("status"),"attempt":snapshot.get("attempt"),"cursor":snapshot.get("cursor"),"steps":steps,
+            "events":events,"phases":phases,"before":timeline[-80]["seq"] if len(timeline)>80 else None,
+            "context":context,"extensions":pins,"usage":meter(list(calls.values())),"skills":skills,"tools":tool_stats,
             "models":[{"attempt":a,"model":m,**meter(g)} for (a,m),g in groups.items()],
             "timeline":timeline[-80:],"observed":any(r["kind"]=="observer" for r in rows),
             "limited":any(r["kind"]=="limit" for r in rows)}

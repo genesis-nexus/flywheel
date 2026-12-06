@@ -64,6 +64,7 @@ const pages = {
   Approvals: "review",
   Evaluation: "eval",
   Metrics: "eval",
+  Setup: "edit",
 };
 const states = {
   queued: "Queued",
@@ -108,6 +109,18 @@ let state = null,
   formBusy = false;
 const token = () => sessionStorage.getItem("fw-token") || "";
 const canStart = () => ["admin", "editor"].includes(state.user.role);
+const hasIntake = () => Boolean(document.querySelector('meta[name="flywheel-extensions"]'));
+async function loadRepositoryChoices() {
+  const list = $("#workspace-repositories");
+  if (!list || !hasIntake() || !canStart()) return;
+  const session = token();
+  try {
+    const repos = await api("intake/repositories");
+    if (session === token()) list.replaceChildren(...repos.map(name => new Option(name, name)));
+  } catch {
+    if (session === token()) list.replaceChildren();
+  }
+}
 const inbox = () =>
   state.approvals ?? state.runs.filter(
     (r) => r.status === "review" && r.reviewer === state.user.id,
@@ -233,7 +246,7 @@ function shell() {
   reminder();
   const nav = $("nav");
   const html = state
-    ? Object.entries(pages).filter(([name])=>name!=="Metrics" || document.querySelector('meta[name="flywheel-extensions"]'))
+    ? Object.entries(pages).filter(([name])=>(name!=="Metrics" || hasIntake()) && (name!=="Setup" || (hasIntake() && canStart())))
         .map(
           ([name, glyph]) =>
             `<button type="button" data-page="${name}" ${name === page ? 'aria-current="page"' : ""}>${icon(glyph)}<span>${name}</span>${name === "Approvals" && inbox().length ? `<b>${inbox().length}</b>` : ""}</button>`,
@@ -252,6 +265,7 @@ function shell() {
   document.title = `${state ? (page === "Workflows" ? "Workflow library" : page) : "Sign in"} | Flywheel`;
 }
 function login() {
+  $("#workspace-repositories")?.replaceChildren();
   olderPage = null;
   historyCursors.length = 0;
   historyRequest++;
@@ -262,6 +276,18 @@ function login() {
 }
 function heading(title, subtitle, action = "") {
   return `<header class="page-head"><div><h1>${title}</h1>${subtitle ? `<p>${esc(subtitle)}</p>` : ""}</div>${action}</header>`;
+}
+function setupView() {
+  return heading("Workspace setup", "") +
+    `<div class="setup-options">
+      <section><span class="tile">${icon("agent")}</span><h2>Hermes</h2>
+        <p>Choose the project folder and AI model Hermes will use to work on your code.</p>
+        ${codingAvailable() ? btn("coding-worker","Set up Hermes","","primary") : '<small>Open the local developer console to set up Hermes.</small>'}
+      </section>
+      <section><span class="tile">${icon("layers")}</span><h2>Work intake</h2>
+        <p>Connect GitHub or Jira and choose which issues or stories become work.</p>
+        <a class="primary" href="/intake?setup=1">Set up intake</a>
+      </section></div>`;
 }
 function empty(title, copy, glyph) {
   return `<div class="empty">${icon(glyph)}<div><strong>${esc(title)}</strong><p>${esc(copy)}</p></div></div>`;
@@ -456,6 +482,7 @@ function historyControls() {
 }
 function render(animate = false) {
   if (!state) return;
+  if (page === "Setup" && (!canStart() || !hasIntake())) page = "Workflows";
   const v = $("#view");
   const active = document.activeElement;
   const restoreFilter = active?.id === "filter";
@@ -478,9 +505,12 @@ function render(animate = false) {
             ? heading("Outcomes", "Find pull requests and artifacts by repository, then inspect the run that produced them.") + '<div id="outcome-view"><p class="loading">Loading outcomes…</p></div>'
             : page === "Agent Hub"
               ? heading("Agent Hub", "Manage the prompts and skills available to workflow authors.") + '<div id="agent-hub" aria-label="Agent Hub resources">Loading resources…</div>'
-              : page === "Metrics" ? heading("Metrics","Memory retrieval, repository context and agent usage.") + '<div id="metrics-view"></div>' : evaluationsView();
-  if (page === "Metrics") mountMetrics($("#metrics-view"),{api,esc,mountActivity});
-  if (page === "Agent Hub") mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart(), admin:state.user.role==="admin", extensionCatalog});
+              : page === "Setup" ? setupView() : page === "Metrics" ? '<div id="metrics-view"></div>' : evaluationsView();
+  if (page === "Metrics") mountMetrics($("#metrics-view"),{api,esc,icon,mountActivity});
+  if (page === "Agent Hub") {
+    loadRepositoryChoices();
+    mountHub($("#agent-hub"), {api, esc, icon, modal, editable:canStart(), admin:state.user.role==="admin", extensionCatalog});
+  }
   if (page === "Outcomes") {
     refreshOutcomes = mountOutcomes($("#outcome-view"), {api, esc, icon, stamp, inspect: inspectOutcome});
   }
@@ -695,7 +725,7 @@ function approval(id) {
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
     ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     ${activityPanel(a)}${reviewForm(a, "")}</div>`, "approval");
-  mountActivity($("[data-run-activity]"),a,api,esc);
+  mountActivity($("#modal-body [data-run-activity]"),a,api,esc);
   if ($("#coding-session")) disposeCoding = mountCoding($("#coding-session"), a, api, refresh);
 }
 let disposeCoding;
@@ -704,6 +734,10 @@ function detail(id, force = false, supplied = null) {
   if (!r) return;
   const identity = JSON.stringify(r);
   if (!force && runId === id && lastRun === identity) return;
+  const existingActivity = runId === id && $("#modal").dataset.kind === "run" && $("#modal").open
+    ? $("#modal-body [data-run-activity]") : null;
+  const activityScroll = existingActivity?.querySelector(".activity-scroll").scrollTop;
+  const focusedActivityControl = existingActivity?.contains(document.activeElement) ? document.activeElement : null;
   const pendingNote = runId === id ? document.querySelector("[data-coding-note]")?.value || "" : "";
   disposeCoding?.();
   const saved = runId === id ? $("#decision textarea")?.value || "" : "";
@@ -722,7 +756,7 @@ function detail(id, force = false, supplied = null) {
   modal(
     r.workflow.name,
     `<div class="detail"><div class="run-summary"><div>${pill(r.status)}<p>${esc(r.brief)}</p><small class="metadata"><span>Attempt ${r.attempt} of ${r.workflow.max_attempts}</span> <span>Target ${esc(r.target)}</span></small></div><div class="run-art" aria-hidden="true"><div data-figure="${figure}" data-play="${r.status === "running"}"></div></div></div>
-    <div class="detail-flow">${flow(r.workflow, r.cursor)}</div><dl class="ledger">${[
+    <div class="detail-flow">${flow(r.workflow, r.cursor)}</div>${activityPanel(r)}<dl class="ledger">${[
       ["Owner", r.owner],
       ["Reviewer", r.reviewer],
       ["Accounted", money(r.spent_cents)],
@@ -732,12 +766,18 @@ function detail(id, force = false, supplied = null) {
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
-    ${activityPanel(r)}<section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
+    <section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
-    ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
+    ${review}</div>`,
     "run",
   );
-  mountActivity($("[data-run-activity]"),r,api,esc);
+  const activity = $("#modal-body [data-run-activity]");
+  if (existingActivity) {
+    activity.replaceWith(existingActivity);
+    existingActivity.querySelector(".activity-scroll").scrollTop = activityScroll;
+    focusedActivityControl?.focus({preventScroll:true});
+  }
+  mountActivity(existingActivity || activity,r,api,esc);
   const exportBrief = $("#export-claude-brief");
   if (exportBrief) exportBrief.onclick = () => {
     const last = r.artifacts.at(-1);
@@ -818,7 +858,8 @@ document.addEventListener("click", (e) => {
   if (action === "close") $("#modal").close();
   if (action === "launch") launch(id);
   if (action === "coding-worker" && codingAvailable() && canStart()) {
-    modal("Configure Hermes worker", '<div id="worker-settings" role="region" aria-label="Worker settings">Loading worker settings…</div>', "worker");
+    loadRepositoryChoices();
+    modal("Set up Hermes", '<div id="worker-settings" role="region" aria-label="Worker settings">Loading worker settings…</div>', "worker");
     mountWorkerConfig($("#worker-settings"), api, options=>pickFolder(api, options));
   }
   if (action === "github-publisher" && codingAvailable() && canStart()) {
@@ -943,6 +984,11 @@ async function start() {
   }
   page = routePage();
   await refresh();
+  if (page==="Setup" && state && codingAvailable() && canStart() && new URLSearchParams(location.search).get("setup")==="publishing") {
+    modal("GitHub publishing", '<div id="publisher-settings">Loading publishing settings…</div>', "worker");
+    await mountPublishing($("#publisher-settings"), api);
+    history.replaceState(null, "", location.pathname + location.hash);
+  }
   setInterval(() => {
     if (token() && !document.hidden) refresh();
   }, 2200);

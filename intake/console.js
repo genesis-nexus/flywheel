@@ -1,14 +1,66 @@
+import { activityPanel, mountActivity } from "/assets/extensions.js";
 import { createBoard } from "/intake-board.js";
 const $ = (q, root = document) => root.querySelector(q);
 const form = $("#source");
 const connectionForm = $("#connection-editor");
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 const options = rows => rows.map(([v,label]) => `<option value="${esc(v)}">${esc(label)}</option>`).join("");
-const labels = {jira:["JQL","Ready status"],qmetry:["Configured collection","Ready status or ID"],issues:["Owner/repository","Ready label (optional)"],pr_review:["Pinned GitHub repository","Ready label"],issue_to_pr:["Pinned GitHub repository","Ready label"],dependabot:["Owner/repository","Severity (optional)"],scanning:["Owner/repository","Git ref (optional)"],projects:["Project node ID","Ready option"]};
+const labels = {jira:["Jira search filter (JQL)","Status that means ready"],qmetry:["Configured collection","Ready status or ID"],issues:["Repository","Issue label (optional)"],pr_review:["Worker repository","Ready label"],issue_to_pr:["Worker repository","Ready label"],dependabot:["Repository","Severity (optional)"],scanning:["Repository","Git ref (optional)"],projects:["Project node ID","Ready option"]};
 const providerFor = kind => ["jira","qmetry","upload"].includes(kind) ? kind : "github";
 const providerNames = {github:"GitHub", jira:"Jira Cloud", qmetry:"QMetry"};
+const publishingSetup = new URLSearchParams(location.search).get("setup")==="publishing";
 let state, hub;
 let editingConnection, connectionTrigger;
+const repositoryKinds = ["issues","dependabot","scanning"];
+const isRepository = name => /^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(name);
+let suggestedDestination = "";
+function reviewSummary() {
+  const reviewer = form.elements.reviewer.value;
+  const auto = !form.elements.automatic.disabled && form.elements.automatic.value;
+  $("#review-summary").textContent = (auto ? "New matches start automatically." : "New items go to the intake inbox for review.") +
+    (reviewer ? " Reviewer · " + reviewer : " Choose a reviewer in Advanced settings.");
+}
+form.elements.automatic.onchange = form.elements.reviewer.onchange = reviewSummary;
+function updateWatchRepository() {
+  const value = $("#watch-repository").value;
+  if (!form.elements.repository.value || form.elements.repository.value === suggestedDestination) {
+    form.elements.repository.value = value;
+  }
+  form.elements.selector.value = value;
+  suggestedDestination = value;
+}
+function sourceFields() {
+  const kind = form.elements.kind.value;
+  const repoKind = repositoryKinds.includes(kind);
+  const connection = state.connections.find(c=>c.name===form.elements.connection.value);
+  const repos = (connection?.resources || []).filter(isRepository);
+  const chosen = form.elements.selector.value;
+  const watch = $("#watch-repository");
+  watch.disabled = $("#watch-field").hidden = !repoKind;
+  watch.required = repoKind;
+  if (repoKind) {
+    const prompt = !connection ? "Connect GitHub first" : !repos.length ? "No repositories available" : "Choose a repository";
+    watch.innerHTML = options([["",prompt], ...repos.map(r=>[r,r])]);
+    watch.value = repos.includes(chosen) ? chosen : repos.length === 1 ? repos[0] : "";
+    updateWatchRepository();
+  }
+  const selector = $("#selector-field");
+  (kind === "jira" ? $("#routing-options") : $("#remote")).prepend(selector);
+  selector.hidden = repoKind || kind === "upload";
+  form.elements.selector.required = !repoKind && !["upload","pr_review","issue_to_pr"].includes(kind);
+  const destination = $("#destination-field");
+  (repoKind ? $("#routing-options") : $("#routing-title").nextElementSibling).append(destination);
+  const audience = kind !== "upload" && connection?.audience;
+  const reviewers = hub.reviewers.filter(r=>!audience || audience.includes(r));
+  const selected = form.elements.reviewer.value;
+  form.elements.reviewer.innerHTML = options(reviewers.map(r=>[r,r]));
+  if (reviewers.includes(selected)) form.elements.reviewer.value = selected;
+  else if (reviewers.includes(hub.user.id)) form.elements.reviewer.value = hub.user.id;
+  form.elements.reviewer.required = true;
+  reviewSummary();
+}
+$("#watch-repository").onchange = updateWatchRepository;
+form.elements.connection.onchange = sourceFields;
 async function api(path, body) {
   const headers = {Authorization:"Bearer "+(sessionStorage.getItem("fw-token") || "")};
   const config = {headers};
@@ -56,6 +108,7 @@ function kindChanged() {
   form.elements.ready.required = k==="jira" || issueRecipe;
   if (!labels[k]) {
     $("#connection-needed").hidden = true;
+    sourceFields();
     return;
   }
   [$("#selector-label").textContent,$("#ready-label").textContent] = labels[k];
@@ -63,6 +116,7 @@ function kindChanged() {
   form.elements.ready.placeholder = k==="jira" ? "Ready for development" : "";
   const provider = providerFor(k);
   const connections = state.connections.filter(x=>x.provider===provider);
+  $("#source-connection-field").hidden = connections.length === 1;
   const canAdd = state.manage_connections && ["github","jira"].includes(provider);
   $("#connection-needed").hidden = connections.length > 0;
   $("#connection-note").textContent = canAdd ? `Connect ${providerNames[provider]} to read from this source.`
@@ -74,13 +128,22 @@ function kindChanged() {
   const selected = select.value;
   select.innerHTML = options(connections.length ? connections.map(x=>[x.name,x.label || x.name]) : [["","No connection available"]]);
   if (connections.some(x=>x.name===selected)) select.value = selected;
+  const includesWorker = c=>c?.resources?.some(r=>r.toLowerCase()===state.issue_repository?.toLowerCase());
+  if (issueRecipe && !includesWorker(connections.find(c=>c.name===select.value))) {
+    const matching = connections.find(includesWorker);
+    if (matching) select.value = matching.name;
+  }
+  sourceFields();
 }
 function renderConnections() {
+  const repos = new Set(state.connections.filter(c=>c.provider==="github").flatMap(c=>c.resources || []).filter(isRepository));
+  $("#destination-repositories").replaceChildren(...[...repos].sort().map(name=>new Option(name,name)));
   $("#add-connection").hidden = !state.manage_connections;
   $("#connections-panel").hidden = !state.manage_connections && !state.connections.length;
   $("#connection-empty").hidden = state.connections.length > 0;
   $("#connection-list").innerHTML = state.connections.map(connection=>{
-    const scope = connection.resources?.join(", ") || connection.projects?.join(", ") || "Launcher profile";
+    const count = connection.resources?.filter(isRepository).length;
+    const scope = count !== undefined ? count + (count===1 ? " repository" : " repositories") : connection.projects?.join(", ") || "Managed by launcher";
     return `<li><div><strong>${esc(connection.label || connection.name)}</strong>
       <small>${esc(providerNames[connection.provider] || connection.provider)} · ${esc(scope)}</small></div>
       ${connection.label ? `<button type="button" class="secondary" data-edit-connection="${esc(connection.name)}" aria-label="Edit ${esc(connection.label)}">Edit</button>` : ""}</li>`;
@@ -88,14 +151,29 @@ function renderConnections() {
 }
 function connectionProviderChanged() {
   const github = connectionForm.elements.provider.value==="github";
-  for (const [id, active] of [["github-connection-fields",github],["jira-connection-fields",!github]]) {
+  const fields = connectionForm.elements;
+  const app = github && fields.auth_method.value === "app";
+  const saved = state.connections.find(c=>c.name===editingConnection);
+  for (const [id, active] of [["github-connection-fields",github],["github-app-fields",app],["jira-connection-fields",!github]]) {
     const fields = $("#"+id);
     fields.hidden = fields.disabled = !active;
   }
+  const restricted = github && saved && !saved.discovered;
+  $("#legacy-scope").hidden = !restricted;
+  fields.repositories.disabled = !restricted || $("#expand-scope").checked;
+  fields.auth_method.querySelector('[value="app"]').disabled = restricted && !$("#expand-scope").checked;
+  $("#token-field").hidden = fields.token.disabled = app;
+  const keepToken = saved && saved.auth_method !== "app";
+  fields.token.required = !app && !keepToken;
+  const keepKey = saved?.app_id && saved.app_id===fields.app_id.value;
+  fields.pem.required = app && !keepKey;
+  $("#pem-help").textContent = keepKey ? "Leave empty to keep the saved key." : "Choose the private key downloaded from the installed GitHub App.";
+  $("#github-connection-fields p").hidden = restricted && !$("#expand-scope").checked;
   $("#connection-token-label").textContent = github ? "Personal access token" : "API token";
-  $("#connection-token-help").textContent = editingConnection
+  $("#connection-token-help").textContent = keepToken
     ? "Leave blank to keep the saved token."
-    : github ? "Use a repository-scoped token with read access to issues and metadata."
+    : publishingSetup ? "For draft pull requests, grant read and write access to Contents and Pull requests."
+    : github ? "For GitHub issues, grant read access to Issues and Metadata."
       : "Use an API token for this Atlassian account.";
 }
 function openConnection(trigger, provider, connection) {
@@ -111,8 +189,10 @@ function openConnection(trigger, provider, connection) {
   controls.provider.value = provider;
   $("#connection-providers").disabled = Boolean(connection);
   controls.name.value = connection?.label || "";
-  controls.token.required = !connection;
-  controls.repositories.value = connection?.resources?.join(", ") || "";
+  controls.auth_method.value = connection?.auth_method || "pat";
+  controls.app_id.value = connection?.app_id || "";
+  controls.repositories.value = connection && !connection.discovered ? connection.resources?.join(", ") || "" : "";
+  $("#connection-options").open = false;
   controls.site.value = connection?.site || "";
   controls.email.value = connection?.email || "";
   controls.projects.value = connection?.projects?.join(", ") || "";
@@ -128,7 +208,7 @@ function openConnection(trigger, provider, connection) {
   $("#editor").hidden = true;
   connectionForm.hidden = false;
   $("#add-connection").setAttribute("aria-expanded", "true");
-  (connection ? controls.name : connectionForm.querySelector("[name=provider]:checked")).focus();
+  $("#connection-form-title").focus();
 }
 function closeConnection() {
   connectionForm.reset();
@@ -146,6 +226,10 @@ $("#connection-list").onclick = e=>{
 };
 $("#cancel-connection").onclick = ()=>{
   closeConnection();
+  if (publishingSetup) {
+    location.assign("/?setup=publishing#/setup");
+    return;
+  }
   (connectionTrigger?.isConnected && !connectionTrigger.hidden ? connectionTrigger : $("#add-connection")).focus();
 };
 $("#connection-providers").onchange = ()=>{
@@ -153,22 +237,49 @@ $("#connection-providers").onchange = ()=>{
   $("#connection-error").textContent = "";
   connectionProviderChanged();
 };
+connectionForm.elements.auth_method.onchange = ()=>{
+  connectionForm.elements.token.value = connectionForm.elements.pem.value = "";
+  connectionProviderChanged();
+};
+connectionForm.elements.app_id.oninput = connectionProviderChanged;
+$("#expand-scope").onchange = ()=>{
+  if (!$("#expand-scope").checked) connectionForm.elements.auth_method.value = "pat";
+  connectionProviderChanged();
+};
 connectionForm.onsubmit = async e=>{
   e.preventDefault();
   const fields = new FormData(connectionForm);
   const payload = {...Object.fromEntries(fields), id:editingConnection,
     provider:connectionForm.elements.provider.value, audience:fields.getAll("audience")};
+  if ($("#expand-scope").checked) payload.discover_all = true;
+  delete payload.pem;
   const save = $("#save-connection");
-  const cancel = $("#cancel-connection");
-  save.disabled = cancel.disabled = true;
-  save.textContent = "Saving…";
+  if (save.disabled) return;
+  const controls = [...connectionForm.querySelectorAll("input, select, button")].filter(el=>!el.matches(":disabled"));
+  controls.forEach(el=>{ el.disabled = true; });
+  save.textContent = payload.provider==="github" && !payload.repositories ? "Loading repositories…" : "Saving…";
   $("#connection-error").textContent = "";
   try {
+    const pem = connectionForm.elements.pem;
+    if (payload.auth_method==="app" && pem.files.length) {
+      if (pem.files[0].size > 16384) throw Error("Choose a private key file of up to 16 KB.");
+      payload.private_key_pem = await pem.files[0].text();
+    }
     const result = await intake("save-connection",payload);
     connectionForm.elements.token.value = "";
     closeConnection();
+    if (publishingSetup && payload.provider==="github") {
+      location.assign("/?setup=publishing&connection="+encodeURIComponent(result.name)+"#/setup");
+      return;
+    }
     $("#connection-status").textContent = "Connection saved.";
     await refresh();
+    const connection = state.connections.find(x=>x.name===result.name);
+    if (connection?.discovered) {
+      const n = connection.resources.length;
+      $("#connection-status").textContent = n ? `GitHub connected. ${n} ${n===1?"repository":"repositories"} available.`
+        : "GitHub connected, but no repositories are available. Grant repository access in GitHub, then edit and save this connection to reload.";
+    }
     clearSourceFeedback();
     if (editingConnection) {
       kindChanged();
@@ -178,13 +289,8 @@ connectionForm.onsubmit = async e=>{
     if (providerFor(form.elements.kind.value)!==payload.provider) selectSource(payload.provider==="github" ? "issues" : "jira");
     else kindChanged();
     form.elements.connection.value = result.name;
-    const connection = state.connections.find(x=>x.name===result.name);
-    const [repository] = connection?.resources || [];
-    if (connection?.resources?.length===1 && form.elements.kind.value==="issues") {
-      form.elements.selector.value ||= repository;
-      form.elements.repository.value ||= repository;
-    }
-    form.elements.connection.focus();
+    sourceFields();
+    (repositoryKinds.includes(form.elements.kind.value) ? $("#watch-repository") : form.elements.ready).focus();
   } catch (error) {
     if (connectionForm.hidden) $("#connection-status").textContent = "Connection saved. Reopen Sources to refresh the list.";
     else {
@@ -192,7 +298,7 @@ connectionForm.onsubmit = async e=>{
       $("#connection-error").scrollIntoView({block:"nearest"});
     }
   } finally {
-    save.disabled = cancel.disabled = false;
+    controls.forEach(el=>{ el.disabled = false; });
     save.textContent = "Save connection";
   }
 };
@@ -226,7 +332,7 @@ function render() {
     const src=state.items.find(i=>i.id===d.item);
     return `<details class="panel" data-id="${esc(d.id)}" data-source="${esc(src?.source)}"><summary>${esc(d.canonical)} <small>${esc(d.run||d.error||"Awaiting launch")}</small></summary>
       <small>Admitted by ${esc(d.actor)}</small><pre>${esc(d.brief)}</pre><details><summary>Captured source revision</summary><pre>${esc(JSON.stringify(JSON.parse(d.snapshot),null,2))}</pre></details>
-      ${d.error?button("retry","Retry launch"):""}${d.run?button("run","Inspect run"):""}<pre class="result"></pre></details>`;
+      ${d.error?button("retry","Retry launch"):""}${d.run?button("run","Inspect run"):""}<div class="result"></div></details>`;
   }).join("") || "<p>No intake launches yet.</p>";
 }
 async function refresh() { state=await intake("state"); render(); }
@@ -257,23 +363,48 @@ async function start() {
       document.querySelector("main").append(heading,pre);$("#login").hidden=true;return;
     }
     hub=await api("/api/state");
-    await showPage(params.has("workflow") && canEdit()?"sources":"board");
+    const setup = params.has("setup");
+    if (setup) {
+      const back = $(".board-mast a");
+      back.href = "/#/setup";
+      back.textContent = "← Workspace setup";
+    }
+    await showPage((setup || params.has("workflow")) && canEdit()?"sources":"board");
     $("#workspace").hidden=false; $("#login").hidden=true;
     if(!canEdit())return;
     if(!state)state={connections:[]};
     form.elements.template.innerHTML=options(hub.templates.map(t=>[t.id,t.workflow.name]));
+    if (hub.templates.some(t=>t.id==="delivery")) form.elements.template.value="delivery";
     form.elements.reviewer.innerHTML=options(hub.reviewers.map(v=>[v,v]));
+    if (hub.reviewers.includes(hub.user.id)) form.elements.reviewer.value=hub.user.id;
     const targets=[...(hub.user.has_central?["central"]:[]),...(hub.user.has_runner?["local"]:[]),...(hub.user.has_cloud?["fargate"]:[])];
     const runnerNames = {central:"Central runner",local:"My local runner",fargate:"AWS Fargate"};
-    form.elements.target.innerHTML=options(targets.map(v=>[v,runnerNames[v]])); kindChanged();
+    form.elements.target.innerHTML=options(targets.map(v=>[v,runnerNames[v]]));
+    const firstProvider = state.connections.find(c=>["jira","github"].includes(c.provider))?.provider;
+    selectSource(setup ? (firstProvider==="jira" ? "jira" : "issues") : "upload");
     if(params.has("workflow")){form.elements.template.value=params.get("workflow");
       if(["issue_to_pr","pr_review"].includes(params.get("source")))selectSource(params.get("source"));}
+    if (setup && state.manage_connections && (!firstProvider || publishingSetup)) {
+      openConnection($("#add-connection"),"github");
+      if (publishingSetup) $("#connection-providers").disabled = true;
+    }
   } catch(e) { $("#message").textContent=e.message; $("#login").hidden=false; }
 }
 $("#login").onsubmit=async e=>{e.preventDefault();sessionStorage.setItem("fw-token",e.target.elements.token.value);await start();};
 function selectSource(kind) {
+  const changed = form.dataset.kind !== kind;
+  if (changed) {
+    if (form.elements.repository.value === suggestedDestination || ["issue_to_pr","pr_review"].includes(form.dataset.kind)) {
+      form.elements.repository.value = "";
+    }
+    suggestedDestination = "";
+    form.elements.selector.value = kind === "jira" ? "issuetype = Story" : "";
+    form.elements.ready.value = "";
+    form.dataset.kind = kind;
+  }
   form.elements.kind.value = kind;
   if (["issue_to_pr","pr_review"].includes(kind)) {
+    if (changed && state.hermes_target==="local" && hub.user.has_runner) form.elements.target.value="local";
     form.elements.ready.value = "flywheel-ready";
     form.elements.cap.value = "1";
     form.elements.automatic.value = "yes";
@@ -368,7 +499,10 @@ document.addEventListener("click",e=>{
     if(act==="run"){
       const d=state.runs.find(x=>x.id===id);
       const r=await api("/api/runs/"+encodeURIComponent(d.run));
-      $(".result",section).textContent=JSON.stringify({status:r.status,artifacts:r.artifacts,events:r.events},null,2);return;
+      const result=$(".result",section);
+      result.innerHTML=activityPanel()+r.artifacts.map(e=>`<details><summary>${esc(e.artifact.label)}</summary><pre>${esc(e.artifact.body)}</pre></details>`).join("");
+      mountActivity(result.firstElementChild,r,path=>api("/api/"+path),esc,{gateway:true,inspect:true});
+      return;
     }
     const result=await intake(act,data);
     if(act==="file"){

@@ -21,6 +21,7 @@ from intake.gateway import gateway
 from intake.service import Intake
 from intake.store import db
 from memory import metrics
+from memory.dashboard import dashboard
 from runner.hermes_observer import home_sizes
 from runtime.repository_tools import RepositoryTools
 
@@ -104,6 +105,26 @@ class Metrics(unittest.TestCase):
             write(1)
             self.assertEqual(metrics.report(self.journal,"alice",720)["operations"][0]["calls"],1)
             with sqlite3.connect(self.journal) as c:self.assertEqual(c.execute("select count(*) from context_hour").fetchone()[0],1)
+
+    def test_run_chart_counts_all_visible_runs_in_window(self):
+        now = 2_000_000_123
+        hour = now // 3600 * 3600
+        day_start = hour - 23 * 3600
+        with db(self.hub) as c:
+            records = [("run-" + str(i), "alice", "alice", day_start, "review") for i in range(105)]
+            records += [("shared", "bob", "alice", now, "completed"), ("private", "bob", "bob", now, "failed"),
+                        ("earlier", "alice", "bob", day_start - 1, "failed"), ("future", "alice", "bob", now + 1, "queued")]
+            for rid, owner, reviewer, created, status in records:
+                c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)", (rid,owner,reviewer,"central",status,created,0,
+                          json.dumps({"template_id":"hermes-coding"})))
+        with patch("memory.metrics.time.time", return_value=now):
+            for hours, interval, expected in [(24,3600,[(0,"review",105),(23,"completed",1)]),
+                    (168,21600,[(23,"failed",1),(24,"review",105),(27,"completed",1)]),
+                    (720,86400,[(28,"failed",1),(29,"completed",1),(29,"review",105)])]:
+                result = dashboard(self.hub,self.journal,None,self.people["alice"],hours)
+                self.assertEqual(result["run_interval"],interval)
+                self.assertEqual([(r["bucket"],r["status"],r["runs"]) for r in result["run_activity"]],expected)
+                self.assertEqual(len(result["runs"]),100)
 
     def test_gateway_scopes_runs_retrievals_and_agent_receipts(self):
         now=int(time.time())

@@ -61,6 +61,12 @@ def verify(project_root, local, hub, tokens):
         editor.locator("select[name=reviewer]").select_option("reviewer")
         editor.get_by_role("button", name="Start run", exact=True).click()
         expect(editor.locator(".detail .pill")).to_have_text("Needs review", timeout=20000)
+        log = editor.get_by_role("region",name="Activity in chronological order")
+        expect(log).to_contain_text("Prepare change proposal")
+        expect(log).to_contain_text("Prepare release memo")
+        editor.get_by_label("Show activity for").select_option("2")
+        expect(log).to_contain_text("Preparing the example output")
+        expect(log).not_to_contain_text("Prepare change proposal")
         editor.get_by_role("button", name="Close dialog").click()
 
         editor.get_by_role("button", name="Outcomes", exact=True).click()

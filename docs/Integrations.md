@@ -124,6 +124,7 @@ All `/api/` endpoints require a bearer credential. The local UI forwards human A
 | `POST /api/runs/{id}/decision` | `attempt`, `cursor`, `decision` (`approve`, `revise`, `reject`) and `note` |
 | `GET /api/worker/demand` | Queue identifiers for the credential’s specific owner and execution target |
 | `POST /api/worker/claim` | Supported `adapters` plus optional `run_id`. Returns a job or JSON null |
+| `POST /api/worker/{id}/progress` | Active `lease_id` and a `phase` such as `requesting_model` or `checking_output`. Repeated delivery of the same phase creates one log entry per step and attempt. |
 | `POST /api/worker/{id}/finish` | `lease_id` and either `{"result":{"Ok":{"artifact":{...},"cost_cents":0}}}` or an `Err` string inside `result` |
 
 The hub resolves remote charges from its own registry. A server-side decision conflict returns HTTP 409. The local UI reports a connection error when it cannot reach the hub. Workflow state and pending approvals persist across restarts.
@@ -137,7 +138,7 @@ uses a separate, offline verifier to reconstruct and check the exact patch.
 It has no GitHub write credential and never pushes the candidate.
 
 1. Start Docker or Podman with Linux containers. In the **Local developer**
-   console, open **Workflows → Hermes coding → Configure worker**.
+   console, open **Setup → Set up Hermes**.
 2. Use **Browse folders** to pick your Git checkout. Flywheel reads the name
    from the Git origin and pins the current commit. You can edit the repository
    name and commit under **Project folder → Repository and commit**.
@@ -146,10 +147,10 @@ It has no GitHub write credential and never pushes the candidate.
    If the current branch has no commit, check out a branch with a commit or
    enter an existing SHA in **Pinned commit**.
 3. For terminal setup, sign in with `copilot login`, launch with `./run.sh --copilot-cli`,
-   and select **GitHub Copilot CLI** under **Model connection**. Restart with the same flag after saving.
-   Choose **ChatGPT / Codex** or **GitHub Copilot (VS Code)** under **Model connection** to
+   and select **GitHub Copilot CLI** under **AI model**. Restart with the same flag after saving.
+   Choose **ChatGPT / Codex** or **GitHub Copilot (VS Code)** under **AI model** to
    use a plan connected through the [Flywheel VS Code extension](../desktop/subscriptions/README.md).
-   **Save worker** uses the model from the selected connection. The subscription is available
+   **Save Hermes settings** uses the model from the selected connection. The subscription is available
    to the local worker's owner and the worker container runs offline. For your own
    OpenAI-compatible URL, choose **Custom model endpoint** and enter the URL,
    model ID, and API key if required. Flywheel chooses the engine, prepares the pinned
@@ -177,8 +178,8 @@ checkout and returns nonzero on failure. The verifier runs as UID/GID 65532
 with a read-only root filesystem and writable temporary storage.
 
 Flywheel stores the profile and any optional model API key in the private
-`.flywheel/hermes-worker.json` file. **Save worker** prepares the worker and shows live progress. To inspect
-prerequisites separately, use **Check worker** and expand **Check results**.
+`.flywheel/hermes-worker.json` file. **Save Hermes settings** prepares the worker and shows live progress. To inspect
+prerequisites separately, use **Check settings** and expand **Check results**.
 
 For operator-managed setup, copy `examples/hermes-coding.json` and launch with
 `./run.sh --hermes-coding /path/to/profile.json`. Install the specified Hermes
@@ -232,11 +233,9 @@ branch protections.
 
 ### Connect a publisher in the local console
 
-Save a project folder under **Workflows → Hermes coding → Configure worker**, then open **GitHub publishing** in the same workflow.
+Save a project folder under **Setup → Set up Hermes**, then choose **Set up draft pull requests**. [Illustrated setup guide](Workspace-Setup.md)
 
-1. Under **Publish using**, choose **Personal access token** or **GitHub App**.
-   - For a token, use **Create a fine-grained token**, select the worker repository, and grant **Contents** and **Pull requests** read and write access. Paste the token in Flywheel. GitHub attributes the draft PR to the token owner.
-   - For an App, use **Create a GitHub App** to open registration with the publishing permissions preselected. Install the App on the worker repository, enter the **App ID**, and choose the downloaded **.pem** key.
+1. Under **Publish using**, choose a saved GitHub connection that includes the worker repository. If you need to add one, choose **Connect a GitHub account**. Save a personal access token or an installed GitHub App with read and write access to **Contents** and **Pull requests** for the worker repository.
 2. Click **Verify and save**. Flywheel checks repository access and selects the repository’s default branch. Token verification reads the repository and pull request list. GitHub enforces write permissions when the reviewer publishes. Set a different branch under **Target branch and webhook updates** if needed.
 3. Restart with your usual launcher command and start a new coding run. After approval, the assigned reviewer can select **Open draft PR**. Runs started before publishing was enabled have no publication target.
 4. To receive PR status updates or trigger intake from webhook events, enable **Receive GitHub webhook updates**, configure a public HTTPS route to `/webhooks/github`, and use the same signing secret in Flywheel and GitHub. For a PAT, configure a repository webhook. For an App, configure its webhook. Draft creation works with webhooks off.
@@ -293,8 +292,8 @@ The normal polling schedule also picks up eligible issues after a missed event.
    For an App, also grant read access to **Issues**. Use the webhook URL and
    signing secret configured in Flywheel.
 2. In the local console, open **Work intake → Sources → Add connection**. Choose **GitHub**,
-   enter the worker repository and a token with read access to its issues and metadata,
-   then select the owners and audience. For an operator-managed installation, the equivalent
+   save a token or installed App with read access to issues and metadata,
+   then choose any additional reviewers under **Name and reviewer access**. For an operator-managed installation, the equivalent
    launcher command uses the three profiles:
 
    ```sh
@@ -302,25 +301,9 @@ The normal polling schedule also picks up eligible issues after a missed event.
      --github-publisher /path/to/publisher.json --intake-connections /path/to/intake.json
    ```
 
-3. In **Workflows → Hermes coding → Connect GitHub issues**, select the source
-   connection and assigned reviewer. The repository comes from the worker
-   profile. The initial settings use the label `flywheel-ready`, one automatic
-   launch per pull, and the central Hermes worker. Choose **Preview**, then
-   **Enable source**. Existing eligible issues are available for manual backfill.
-4. After enabling the source, open an issue in a sample repository and add
-   the ready label. For a fixture with a file named `value` containing
-   `old` and a verifier that checks its contents, use this sample ticket:
-
-   > **Update the default value**
-   > Change the contents of the file named `value` to `new` followed by a
-   > newline. The independent value check must pass.
-
-5. The assigned reviewer sees the issue in **Work intake → Task board →
-   Your issue updates** when it needs review. Open the update to inspect the
-   diff, test output and accounted cost. Approve the candidate, reopen the
-   issue card, then select **Open draft PR**. The board shows the PR number
-   and link. The draft references the original GitHub issue. Notifications
-   in this workflow appear inside Flywheel.
+3. Open **Setup → Set up intake** and choose **GitHub issue to draft PR**. Select the source connection and assigned reviewer. Flywheel uses the worker repository. To start issues manually, open **Advanced settings** and select **After inbox review** under **When to start**. For a personal subscription, use **My local runner** under **Where work runs**. Choose **Preview**, then **Enable source**.
+4. Add the source’s ready label (default `flywheel-ready`) to an issue in the worker repository. On the enabled source, select **Pull now**. Open **Intake inbox**, check or edit the **Build brief**, and select **Launch reviewed brief**.
+5. The assigned reviewer opens the issue in **Work intake → Task board → In review**. Inspect the **Candidate diff** and verification output. Choose **Approve**, reopen the issue card and choose **Open draft PR**. The board displays the draft number and link. **Your issue updates** also provides shortcuts to recent cards.
 
 Each owner’s issue-to-PR source admits an issue once. Duplicate webhook
 deliveries, scheduled reads and publisher retries reuse the existing receipts.
@@ -357,51 +340,6 @@ coding setup** for engine, image, network and Git revision checks. The Linux
 workflow exercises issue intake through the real hub, container execution,
 review and draft publication on each engine using a deterministic edit and
 a simulated GitHub service.
-
-### Qualify a release
-
-**Fresh install.** On the staging host, provide the intended account's
-read credential as `FLYWHEEL_ACCEPTANCE_TOKEN`. Start the timer before
-installing the fresh Flywheel workspace, once external credentials are ready:
-
-```sh
-python3 benchmarks/live_acceptance.py --console https://flywheel.example.com \
-  --repository example/service --issue 42 --output fresh-install.json
-```
-
-A developer completes the setup and a named reviewer approves and publishes
-the result. The timer waits for a new matching issue run, checks the recorded
-test result and patch digest, and writes the run, PR and elapsed seconds.
-Verify the PR against the installed App on GitHub. The target is under 1,800
-seconds. The timer reads the console and performs no approvals.
-
-**Matched workflows.** Run `python3 benchmarks/workflows.py prepare /tmp/flywheel-cases`
-with a new directory. It creates a reproducible Git repository, ten
-ticket briefs, ten PR head references, verifier entry points and an empty
-observations file. Use representative design-partner tickets in the same
-manifest format for a customer qualification. Keep the manifest and oracle
-outside the candidate checkout.
-
-1. Copy `benchmarks/workflows.py` and `benchmarks/check_ticket.py` into the
-   verifier image under `/opt/flywheel-bench` and install the generated
-   `ticket-checks` directory under `/opt/checks`. Pin the image. For each
-   ticket set the worker's check to `/opt/checks/T01` through `T10`. Mirror
-   the task base to the authorized sample repository and pin its Git SHA.
-2. Give Flywheel/Hermes and a separate OpenHands benchmark installation the
-   same brief, base revision, model and budget. Start independent workspaces
-   per ticket. Record the actual model cost in one currency, elapsed seconds,
-   interventions, run receipt, reviewer and acceptance decision for each attempt.
-   A timed-out or rejected task remains in the denominator.
-3. Submit the ten known PR revisions to the review workflow. To exercise just
-   the Hermes review container against the same captured diffs, use
-   `python3 benchmarks/workflows.py review /tmp/flywheel-cases/manifest.json coding.json`.
-   Keep ground truth from the reviewer until independent adjudication. Record
-   whether a finding was raised and whether it identified the functional defect.
-4. Fill the generated observations file and run
-   `python3 benchmarks/workflows.py score /tmp/flywheel-cases/manifest.json observations.json`.
-   The gate requires eight accepted Flywheel PRs, at most one behind the
-   comparison, four correctly identified defective PRs, and at most one clean
-   PR flagged. A mismatched model, budget or revision invalidates the comparison.
 
 ### Corporate pilot on a private worker
 

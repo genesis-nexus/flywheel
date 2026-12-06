@@ -66,17 +66,34 @@ async fn work_once(link: &Link, token: &str, registry: &Registry, id: Option<&st
         .await?;
     let Some(job) = job else { return Ok(()) };
     let renew_url = format!("{}/api/worker/{}/renew", link.base, job.run_id);
-    let result = crate::worker::execute(&link.client, registry, &job, || async {
-        link.client
-            .post(&renew_url)
-            .bearer_auth(token)
-            .timeout(Duration::from_secs(10))
-            .json(&json!({"lease_id":job.lease_id}))
-            .send()
-            .await?
-            .error_for_status()?;
-        Ok(())
-    })
+    let progress_url = format!("{}/api/worker/{}/progress", link.base, job.run_id);
+    let result = crate::worker::execute(
+        &link.client,
+        registry,
+        &job,
+        || async {
+            link.client
+                .post(&renew_url)
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(10))
+                .json(&json!({"lease_id":job.lease_id}))
+                .send()
+                .await?
+                .error_for_status()?;
+            Ok(())
+        },
+        |phase| {
+            let request = link
+                .client
+                .post(&progress_url)
+                .bearer_auth(token)
+                .timeout(Duration::from_secs(2))
+                .json(&json!({"lease_id":job.lease_id,"phase":phase}));
+            async move {
+                let _ = request.send().await;
+            }
+        },
+    )
     .await
     .map_err(|e| e.to_string());
     let payload = Finish {
