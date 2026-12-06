@@ -304,21 +304,27 @@ The normal polling schedule also picks up eligible issues after a missed event.
 
 3. In **Workflows → Hermes coding → Connect GitHub issues**, select the source
    connection and assigned reviewer. The repository comes from the worker
-   profile. The initial settings use the label `flywheel-ready`, one automatic
-   launch per pull, and the central Hermes worker. Choose **Preview**, then
-   **Enable source**. Existing eligible issues are available for manual backfill.
-4. After enabling the source, open an issue in a sample repository and add
-   the ready label. For a fixture with a file named `value` containing
-   `old` and a verifier that checks its contents, use this sample ticket:
+   profile. If you use a ChatGPT / Codex subscription, select **Local**
+   (shown as **My local runner** in the **Runner** menu). Set **Launch mode**
+   to **Review in inbox** so you can edit the brief before starting Hermes.
+   Choose **Preview**, then **Enable source**. Existing eligible issues are
+   available for manual backfill.
+4. Add the source’s ready label (default `flywheel-ready`) to an open GitHub
+   issue in the worker repository. For a fixture with a file named `value`
+   containing `old` and a verifier that checks its contents, use this sample ticket:
 
    > **Update the default value**
    > Change the contents of the file named `value` to `new` followed by a
    > newline. The independent value check must pass.
 
-5. The assigned reviewer sees the issue in **Work intake → Task board →
-   Your issue updates** when it needs review. Open the update to inspect the
-   diff, test output and accounted cost. Approve the candidate, reopen the
-   issue card, then select **Open draft PR**. The board shows the PR number
+5. In **Work intake → Sources**, select **Pull now** on the issue source.
+   As the source owner, open the issue card on the **Task board**, review or
+   edit the **Build brief**, then select **Launch reviewed brief** to start Hermes.
+6. When the run reaches review, the assigned reviewer opens the issue under
+   **Work intake → Task board → Your issue updates**. Inspect the **Candidate diff**,
+   **Independent tests** output and accounted cost. If the patch is ready, select
+   **Approve** under **Review decision**, reopen the issue card, then select
+   **Open draft PR**. The board shows the PR number
    and link. The draft references the original GitHub issue. Notifications
    in this workflow appear inside Flywheel.
 
