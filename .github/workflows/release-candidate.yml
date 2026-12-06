@@ -8,6 +8,7 @@ on:
       - 'scripts/package_release.py'
       - 'scripts/dev.py'
       - 'tests/release_package.py'
+      - 'tests/release_package_metrics.py'
       - 'run.sh'
       - 'run.cmd'
 
@@ -35,6 +36,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Verify the package Metrics failure controls
+        run: python tests/release_package_metrics.py -v
       - name: Select Rust toolchain
         run: rustup toolchain install 1.90.0 --profile minimal
       - name: Build candidate archive and checksum
