@@ -1,0 +1,31 @@
+{
+  "name": "Review UI changes",
+  "description": "Compare two Git revisions, check the release-preparation page when it changes, and review the result.",
+  "steps": [
+    {
+      "kind": "agent",
+      "name": "Read Git changes",
+      "adapter": "git-changes",
+      "instruction": "Compare the configured base and candidate commits.",
+      "ceiling_cents": 0
+    },
+    {
+      "kind": "agent",
+      "name": "Check release preparation",
+      "adapter": "browser",
+      "instruction": "Check the release form at the recorded candidate commit.",
+      "when_changed": [
+        "examples/acceptance.html"
+      ],
+      "ceiling_cents": 5
+    },
+    {
+      "kind": "approval",
+      "name": "Review change evidence",
+      "nudge_after_seconds": 300
+    }
+  ],
+  "rework_from": 0,
+  "max_attempts": 3,
+  "budget_cents": 15
+}

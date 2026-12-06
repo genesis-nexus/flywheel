@@ -41,7 +41,8 @@ def pilot(tmp):
                "--bin", str(BIN), "--with-browser", "--trusted-host-fixtures",
                "--hub-port", str(central), "--local-port", str(local), "--adapter-port", str(adapter)]
     with open(tmp / "launcher.log", "w") as log:
-        proc = subprocess.Popen(command, env={**os.environ, "FLYWHEEL_BROWSER_CHECKOUT":str(checkout)},
+        proc = subprocess.Popen(command, env={**os.environ, "FLYWHEEL_BROWSER_CHECKOUT":str(checkout),
+                              "FLYWHEEL_BROWSER_BASE":first},
                                 cwd=ROOT, stdout=log, stderr=log)
         try:
             for _ in range(100):
@@ -133,6 +134,46 @@ def pilot(tmp):
                 assert request("runs/" + rid, "developer")["status"] == "completed"
                 denied(capture, "reviewer")
                 assert request(capture, "developer")["revision"] == first
+                # Compare against the first commit. A documentation edit should reach review without a browser lease.
+                subprocess.run([*git, "switch", "-qc", "docs-only", first], check=True)
+                (checkout / "README.md").write_text("Record the release procedure.\n")
+                subprocess.run([*git, "add", "README.md"], check=True)
+                subprocess.run([*git, "-c", "user.name=Pilot", "-c", "user.email=pilot@example.test",
+                                "commit", "-qm", "Document the release"], check=True)
+                def launch_conditional(brief):
+                    return request("runs", "developer", dict(template_id="browser-changes",
+                                   reviewer="reviewer", brief=brief, target="central"))["id"]
+                rid = launch_conditional("Document the release procedure.")
+                docs = ready(1)
+                assert [e["step"] for e in docs["artifacts"]] == [0]
+                assert docs["check_routes"][0]["reason"] == "skipped"
+                reviewer.goto(hub + "/#/approvals")
+                reviewer.get_by_role("button", name="Review outcome").first.click()
+                expect(reviewer.get_by_text("No watched path changed", exact=False).first).to_be_visible()
+                expect(reviewer.get_by_role("button", name="Retry browser check on this revision")).to_have_count(0)
+                reviewer.get_by_role("button", name="Approve", exact=True).click()
+                expect(reviewer.locator("#modal")).not_to_be_visible()
+                assert request("runs/" + rid, "developer")["status"] == "completed"
+
+                candidate = revision(1, "#ffff00")
+                rid = launch_conditional("Show a visible confirmation and make the submit button green.")
+                initial = inspect(1, [candidate])
+                assert initial["check_routes"][0]["reason"] == "matched"
+                fixed = revision(1, "#008000")
+                note.fill("Repeat the browser check on the reviewed commit.")
+                reviewer.get_by_role("button", name="Retry browser check on this revision").click()
+                retried = inspect(2, [candidate, candidate])
+                assert [e["step"] for e in retried["artifacts"] if e["attempt"] == 2] == [1]
+                assert retried["check_routes"][-1]["source_attempt"] == 1
+                assert all(n > 100 for n in colors([255,255,0]))
+                note.fill("Pick up the button color correction.")
+                reviewer.get_by_role("button", name="Request changes").click()
+                revised = inspect(3, [candidate, fixed])
+                assert [e["step"] for e in revised["artifacts"] if e["attempt"] == 3] == [0, 1]
+                assert colors([0,128,0])[0] == 0 and colors([0,128,0])[1] > 100
+                reviewer.get_by_role("button", name="Approve", exact=True).click()
+                expect(reviewer.locator("#modal")).not_to_be_visible()
+                assert request("runs/" + rid, "developer")["status"] == "completed"
                 browser.close()
         finally:
             if proc.poll() is None:

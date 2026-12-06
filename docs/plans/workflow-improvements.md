@@ -20,6 +20,19 @@ The launcher's browser worker now records PNG evidence for the release-preparati
 
 Run `python tests/browser_rework.py` after building Flywheel and installing Playwright Chromium. The pilot drives the real launcher, worker and approval screen through three commits. The first hides the confirmation and has a yellow button. The second fixes the confirmation and leaves the button yellow. The third fixes the button. The regression checks the displayed PNG pixels, baseline changes and access after approval. Human decision time and reviewer usability still need an operator session.
 
+## Conditional browser checks and targeted rework
+
+Start the launcher with Playwright Chromium installed. Set `FLYWHEEL_BROWSER_CHECKOUT` to an operator-controlled Flywheel checkout and `FLYWHEEL_BROWSER_BASE` to the base commit or ref. `FLYWHEEL_BROWSER_REF` selects the candidate and defaults to HEAD.
+
+```sh
+FLYWHEEL_BROWSER_CHECKOUT="$PWD" FLYWHEEL_BROWSER_BASE=main \
+  python scripts/dev.py --with-browser --trusted-host-fixtures
+```
+
+Choose **Review UI changes** in Workflows. The first step resolves both commits and records the files that differ between their trees. The included journey watches `examples/acceptance.html`. In the designer, the browser step accepts exact repository paths and directory prefixes ending in `/`, one per line. The approval history shows the routing decision and candidate commit. Large or unrepresentable file lists run the check conservatively.
+
+**Retry browser check on this revision** reuses the original Git comparison and opens a fresh attempt and approval for the same commit. **Request changes** recomputes the Git comparison and can pick up a new candidate. Each browser execution uses the normal lease, attempt limit and remaining run budget. This first route covers the built-in release form and a single browser step between Git comparison and approval.
+
 ## Implementation references
 
 - Review transitions and approvals live in `crates/engine/src/lib.rs` and `apps/flywheel/src/store.rs`. The consoles share `ui/app.js`. Hermes sessions and independent verification live under `runner/`.

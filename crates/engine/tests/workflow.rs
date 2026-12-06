@@ -11,6 +11,7 @@ fn workflow() -> Workflow {
                 adapter: "demo".into(),
                 instruction: "Build evidence".into(),
                 prompt: None,
+                when_changed: vec![],
                 skills: vec![],
                 ceiling_cents: 3,
             },
@@ -44,6 +45,8 @@ fn receipt(body: &str) -> Receipt {
     Receipt {
         cost_cents: 2,
         artifact: Artifact {
+            change_set: None,
+            tested_revision: None,
             verification_id: None,
             tests_passed: None,
             repository: None,
@@ -168,4 +171,88 @@ fn cancelled_coding_attempt_is_terminal_and_rejects_a_late_receipt() {
         .is_err());
     assert!(r.renew(14, &job.lease_id).is_err());
     assert!(r.artifacts.is_empty());
+}
+
+fn routed(paths: Option<&[&str]>) -> Run {
+    let definition = include_str!("../../../templates/browser-changes.json");
+    let mut w: Workflow = serde_json::from_str(definition).unwrap();
+    if let Step::Agent { when_changed, .. } = &mut w.steps[1] {
+        *when_changed = vec!["ui/".into(), "index.html".into()];
+    }
+    let mut r = Run::new(
+        w,
+        "dev".into(),
+        "reviewer".into(),
+        "central".into(),
+        "Review".into(),
+        1,
+    )
+    .unwrap();
+    let source = r.claim(2, 10).unwrap();
+    let mut out = receipt("Changed files");
+    out.cost_cents = 0;
+    out.artifact.change_set = Some(ChangeSet {
+        base: "a".repeat(40),
+        head: "b".repeat(40),
+        paths: paths.map(|names| names.iter().map(|s| s.to_string()).collect()),
+    });
+    r.complete(3, &source.lease_id, Ok(out)).unwrap();
+    r
+}
+
+#[test]
+fn browser_route_uses_complete_paths_and_directory_boundaries() {
+    for (paths, reason) in [
+        (Some(&["ui/app.js"][..]), PathMatch::Matched),
+        (Some(&["index.html"][..]), PathMatch::Matched),
+        (
+            Some(&["ui-old/app.js", "docs/index.html"][..]),
+            PathMatch::Skipped,
+        ),
+        (Some(&[][..]), PathMatch::Skipped),
+        (None, PathMatch::Incomplete),
+    ] {
+        let mut run = routed(paths);
+        run.advance(4);
+        assert_eq!(run.check_routes.len(), 1);
+        assert_eq!(run.check_routes[0].reason, reason);
+        if reason == PathMatch::Skipped {
+            assert_eq!(run.status, Status::Review);
+            assert!(run
+                .decide(5, "reviewer", 1, 2, Decision::RetryCheck, "Repeat".into())
+                .is_err());
+            assert_eq!(run.spent_cents, 0);
+        } else {
+            assert_eq!(run.claim(5, 5).unwrap().adapter, "browser");
+        }
+    }
+}
+
+#[test]
+fn browser_retry_keeps_revision_budget_and_review_binding() {
+    let mut run = routed(Some(&["ui/page.html"]));
+    let job = run.claim(4, 5).unwrap();
+    let mut out = receipt("Browser result");
+    out.artifact.tested_revision = Some("c".repeat(40));
+    assert!(run.complete(5, &job.lease_id, Ok(out.clone())).is_err());
+    out.artifact.tested_revision = Some("b".repeat(40));
+    run.complete(5, &job.lease_id, Ok(out)).unwrap();
+    assert!(run
+        .decide(6, "dev", 1, 2, Decision::RetryCheck, "Retry".into())
+        .is_err());
+    run.decide(6, "reviewer", 1, 2, Decision::RetryCheck, "Retry".into())
+        .unwrap();
+    assert!(run
+        .decide(7, "reviewer", 1, 2, Decision::Approve, "".into())
+        .is_err());
+    assert_eq!(run.check_routes.last().unwrap().source_attempt, 1);
+    let mut resumed: Run = serde_json::from_str(&serde_json::to_string(&run).unwrap()).unwrap();
+    let retry = resumed.claim(7, 5).unwrap();
+    assert_eq!(
+        retry.previous.unwrap().change_set.unwrap().head,
+        "b".repeat(40)
+    );
+    assert_eq!(run.spent_cents, 2);
+    assert!(run.claim(7, 4).is_none());
+    assert_eq!(run.status, Status::BudgetBlocked);
 }

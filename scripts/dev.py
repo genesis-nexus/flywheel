@@ -287,6 +287,9 @@ def launch(args, parser):
             "charge_cents": 0,
             "key_env": "FLYWHEEL_SHIM_TOKEN",
         }
+        if os.environ.get("FLYWHEEL_BROWSER_CHECKOUT") and os.environ.get("FLYWHEEL_BROWSER_BASE"):
+            registry["git-changes"] = dict(registry["browser"], endpoint=f"http://127.0.0.1:{args.adapter_port}/git-changes")
+            shim_routes.append("git-changes")
     users = [
         {"id": name, "role": role, "token": creds[name], "budget_cents": 5000}
         for name, role in [

@@ -5,21 +5,52 @@ import hashlib
 import hmac
 import json
 import os
+import re
+import tempfile
 import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
-def browser_page():
-    """Read the single-page journey from the exact operator-selected revision."""
+def git_revision(checkout, ref):
+    return subprocess.check_output(
+        ["git", "--no-replace-objects", "-C", checkout, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
+        text=True, timeout=10).strip()
+
+
+def changed_files():
+    checkout = os.environ["FLYWHEEL_BROWSER_CHECKOUT"]
+    base = git_revision(checkout, os.environ["FLYWHEEL_BROWSER_BASE"])
+    head = git_revision(checkout, os.environ.get("FLYWHEEL_BROWSER_REF", "HEAD"))
+    # A rename out of a watched directory must include the old path.
+    with tempfile.TemporaryFile() as listing:
+        subprocess.run(["git", "--no-replace-objects", "-C", checkout, "diff", "--no-ext-diff", "--no-textconv",
+                        "--no-renames", "--name-only", "-z", base, head, "--"],
+                       stdout=listing, check=True, timeout=15)
+        listing.seek(0)
+        raw = listing.read(8193)
+    paths = None
+    if len(raw) <= 8192:
+        try:
+            names = raw.rstrip(b"\0").decode("utf-8").split("\0") if raw else []
+            if len(names) <= 256 and all(p.isprintable() and len(p.encode()) <= 1024 for p in names):
+                paths = names
+        except UnicodeDecodeError:
+            pass
+    summary = "Incomplete path list. Run the browser check." if paths is None else f"{len(paths)} changed paths.\n" + "\n".join(paths)
+    return {"label":"Git change receipt", "body":f"{base} → {head}\n{summary}", "url":None,
+            "change_set":{"base":base, "head":head, "paths":paths}}
+
+
+def browser_page(pinned=None):
+    """Read the journey from the operator checkout at one immutable revision."""
     checkout = os.environ.get("FLYWHEEL_BROWSER_CHECKOUT")
+    if pinned is not None and (not checkout or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", pinned)):
+        raise ValueError("A pinned browser check requires its original Git checkout")
     if checkout:
-        git = ["git", "-C", checkout]
-        ref = os.environ.get("FLYWHEEL_BROWSER_REF", "HEAD")
-        revision = subprocess.check_output(
-            [*git, "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
-            text=True, timeout=10).strip()
+        git = ["git", "--no-replace-objects", "-C", checkout]
+        revision = git_revision(checkout, pinned or os.environ.get("FLYWHEEL_BROWSER_REF", "HEAD"))
         html = subprocess.check_output([*git, "show", revision + ":examples/acceptance.html"], timeout=10)
     else:
         html = Path(__file__).with_name("acceptance.html").read_bytes()
@@ -30,7 +61,8 @@ def browser_page():
 def browser_artifact(job, database=None):
     from playwright.sync_api import sync_playwright
 
-    revision, html = browser_page()
+    changes = (job.get("previous") or {}).get("change_set")
+    revision, html = browser_page(changes["head"] if changes else None)
     viewport = {"width": 960, "height": 640}
     url = "https://flywheel.invalid/acceptance"
     with sync_playwright() as pw:
@@ -49,6 +81,7 @@ def browser_artifact(job, database=None):
         browser.close()
     artifact = {
         "label": "Browser acceptance evidence",
+        "tested_revision": revision,
         "body": f"Page title: {title}\nAction: submitted the release form.\nExpected result: Flywheel preview is ready for review.\nObserved result: {result}\nAttempt: {job['attempt']}",
         "url": None,
     }
@@ -141,6 +174,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 except CodingError as error:
                     return self.reply(422, {"error": str(error)})
+            elif route == "git-changes":
+                artifact = changed_files()
             elif route == "browser":
                 artifact = browser_artifact(job, self.server.session_db)
             else:
@@ -162,7 +197,7 @@ if __name__ == "__main__":
     parser.add_argument("--coding-profile", type=Path, help="Operator-owned Hermes coding configuration")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
-        "--enable", choices=["browser", "hermes-coding", "hermes-pr-review", *CLI_COMMANDS], action="append", required=True
+        "--enable", choices=["browser", "git-changes", "hermes-coding", "hermes-pr-review", *CLI_COMMANDS], action="append", required=True
     )
     args = parser.parse_args()
     token = os.environ.get("FLYWHEEL_SHIM_TOKEN", "")

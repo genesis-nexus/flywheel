@@ -71,6 +71,10 @@ impl Store {
             ("research", include_str!("../../../templates/research.json")),
             ("browser", include_str!("../../../templates/browser.json")),
             (
+                "browser-changes",
+                include_str!("../../../templates/browser-changes.json"),
+            ),
+            (
                 "hermes-coding",
                 include_str!("../../../templates/hermes-coding.json"),
             ),
@@ -196,7 +200,7 @@ impl Store {
                         "grade":r.grades.iter().rev().find(|g| g.attempt == v.attempt)
                     }));
                 result.push(serde_json::json!({
-                    "previous_review":previous_review,
+                    "previous_review":previous_review, "check_routes":r.check_routes,
                     "id":r.id, "template_id":r.template_id, "workflow":{"name":r.workflow.name}, "brief":r.brief,
                     "attempt":r.attempt, "cursor":r.cursor, "review_due":r.review_due,
                     "evidence":r.artifacts.iter().filter(|v| v.attempt == r.attempt).collect::<Vec<_>>(),

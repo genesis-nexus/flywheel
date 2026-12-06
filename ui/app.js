@@ -615,7 +615,7 @@ function launch(id) {
     ${w.steps.some(s=>s.kind==="agent") ? `<details class="form-section form-disclosure run-runtimes" ${canLaunch(w) ? "" : "open"}>
     <summary>Agent runtimes</summary><div class="form-fields">${w.steps.map((s,i)=>{
       if(s.kind !== "agent") return "";
-      const runtimes = ["hermes-coding","hermes-pr-review"].includes(s.adapter)
+      const runtimes = s.when_changed?.length || w.steps[i + 1]?.when_changed?.length || ["hermes-coding","hermes-pr-review"].includes(s.adapter)
         ? [s.adapter]
         : [...new Set([s.adapter, "hermes", "pi", "opencode", ...Object.keys(state.adapters)])];
       const options=runtimes.map(key=>{
@@ -719,11 +719,12 @@ document.addEventListener("click", async event => {
     button.disabled = false;
   }
 });
-function reviewComparison(previous, attempt, evidence, grade, runId) {
+function reviewComparison(previous, attempt, evidence, grade, runId, route) {
   const photos = captureControls(runId, previous, attempt, evidence);
   if (!previous || previous.attempt >= attempt) return photos;
   const before = new Map(previous.evidence.map(e => [e.step, e.artifact]));
   const after = new Map(evidence.map(e => [e.step, e.artifact]));
+  if (route && route.source_attempt < attempt) before.delete(route.step - 1);
   const steps = [...new Set([...before.keys(), ...after.keys()])].sort((a, b) => a - b);
   const changes = steps.map(step => {
     const old = before.get(step), current = after.get(step);
@@ -774,10 +775,24 @@ function ownerReviewComparison(r) {
   const artifacts = attempt => r.artifacts.filter(e => e.attempt === attempt);
   const grade = attempt => r.grades.filter(g => g.attempt === attempt).at(-1);
   return reviewComparison({...request, evidence:artifacts(request.attempt), grade:grade(request.attempt)},
-    r.attempt, artifacts(r.attempt), grade(r.attempt), r.id);
+    r.attempt, artifacts(r.attempt), grade(r.attempt), r.id, currentCheck(r));
+}
+function currentCheck(run) {
+  return run.check_routes?.findLast(route => route.attempt === run.attempt && route.step + 1 === run.cursor);
+}
+function checkHistory(run) {
+  if (!run.check_routes?.length) return "";
+  const reasons = {matched:"A watched path changed", incomplete:"The changed-file list was incomplete", skipped:"No watched path changed"};
+  const rows = run.check_routes.map(route => {
+    const result = route.reason === "skipped" ? "Browser check skipped" : "Browser check selected";
+    const reason = route.source_attempt < route.attempt ? "Reused the Git comparison from attempt " + route.source_attempt : reasons[route.reason];
+    return `<li>Attempt ${esc(route.attempt)} · ${result}<br>${esc(reason)}<br><code>${esc(route.revision)}</code></li>`;
+  }).join("");
+  return `<section><h3>Browser check history</h3><ul>${rows}</ul></section>`;
 }
 function reviewForm(r, saved) {
-  return `<form id="decision" data-id="${esc(r.id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button><button class="primary" value="approve">${icon("check")}Approve</button></div></form>`;
+  const route = currentCheck(r);
+  return `<form id="decision" data-id="${esc(r.id)}" data-attempt="${r.attempt}" data-cursor="${r.cursor}"><h3>Review decision</h3><label>Reviewer note<textarea name="note" maxlength="2000" placeholder="Describe any changes the next attempt needs.">${esc(saved)}</textarea></label><div class="actions"><button class="danger" value="reject">Reject</button><button class="secondary" value="revise">Request changes</button>${route && route.reason !== "skipped" ? '<button class="secondary" value="retry_check">Retry browser check on this revision</button>' : ""}<button class="primary" value="approve">${icon("check")}Approve</button></div></form>`;
 }
 function approval(id) {
   const a = inbox().find(entry => entry.id === id);
@@ -790,7 +805,7 @@ function approval(id) {
   }
   const grade = a.grade;
   modal(a.workflow.name, `<div class="detail"><p>${esc(a.brief)}</p>
-    ${reviewComparison(a.previous_review, a.attempt, a.evidence, grade, a.id)}
+    ${checkHistory(a)}${reviewComparison(a.previous_review, a.attempt, a.evidence, grade, a.id, currentCheck(a))}
     ${a.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
     <section><h3>Evidence for attempt ${a.attempt}</h3>${evidence({artifacts:a.evidence})}</section>
     ${grade ? `<p>${grade.passed} / ${grade.total} checks met · ${esc(grade.misses.join(" · "))}</p>` : ""}
@@ -832,7 +847,7 @@ function detail(id, force = false, supplied = null) {
       .map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v)}</dd></div>`)
       .join("")}</dl>
     ${r.template_id === "hermes-coding" && codingAvailable() ? '<section id="coding-session"></section>' : ""}
-    ${ownerReviewComparison(r)}
+    ${checkHistory(r)}${ownerReviewComparison(r)}
     ${activityPanel(r)}<section><h3>Outcome evidence</h3>${evidence(r)}${["hermes-coding","hermes-pr-review"].includes(r.template_id) ? '<button type="button" class="secondary" id="export-claude-brief">Download review brief for Claude Code</button>' : ""}</section>
     <section><h3>Evaluation</h3>${r.grades.length ? `<ul class="grades">${r.grades.map((g) => `<li>${icon(g.passed === g.total ? "check" : "alert")}<span class="metadata"><span>Attempt ${g.attempt}</span> <span>${g.passed} / ${g.total} checks met</span> ${g.misses.length ? `<span>${esc(g.misses.join(", "))}</span>` : ""}</span></li>`).join("")}</ul>` : '<p class="muted">No evaluation recorded yet.</p>'}</section>
     ${review}<details class="history"><summary>Execution history <span>${r.events.length}</span></summary><ol>${r.events.map((e) => `<li><strong>${esc(e.message)}</strong><small class="metadata"><time>${esc(stamp(e.at))}</time> <span>${esc(e.actor)}</span></small></li>`).join("")}</ol></details></div>`,
@@ -978,7 +993,7 @@ document.addEventListener("submit", async (e) => {
   if (formBusy || !["launch", "import", "decision"].includes(form.id)) return;
   const fields = Object.fromEntries(new FormData(form)),
     action = e.submitter?.value;
-  if (form.id === "decision" && action === "revise" && !fields.note.trim()) {
+  if (form.id === "decision" && ["revise","retry_check"].includes(action) && !fields.note.trim()) {
     $("#modal-error").textContent =
       "Add a reviewer note so the agent knows what to change.";
     form.elements.note.focus();

@@ -268,6 +268,7 @@ def retention(path,apply=False,now=None,job_store=None):
                 rid=row["id"];snapshot=json.loads(row["snapshot"])
                 snapshot.update(brief="[expired]",feedback="",artifacts=[],grades=[],events=[])
                 snapshot.pop("revision_request", None)
+                snapshot.pop("check_routes", None)
                 c.execute("UPDATE runs SET snapshot=? WHERE id=?",(encode(snapshot),rid))
                 for table in ("coding_events","coding_attempts","organization_endorsements"):
                     c.execute(f"DELETE FROM {table} WHERE run=?",(rid,))

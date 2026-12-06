@@ -385,6 +385,7 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         }
         *adapter = runtime;
     }
+    w.validate().map_err(bad)?;
     if w.steps
         .iter()
         .any(|s| matches!(s,Step::Agent{adapter,..} if adapter=="pilot-native"))

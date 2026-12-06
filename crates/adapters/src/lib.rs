@@ -96,6 +96,8 @@ fn demo(j: &Job) -> Artifact {
         body.push_str(&format!("\n\nRevision requested\n{}", j.feedback));
     }
     Artifact {
+        change_set: None,
+        tested_revision: None,
         verification_id: None,
         tests_passed: None,
         repository: None,
@@ -213,6 +215,8 @@ pub async fn execute(client: &Client, registry: &Registry, j: &Job) -> Result<Re
                         content.to_owned()
                     };
                     Artifact {
+                        change_set: None,
+                        tested_revision: None,
                         verification_id: None,
                         tests_passed: None,
                         repository: None,
@@ -334,6 +338,8 @@ mod repository_tests {
     #[test]
     fn normalizes_links_and_checks_explicit_repository() {
         let mut a = Artifact {
+            change_set: None,
+            tested_revision: None,
             verification_id: None,
             tests_passed: None,
             repository: Some("Acme/Widgets".into()),

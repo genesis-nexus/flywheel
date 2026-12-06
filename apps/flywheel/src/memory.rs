@@ -46,7 +46,7 @@ pub fn review(
 ) -> Result<()> {
     if run.workflow.memory && !note.trim().is_empty() {
         let kind = match decision {
-            Decision::Revise => "review_correction",
+            Decision::Revise | Decision::RetryCheck => "review_correction",
             Decision::Approve => "approval_note",
             Decision::Reject => return Ok(()),
         };

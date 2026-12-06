@@ -170,6 +170,8 @@ mod tests {
             step: 0,
             attempt: 1,
             artifact: Artifact {
+                change_set: None,
+                tested_revision: None,
                 verification_id: None,
                 tests_passed: None,
                 repository: None,

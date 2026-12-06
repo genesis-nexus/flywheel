@@ -61,6 +61,7 @@ export function mountDesigner(root, initial, adapters, {esc, icon, revisions}) {
             <select id="step-runtime" data-runtime aria-labelledby="step-runtime-label" aria-describedby="step-runtime-help">${runtimeOptions}</select>
             <small id="step-runtime-help">${setup ? "Configure this runtime on the hub and worker before launch." : `Registered charge: ${adapters[s.adapter]}¢ per step.`}</small>
           </label>
+          ${s.adapter === "browser" ? field("Watched paths (one per line, directory names end in /)", "when_changed", (s.when_changed || []).join("\n"), {type:"area"}) : ""}
           ${field("Step ceiling (cents)", "ceiling_cents", s.ceiling_cents, {type: "number"})}
         </div>
       </section>
@@ -162,7 +163,7 @@ export function mountDesigner(root, initial, adapters, {esc, icon, revisions}) {
     if (!key) return;
     const object = el.dataset.scope === "workflow" ? workflow : selected;
     object[key] = el.type === "number" ? (el.value === "" ? null : Number(el.value)) :
-      key === "terms" ? el.value.split(/\r?\n/).map(t => t.trim()).filter(Boolean) : el.value;
+      ["terms","when_changed"].includes(key) ? el.value.split(/\r?\n/).map(t => t.trim()).filter(Boolean) : el.value;
     if (key === "name" && object === selected) {
       find(`[data-select="${workflow.steps.indexOf(selected)}"] strong`).textContent = selected.name || "Untitled step";
       find("[data-loop]").innerHTML = targets();
@@ -175,6 +176,7 @@ export function mountDesigner(root, initial, adapters, {esc, icon, revisions}) {
       workflow.memory = el.value === "on";
     } else if (el.hasAttribute("data-runtime")) {
       selected.adapter=el.value;
+      if (selected.adapter !== "browser") delete selected.when_changed;
       paint(); find("[data-runtime]").focus();
     } else if (el.hasAttribute("data-prompt")) {
       if(el.value) selected.prompt=el.value; else delete selected.prompt;

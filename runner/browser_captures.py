@@ -27,6 +27,9 @@ def save(path, job, metadata, png):
                 or lease.get("expires_at", 0) <= time.time()
                 or not lease_matches(lease.get("id"), job.get("lease_id"))):
             raise PermissionError("Inactive browser worker lease")
+        for route in run.get("check_routes", []):
+            if route["attempt"] == run["attempt"] and route["step"] == run["cursor"] and route["revision"] != metadata["revision"]:
+                raise ValueError("Browser capture does not match the scheduled Git revision")
         c.execute(SCHEMA)
         c.execute("INSERT OR IGNORE INTO browser_captures VALUES(?,?,?,?,?,?)",
                   (run["id"], run["attempt"], run["cursor"], key, raw, png))

@@ -23,6 +23,8 @@ pub enum Step {
         name: String,
         adapter: String,
         instruction: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        when_changed: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -77,8 +79,22 @@ impl Workflow {
                     instruction,
                     prompt,
                     skills,
+                    when_changed,
                     ..
                 } => {
+                    if !when_changed.is_empty() {
+                        ensure!(adapter == "browser" && index == self.rework_from + 1
+                            && matches!(&self.steps[self.rework_from], Step::Agent { adapter, .. } if adapter == "git-changes")
+                            && matches!(self.steps.get(index + 1), Some(Step::Approval { .. })),
+                            "Place a conditional browser check between the Git rework step and an approval");
+                        ensure!(
+                            when_changed.len() <= 32
+                                && when_changed
+                                    .iter()
+                                    .all(|p| valid_path(p.strip_suffix('/').unwrap_or(p))),
+                            "Use repository-relative paths or directory prefixes ending in /"
+                        );
+                    }
                     ensure!(
                         !adapter.trim().is_empty()
                             && adapter.len() <= 80
@@ -137,8 +153,76 @@ pub enum Status {
     Rejected,
     Cancelled,
 }
+fn valid_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 1024
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeSet {
+    pub base: String,
+    pub head: String,
+    /// An absent list means the worker could not enumerate the whole change.
+    pub paths: Option<Vec<String>>,
+}
+impl ChangeSet {
+    fn valid(&self) -> bool {
+        let oid = |s: &str| {
+            matches!(s.len(), 40 | 64)
+                && s.bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
+        };
+        oid(&self.base)
+            && oid(&self.head)
+            && self.paths.as_ref().is_none_or(|paths| {
+                paths.len() <= 256
+                    && paths.iter().map(String::len).sum::<usize>() <= 8192
+                    && paths.iter().all(|p| valid_path(p))
+            })
+    }
+    fn route(&self, rules: &[String]) -> PathMatch {
+        match &self.paths {
+            None => PathMatch::Incomplete,
+            Some(paths)
+                if paths.iter().any(|p| {
+                    rules
+                        .iter()
+                        .any(|r| p == r || (r.ends_with('/') && p.starts_with(r)))
+                }) =>
+            {
+                PathMatch::Matched
+            }
+            Some(_) => PathMatch::Skipped,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PathMatch {
+    Matched,
+    Incomplete,
+    Skipped,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckRoute {
+    pub attempt: u8,
+    pub step: usize,
+    pub source_attempt: u8,
+    pub revision: String,
+    pub reason: PathMatch,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artifact {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_set: Option<ChangeSet>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tested_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +269,8 @@ pub struct RevisionRequest {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check_routes: Vec<CheckRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision_request: Option<RevisionRequest>,
     #[serde(default)]
@@ -237,6 +323,7 @@ pub struct Receipt {
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Approve,
+    RetryCheck,
     Revise,
     Reject,
 }
@@ -256,6 +343,7 @@ impl Run {
             "Supply a brief of 1–8000 bytes"
         );
         let mut run = Self {
+            check_routes: Vec::new(),
             revision_request: None,
             template_id: None,
             id: Uuid::new_v4().to_string(),
@@ -306,6 +394,42 @@ impl Run {
                 break;
             };
             match step {
+                Step::Agent { when_changed, .. } if !when_changed.is_empty() => {
+                    if self
+                        .check_routes
+                        .last()
+                        .is_some_and(|r| r.attempt == self.attempt && r.step == self.cursor)
+                    {
+                        break;
+                    }
+                    let Some(changes) = self
+                        .artifacts
+                        .last()
+                        .filter(|e| e.attempt == self.attempt && e.step + 1 == self.cursor)
+                        .and_then(|e| e.artifact.change_set.as_ref())
+                    else {
+                        self.status = Status::Failed;
+                        self.event(now, "engine", "Missing pinned Git change receipt");
+                        break;
+                    };
+                    let reason = changes.route(when_changed);
+                    self.check_routes.push(CheckRoute {
+                        attempt: self.attempt,
+                        step: self.cursor,
+                        source_attempt: self.attempt,
+                        revision: changes.head.clone(),
+                        reason,
+                    });
+                    if reason != PathMatch::Skipped {
+                        break;
+                    }
+                    self.event(
+                        now,
+                        "engine",
+                        "Skipped browser check: no watched path changed",
+                    );
+                    self.cursor += 1;
+                }
                 Step::Agent { .. } => break,
                 Step::Approval {
                     nudge_after_seconds,
@@ -385,7 +509,19 @@ impl Run {
             brief: self.brief.clone(),
             attempt: self.attempt,
             feedback: self.feedback.clone(),
-            previous: self.artifacts.last().map(|v| v.artifact.clone()),
+            previous: if let Some(route) = self
+                .check_routes
+                .last()
+                .filter(|r| r.step == self.cursor && r.attempt == self.attempt)
+            {
+                self.artifacts
+                    .iter()
+                    .rev()
+                    .find(|e| e.attempt == route.source_attempt && e.step + 1 == route.step)
+            } else {
+                self.artifacts.last()
+            }
+            .map(|v| v.artifact.clone()),
             ceiling_cents: *ceiling_cents,
         };
         self.lease = Some(Lease {
@@ -441,6 +577,24 @@ impl Run {
                         && out.artifact.label.len() <= 200,
                     "Invalid artifact size"
                 );
+                let is_source = matches!(&self.workflow.steps[self.cursor], Step::Agent { adapter, .. } if adapter == "git-changes");
+                ensure!(
+                    match &out.artifact.change_set {
+                        Some(changes) => is_source && changes.valid(),
+                        None => !is_source,
+                    },
+                    "Invalid Git change receipt"
+                );
+                if let Some(route) = self
+                    .check_routes
+                    .last()
+                    .filter(|r| r.attempt == self.attempt && r.step == self.cursor)
+                {
+                    ensure!(
+                        out.artifact.tested_revision.as_deref() == Some(route.revision.as_str()),
+                        "Browser receipt does not match the pinned revision"
+                    );
+                }
                 self.spent_cents += out.cost_cents;
                 self.lease = None;
                 let checks_failed = out.artifact.tests_passed == Some(false);
@@ -504,9 +658,25 @@ impl Run {
             actor == self.reviewer,
             "Only the assigned reviewer can decide"
         );
+        let retry = if matches!(decision, Decision::RetryCheck) {
+            Some(
+                self.check_routes
+                    .last()
+                    .filter(|r| {
+                        r.attempt == attempt
+                            && r.reason != PathMatch::Skipped
+                            && r.step + 1 == cursor
+                    })
+                    .context("No completed conditional browser check to retry")?
+                    .clone(),
+            )
+        } else {
+            None
+        };
         ensure!(
             note.len() <= 2000
-                && (!matches!(decision, Decision::Revise) || !note.trim().is_empty()),
+                && (!matches!(decision, Decision::Revise | Decision::RetryCheck)
+                    || !note.trim().is_empty()),
             "Supply a revision note of up to 2000 bytes"
         );
         self.review_due = None;
@@ -518,13 +688,25 @@ impl Run {
                 self.advance(now);
             }
             Decision::Reject => self.status = Status::Rejected,
-            Decision::Revise => {
+            Decision::Revise | Decision::RetryCheck => {
                 self.revision_request = Some(RevisionRequest {
                     attempt,
                     cursor,
                     note: note.clone(),
                 });
                 self.revise(now, note);
+                if let Some(route) = retry.filter(|_| self.status == Status::Queued) {
+                    self.cursor = route.step;
+                    self.check_routes.push(CheckRoute {
+                        attempt: self.attempt,
+                        ..route
+                    });
+                    self.event(
+                        now,
+                        "engine",
+                        "Retrying browser check at the same Git revision",
+                    );
+                }
             }
         }
         Ok(())

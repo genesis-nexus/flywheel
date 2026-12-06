@@ -99,6 +99,8 @@ async function fetch(path,options={}) {
   }
   if(parts[1]==="runs" && !parts[2] && data) {
     const t=workspace.templates.find(v=>v.id===data.template_id);
+    if (t.workflow.steps.some(s => s.when_changed?.length || s.adapter === "git-changes"))
+      return reply({error:"Open the launcher to run a check against a Git checkout."},400);
     const r=sampleRun(t,data.brief,data.target);
     for(const [i,runtime] of Object.entries(data.runtimes || {})) r.workflow.steps[i].adapter=runtime;
     workspace.runs.unshift(r);advanceSample(r);return reply(r);
@@ -107,6 +109,7 @@ async function fetch(path,options={}) {
   if(!r)return reply({error:"Run unavailable"},404);
   if(parts[3]==="decision"&&data) {
     if(r.status!=="review"||r.attempt!==data.attempt||r.cursor!==data.cursor)return reply({error:"Review already decided"},409);
+    if (!["approve","revise","reject"].includes(data.decision)) return reply({error:"Decision unavailable in preview"},400);
     r.events.push({actor:"preview",at:clock(),message:data.decision+(data.note?" · "+data.note:"")});
     if(data.decision==="revise")r.revision_request={attempt:r.attempt,cursor:r.cursor,note:data.note};
     if(data.decision==="reject")r.status="rejected";
