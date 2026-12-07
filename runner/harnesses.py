@@ -98,7 +98,10 @@ ACP_COMMANDS = {HERMES: ["hermes", "acp"], "opencode": ["opencode", "acp"], "goo
 # Extra config an ACP launch needs on top of the native adapter's files and env (ACP has no flag for the model).
 ACP_FILES = {
     "pi": lambda: {"{home}/pi/settings.json": _json({"defaultProvider": "flywheel", "defaultModel": "{model}"})},
-    "hermes": lambda: {"{home}/hermes/config.yaml": _json({"model": {"provider": "custom", "default": "{model}", "base_url": "{base_url}"}})},
+    # hermes acp defaults to the full hermes-acp toolset (18 tools, ~31 KB of schemas per call). The native control
+    # runs `--toolsets file`; platform_toolsets.acp gives ACP the same file-only tools.
+    "hermes": lambda: {"{home}/hermes/config.yaml": _json({"model": {"provider": "custom", "default": "{model}", "base_url": "{base_url}"},
+                                                         "platform_toolsets": {"acp": ["file"]}})},
 }
 ADAPTERS = {"mini-swe-agent": _mini, "pi": _pi, "opencode": _opencode, "freehand": _freehand, "goose": _goose,
             HERMES: _hermes}
