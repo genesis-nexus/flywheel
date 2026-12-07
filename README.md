@@ -101,6 +101,7 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 | --- | --- |
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
+| Configure a coding worker or GitHub draft publisher | [Coding profile reference](docs/Coding-Profile.md) |
 | Track work from Jira, GitHub or uploaded files by workflow or repository | [Work intake board and sources](docs/Work-Intake-Setup.md) |
 | Run or pause Flywheel's own self-build loop | [Self-build guide](docs/Self-Build.md) |
 | Take a corporate Jira defect through to a reviewed change | [Corporate pilot](examples/corporate-build/README.md) |
