@@ -6,9 +6,31 @@ Use self-build for small, well-scoped changes to Flywheel itself. A human review
 
 Set up Hermes and draft PR publishing for the Flywheel repository using the [workspace setup guide](Workspace-Setup.md). In **Setup → Set up intake**, choose **GitHub issue to draft PR**, select the source connection and assign a human reviewer. Confirm the ready label is `flywheel-ready`. Under **Advanced settings → When to start**, select **After inbox review** rather than automatic launch. Choose **Preview**, then **Enable source**.
 
+## Write a brief
+
+Start with the [Flywheel brief issue template](../.github/ISSUE_TEMPLATE/flywheel-brief.md). Fill in all five sections:
+
+- **Why**: Explain the problem and why it needs fixing.
+- **What to change**: Describe the smallest change that solves the problem in one patch.
+- **Acceptance criteria**: List the observable outcomes, give a test command, and say what should make it fail.
+- **Out of scope**: Name related changes the patch should leave alone.
+- **Files in scope**: List the repository paths the patch may add or change.
+
+### Good small example
+
+- **Why**: Readers setting up intake have to scroll to find how to pause it.
+- **What to change**: Add a link from the trigger setup section to “Pause or resume intake” in the same guide.
+- **Acceptance criteria**: Run `git grep -xF 'To stop intake, see [Pause or resume intake](#pause-or-resume-intake).' -- docs/Self-Build.md`. It should exit with status 1 if the linked sentence is missing or its anchor is wrong. Click the rendered link from the setup section to verify that it jumps to the pause instructions.
+- **Out of scope**: Changes to intake behavior, workflows, or other guides.
+- **Files in scope**: `docs/Self-Build.md` only.
+
+### Too large for self-build
+
+“Rewrite all setup guides, replace the Rust intake core, and redesign security checks in one patch.” This bundles several changes that are unlikely to fit under the 24 KB patch limit. Split the docs work into smaller briefs and route the Rust core and security paths to a human maintainer; those changes are human-led even if the patch would fit.
+
 ## Launch a reviewed brief
 
-Add `flywheel-ready` to the GitHub issue. The label makes the issue eligible; it does not authorize a run. Select **Pull now** on the enabled source to check immediately, then open the issue in **Intake inbox**. Review or edit the **Build brief** so it asks for one change with clear acceptance criteria. Check the limits below before selecting **Launch reviewed brief**.
+A maintainer adds `flywheel-ready` to the GitHub issue when it is next in line. The label makes the issue eligible; it does not authorize a run. Select **Pull now** on the enabled source to check immediately, then open the issue in **Intake inbox**. Review or edit the **Build brief** so it asks for one change with clear acceptance criteria. Check the limits below before selecting **Launch reviewed brief**.
 
 ## Verify and publish a draft PR
 
