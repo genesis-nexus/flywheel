@@ -20,7 +20,7 @@ const bridge = require('./bridge');
 const base = process.env.FLYWHEEL_SUBSCRIPTIONS_DIR || path.join(os.homedir(), '.flywheel-subscriptions');
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const random = () => crypto.randomBytes(32).toString('base64url');
-const PENDING_SECONDS = 600;
+const PENDING_SECONDS = 1800;
 
 function accountDir(account) {
   if (!NAME.test(account || '')) throw new Error('Account names use a-z, 0-9, _ and -, up to 32 characters.');

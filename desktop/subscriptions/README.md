@@ -31,7 +31,7 @@ For benchmark runs on a server. Each account has its own directory under `~/.fly
 
 1. `node desktop/subscriptions/headless.js start a1` prints a sign-in link.
 2. Open it in a private window on any device, sign in to ChatGPT account 1, name the agent and approve plan usage. The page then fails to load (127.0.0.1 is that device, not the server). Copy the full address-bar URL.
-3. `printf %s 'THE-URL' | node desktop/subscriptions/headless.js finish a1`. The code is single use and works only with the secret kept in `pending.json` on the server; the pending sign-in expires after 10 minutes.
+3. `printf %s 'THE-URL' | node desktop/subscriptions/headless.js finish a1`. The code is single use and works only with the secret kept in `pending.json` on the server; the pending sign-in expires after 30 minutes.
 4. `node desktop/subscriptions/headless.js check a1` lists the account's models and sends one short request. Do this before relying on an account.
 5. Run the bridge: `node desktop/subscriptions/headless.js serve a1 [MODEL]`, or the `flywheel-chatgpt@.service` systemd user unit. A lock file stops a second bridge from refreshing the same account.
 
