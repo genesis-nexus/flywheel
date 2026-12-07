@@ -51,11 +51,12 @@ def _pi(profile):
 
 
 def _opencode(profile):
+    # Config schema of opencode 1.19.6 (`provider`, `npm`, `options`), verified on a real run. The docs for a newer
+    # "native" format (`providers`, `package`, `settings`) are ignored by this version with a compatibility warning.
     config = {"$schema": "https://opencode.ai/config.json", "model": "flywheel/{model}",
-              "providers": {"flywheel": {"name": "Flywheel", "env": ["FLYWHEEL_API_KEY"],
-                                         "package": "@opencode/ai/providers/openai-compatible",
-                                         "settings": {"baseURL": "{base_url}"},
-                                         "models": {"{model}": {"name": "{model}"}}}}}
+              "provider": {"flywheel": {"npm": "@ai-sdk/openai-compatible", "name": "Flywheel",
+                                        "options": {"baseURL": "{base_url}", "apiKey": "local-session"},
+                                        "models": {"{model}": {"name": "{model}"}}}}}
     return dict(argv=["opencode", "run", "--auto", "--format", "json", "-m", "flywheel/{model}", "{task}"],
                 env={"OPENCODE_CONFIG": "{home}/opencode/opencode.json", "FLYWHEEL_API_KEY": "local-session",
                      "OPENCODE_DISABLE_AUTOUPDATE": "1", "XDG_DATA_HOME": "{home}/opencode/data",
