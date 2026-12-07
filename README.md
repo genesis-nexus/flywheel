@@ -2,6 +2,8 @@
 
 Run an agent workflow, inspect the evidence it produced, and give a named reviewer the final say. Flywheel’s local and central consoles share one run history, so a reviewer can request a change and see exactly what happened on the next attempt.
 
+See the [Release 2 notes](docs/Release-Notes.md#release-2) for what changed, how to configure it, and what’s still open.
+
 ## Start Flywheel
 
 Install Python 3.9 or later. Download a native archive for your platform if one is listed, extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler. [Download Flywheel 0.1.0](https://github.com/genesis-nexus/flywheel/releases/tag/v0.1.0)
