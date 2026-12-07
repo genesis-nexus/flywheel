@@ -4,7 +4,9 @@ The Cargo workspace sets the release version. The package builder reads it direc
 
 ## Assemble the release revision
 
-1. Land the selected feature PRs on the release line. Update the README and release notes to describe the features in that commit. Record any corporate staging results separately from the local demo.
+Release branches are named `release/<n>`. For self-build, set the target branch in the [publisher profile](Integrations.md#operator-managed-publisher-profiles) and follow the [release-branch self-build guide](Self-Build.md#run-self-build-against-a-release-branch) to pin the coding revision. Agents open draft PRs only and never merge into a release branch; a person reviews and merges them.
+
+1. Merge the selected feature PRs into `release/<n>`. Update the README and release notes to describe the features in that commit. Record any corporate staging results separately from the local demo.
 2. Run the existing test workflow and **Package release candidate** on the final revision. The packaging workflow also runs on PRs that change a launcher or the packaging code. For a manual run, select the release branch in the Actions tab once the workflow exists on the default branch.
 3. Download the four workflow artifacts for that revision. Each contains one OS archive and its SHA-256 sidecar. The native test extracts each package into a path containing spaces, launches the consoles, requests a revision, approves the new attempt and checks that the run survives a restart.
 
