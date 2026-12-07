@@ -32,4 +32,8 @@ In **Work intake → Launch history**, find the reviewed brief, its **Captured s
 
 ## Pause or resume intake
 
-The stop switch is manual: open **Work intake → Sources → Connected sources**, find the Flywheel **GitHub issue to draft PR** source, and select **Pause**. Confirm the source shows **Paused**. This disables the intake source, stopping new admissions without deleting history. It does not cancel runs that have already launched. Select **Resume** on the source when you are ready to admit work again.
+To pause just the self-build source, open **Work intake → Sources → Connected sources**, find the Flywheel **GitHub issue to draft PR** source, and select **Pause**. Confirm the source shows **Paused**. This disables the intake source, stopping new admissions without deleting history. It does not cancel runs that have already launched. Select **Resume** on the source when you are ready to admit work again.
+
+### Stop everything at once
+
+Create `.flywheel/PAUSE` at the root of the Flywheel checkout, or start the intake launcher with `FLYWHEEL_PAUSE=1`. Either switch blocks new intake dispatch across all sources. It does not cancel running runs or stop the poller from recording items from enabled sources. Unlike the **Pause** button on a source, which disables that source and stops its scheduled polling, the global pause leaves source settings unchanged. To resume dispatch, remove `.flywheel/PAUSE` if it exists and, if the launcher was started with `FLYWHEEL_PAUSE=1`, unset the variable (or set it to `0`) and restart the launcher. If both switches are active, clear both; sources paused individually still need **Resume**.

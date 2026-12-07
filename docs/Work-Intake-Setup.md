@@ -43,6 +43,10 @@ Each source pins a template ID and a logical workflow family. To promote a new t
 
 Each poll reconciles a bounded collection. A failed page leaves the previous observations intact. Pull errors record the latest error and next retry. Narrow large collections before enabling them. QMetry profiles support page and size field names, initial value, stride, page size, total field and dot-separated response field mappings. Supply a separately scoped profile for each connection audience.
 
+### Stop everything at once
+
+Create `.flywheel/PAUSE` at the root of the Flywheel checkout, or start the intake launcher with `FLYWHEEL_PAUSE=1`. Either switch blocks new intake dispatch across all sources. It does not cancel running runs or stop the poller from recording items from enabled sources. Unlike the **Pause** button on a source, which disables that source and stops its scheduled polling, the global pause leaves source settings unchanged. To resume dispatch, remove `.flywheel/PAUSE` if it exists and, if the launcher was started with `FLYWHEEL_PAUSE=1`, unset the variable (or set it to `0`) and restart the launcher. If both switches are active, clear both; sources paused individually still need **Resume**.
+
 ## Verification
 
 ```sh
