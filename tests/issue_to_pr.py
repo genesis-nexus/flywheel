@@ -204,7 +204,8 @@ class IssueWorkflow(unittest.TestCase):
         self.console.publisher.coding = {"checkout":str(repo)}
         self.console.publisher.api_factory = lambda _: self.remote
         self.candidate = dict(repository=REPO,base=base,passed=True,output="value check passed",exit_code=0,
-                              patch=patch_bytes.decode(),digest=hashlib.sha256(patch_bytes).hexdigest())
+                              patch=patch_bytes.decode(),digest=hashlib.sha256(patch_bytes).hexdigest(),
+                              check_name="value-check",model="fixture-model",wall_seconds=1.25)
 
     def evidence(self,job):
         session = sessions.WorkerSession.for_job(self.path,job,"main",REPO)
@@ -240,6 +241,12 @@ class IssueWorkflow(unittest.TestCase):
         with db(self.path) as c:
             c.execute("UPDATE runs SET status='completed',snapshot=? WHERE id=?",(json.dumps(run),rid))
             c.execute("INSERT INTO coding_signoffs VALUES(?,?,?,?,?)",(rid,1,0,artifact["verification_id"],"reviewer"))
+            c.executemany("INSERT INTO hermes_activity VALUES(?,?,?,?,?,?,?)", [
+                (rid, 0, "agent", "old", "response", 0, '{"input":999}'),
+                (rid, 1, "agent", "current", "request", 1, '{"estimate":300}'),
+                (rid, 1, "agent", "current", "response", 2, '{"input":30,"output":5}'),
+                (rid, 1, "agent", "followup", "response", 3, '{"input":10,"output":0}'),
+            ])
             c.execute("""INSERT INTO outcomes(run_id,ordinal,repository,label,workflow,step,attempt,produced_at)
                          VALUES(?,0,?,'patch','Hermes coding','Implement',1,1)""",(rid,REPO))
         self.remote.lose_response = True
@@ -247,7 +254,14 @@ class IssueWorkflow(unittest.TestCase):
             api(self.origin,path,self.users[1]["token"],payload,502)
             result = api(self.origin,path,self.users[1]["token"],payload)
             posted = next(call.args[2] for call in requests.call_args_list if call.args[:2]==("POST","/repos/"+REPO+"/pulls"))
-            self.assertIn("Refs #42",posted["body"])
+            self.assertIs(posted["draft"], True)
+            self.assertTrue(posted["body"].startswith("Refs #42\n\n"))
+            self.assertIn("Files added: 0; modified: 1; deleted: 0.", posted["body"])
+            self.assertIn("- `tests_passed`: `true`", posted["body"])
+            self.assertIn(f"Verified patch SHA-256: `{self.candidate['digest']}`", posted["body"])
+            self.assertIn("Independent project verifier: value-check", posted["body"])
+            self.assertIn("- Model: fixture-model\n- Wall seconds: 1.25\n- Input tokens: 40\n- Output tokens: 5", posted["body"])
+            self.assertNotIn(artifact["body"], posted["body"])
         self.assertEqual(result["url"],f"https://github.com/{REPO}/pull/5")
         self.assertEqual(self.remote.pr_writes,1)
         self.assertEqual(self.intake.board(self.users[1])[0]["issue_result"],{"verified":1,"pr":5,"accounted":10})

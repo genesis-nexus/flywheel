@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -210,9 +211,12 @@ def candidate_objects(checkout, candidate):
         target = git(tmp,"write-tree").decode().strip()
         raw = git(tmp,"diff","--cached","--no-renames","--no-abbrev","--raw","-z",original,"--").split(b"\x00")
         changes = []
+        # Summarize the verified tree without copying patch text or filenames into the PR body.
+        summary = dict(added=0, modified=0, deleted=0)
         for header, name in zip(raw[0:-1:2],raw[1::2]):
             oldmode, mode, old, oid, status = header.decode().split()
             name = name.decode()
+            summary[{"A": "added", "D": "deleted"}.get(status, "modified")] += 1
             if status=="D":
                 changes.append((name,oldmode[1:],None,None))
             else:
@@ -221,10 +225,68 @@ def candidate_objects(checkout, candidate):
                 changes.append((name,mode,oid,git(tmp,"cat-file","blob",oid)))
         if not changes:
             raise Conflict("Approved patch contains no changes")
-        return original,target,changes
+        return original, target, changes, summary
 
 
-def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
+USAGE_FIELDS = (("input", "Input tokens"), ("output", "Output tokens"),
+                ("total", "Total tokens"), ("cached", "Cached tokens"),
+                ("cache_write", "Cache-write tokens"), ("reasoning", "Reasoning tokens"))
+
+
+def reported_usage(conn, rid, attempt):
+    # Telemetry is optional, and usage from a rejected attempt must not be counted.
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hermes_activity'").fetchone():
+        return {}
+    totals = {}
+    for row in conn.execute("SELECT payload FROM hermes_activity WHERE run=? AND attempt=? AND kind='response'",
+                            (rid, attempt)):
+        report = json.loads(row[0])
+        for key, _ in USAGE_FIELDS:
+            count = report.get(key)
+            if type(count) is int and count >= 0:
+                totals[key] = totals.get(key, 0) + count
+    return totals
+
+
+def public_name(value):
+    # Only accept identifier-shaped names, not URLs, command lines, or arbitrary text.
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,127}", value) and "://" not in value:
+        if not re.search(r"(?:^|[/.:])(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)", value, re.IGNORECASE):
+            return value
+    return "not recorded"
+
+
+def draft_pr_body(record):
+    """Render only public facts; never interpolate the patch, logs, or raw record."""
+    sections = []
+    if record.get("issue") is not None:
+        sections.append(f"Refs #{record['issue']}")
+    summary = record["patch_summary"]
+    sections.append(f"## What changed\n\nFiles added: {summary['added']}; modified: {summary['modified']}; "
+                    f"deleted: {summary['deleted']}.")
+    if record.get("verification") == "patch":
+        check = "Independent patch check (Git whitespace and conflict markers)"
+    elif record.get("check_name"):
+        check = f"Independent project verifier: {public_name(record['check_name'])}"
+    else:
+        check = "Independent project verifier"
+    sections.extend([
+        f"## Verification\n\n- `tests_passed`: `{str(record['tests_passed']).lower()}`\n- Check: {check}",
+        f"## Run details\n\n- Run id: `{record['id']}`\n- Verified patch SHA-256: `{record['digest']}`\n"
+        f"- Harness: Hermes\n- Model: {public_name(record.get('model'))}",
+    ])
+    wall = record.get("wall_seconds")
+    if type(wall) in (int, float) and 0 <= wall < math.inf:
+        sections[-1] += f"\n- Wall seconds: {wall}"
+    usage = record.get("usage", {})
+    for key, label in USAGE_FIELDS:
+        count = usage.get(key)
+        if type(count) is int and count >= 0:
+            sections[-1] += f"\n- {label}: {count}"
+    return "\n\n".join(sections)
+
+
+def open_draft(api, cfg, checkout, candidate, rid, created, record):
     repo = cfg["repository"]
     root = "/repos/"+repo
     branch = "flywheel/"+str(uuid.UUID(rid))+"-"+candidate["digest"][:12]
@@ -233,7 +295,7 @@ def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
         return api.request("GET",root+path)
     def post(path,body):
         return api.request("POST",root+path,body)
-    original, target, changes = candidate_objects(checkout,candidate)
+    original, target, changes, summary = candidate_objects(checkout,candidate)
     if get("/git/commits/"+base)["tree"]["sha"] != original:
         raise Conflict("Local and GitHub base trees disagree")
     headpath = "/git/ref/heads/"+branch
@@ -291,10 +353,9 @@ def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
                 raise
     check_base()
     try:
+        issue = record["issue"]
         title = f"Implement issue #{issue}" if issue else "Flywheel reviewed change "+rid[:8]
-        description = f"Flywheel run {rid}\n\nVerified patch SHA-256: `{candidate['digest']}`"
-        if issue:
-            description = f"Refs #{issue}\n\n" + description
+        description = draft_pr_body(dict(record, patch_summary=summary))
         pr = post("/pulls",dict(title=title,head=branch,base=base_branch,draft=True,body=description))
     except RemoteError as e:
         if e.status!=422:
@@ -342,10 +403,14 @@ class Publisher:
                 raise Conflict("A different candidate already has a publication receipt")
             if intent["number"]:
                 return dict(number=intent["number"],url=intent["url"])
-            issue = issue_for_run(c,rid,self.cfg["repository"])
+            record = dict(id=rid, issue=issue_for_run(c,rid,self.cfg["repository"]),
+                          digest=candidate["digest"], tests_passed=artifact["tests_passed"],
+                          verification=candidate.get("verification"), check_name=candidate.get("check_name"),
+                          model=candidate.get("model"), wall_seconds=candidate.get("wall_seconds"),
+                          usage=reported_usage(c, rid, attempt))
         api = self.api_factory(self.cfg)
         api.authenticate()
-        number,head = open_draft(api,self.cfg,self.coding["checkout"],candidate,rid,intent["created"],issue)
+        number,head = open_draft(api,self.cfg,self.coding["checkout"],candidate,rid,intent["created"],record)
         number=int(number)
         url=f"https://github.com/{self.cfg['repository']}/pull/{number}"
         with db(self.path) as c:

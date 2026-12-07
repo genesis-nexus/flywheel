@@ -23,8 +23,49 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from intake.store import db
 from runner import sessions
-from runner.publisher import GitHub, Publisher, RemoteError
+from runner.publisher import GitHub, Publisher, RemoteError, draft_pr_body
 from runner.console_service import CodingConsole
+
+
+class DraftBody(unittest.TestCase):
+    def setUp(self):
+        self.record = dict(
+            issue=42, id="d783243f-9510-4214-9a16-ff4272195c18", digest="a" * 64,
+            patch_summary=dict(added=1, modified=2, deleted=0),
+            tests_passed=True, check_name="acceptance", model="openai/gpt-5",
+            wall_seconds=12.5, usage=dict(input=100, output=20, total=120, cached=0),
+        )
+
+    def test_body_has_all_public_facts_in_order(self):
+        self.assertEqual(draft_pr_body(self.record), "\n".join([
+            "Refs #42", "", "## What changed", "",
+            "Files added: 1; modified: 2; deleted: 0.", "", "## Verification", "",
+            "- `tests_passed`: `true`", "- Check: Independent project verifier: acceptance",
+            "", "## Run details", "", f"- Run id: `{self.record['id']}`",
+            f"- Verified patch SHA-256: `{self.record['digest']}`", "- Harness: Hermes",
+            "- Model: openai/gpt-5", "- Wall seconds: 12.5", "- Input tokens: 100",
+            "- Output tokens: 20", "- Total tokens: 120", "- Cached tokens: 0",
+        ]))
+
+    def test_unrelated_private_fields_are_not_published(self):
+        secret = "fake-secret-do-not-publish"
+        private_record = dict(self.record, unrelated={"credential": secret},
+                              owner="personal-account-name", patch=secret, output=secret,
+                              usage=dict(self.record["usage"], token=secret))
+        body = draft_pr_body(private_record)
+        self.assertNotIn(secret, body)
+        self.assertNotIn(private_record["owner"], body)
+        self.assertEqual(body, draft_pr_body(self.record))
+
+    def test_absent_metrics_and_issue_are_omitted(self):
+        body = draft_pr_body(dict(self.record, issue=None, wall_seconds=None, usage={},
+                                  verification="patch", tests_passed=False))
+        self.assertTrue(body.startswith("## What changed"))
+        self.assertIn("`tests_passed`: `false`", body)
+        self.assertIn("Check: Independent patch check", body)
+        self.assertNotIn("acceptance", body)
+        self.assertNotIn("Wall seconds", body)
+        self.assertNotIn("tokens:", body)
 
 
 class GitHubFixture:

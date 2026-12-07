@@ -148,6 +148,7 @@ printf '%s\n' 'The patch applies cleanly and passes Git whitespace and conflict-
 
 def coding_artifact(profile, job, session=None):
     # Each request gets separate storage, even for overlapping attempts on one run.
+    started = time.monotonic()
     engine = profile.get("container_engine","docker")
     name = "flywheel-code-" + uuid.uuid4().hex
     repo = ["git", "-C", profile["checkout"]]
@@ -302,6 +303,11 @@ def coding_artifact(profile, job, session=None):
                                  passed=rc == 0, exit_code=rc, output=output[:2000].decode("utf-8", "replace"))
                 if checking_patch:
                     candidate["verification"] = "patch"
+                else:
+                    candidate["check_name"] = Path(profile["check"]).name
+                # Record the model used by this attempt, not the current launcher profile.
+                candidate["model"] = profile["model"]
+                candidate["wall_seconds"] = round(time.monotonic() - started, 3)
                 proof = session.save(candidate, body)
             result_name = "patch check" if checking_patch else "tests"
             return {"label": f"Hermes patch · {result_name} {result}", "body": body, "url": None,
