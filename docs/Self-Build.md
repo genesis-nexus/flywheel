@@ -20,7 +20,7 @@ Start with the [Flywheel brief issue template](../.github/ISSUE_TEMPLATE/flywhee
 
 - **Why**: Readers setting up intake have to scroll to find how to pause it.
 - **What to change**: Add a link from the trigger setup section to “Pause or resume intake” in the same guide.
-- **Acceptance criteria**: Run `git grep -xF 'To stop intake, see [Pause or resume intake](#pause-or-resume-intake).' -- docs/Self-Build.md`. It should exit with status 1 if the linked sentence is missing or its anchor is wrong. Click the rendered link from the setup section to verify that it jumps to the pause instructions.
+- **Acceptance criteria**: Run `git diff --name-only`. It lists only `docs/Self-Build.md`. In the rendered guide, the new link in the setup section jumps to the "Pause or resume intake" heading. A wrong anchor or an edit to another file fails the check.
 - **Out of scope**: Changes to intake behavior, workflows, or other guides.
 - **Files in scope**: `docs/Self-Build.md` only.
 
@@ -30,7 +30,7 @@ Start with the [Flywheel brief issue template](../.github/ISSUE_TEMPLATE/flywhee
 
 ## Launch a reviewed brief
 
-A maintainer adds `flywheel-ready` to the GitHub issue when it is next in line. The label makes the issue eligible; it does not authorize a run. Select **Pull now** on the enabled source to check immediately, then open the issue in **Intake inbox**. Review or edit the **Build brief** so it asks for one change with clear acceptance criteria. Check the limits below before selecting **Launch reviewed brief**.
+Add `flywheel-ready` to the GitHub issue. The label makes the issue eligible; it does not authorize a run. Select **Pull now** on the enabled source to check immediately, then open the issue in **Intake inbox**. Review or edit the **Build brief** so it asks for one change with clear acceptance criteria. Check the limits below before selecting **Launch reviewed brief**.
 
 ## Verify and publish a draft PR
 
