@@ -109,6 +109,7 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 | Give an agent scoped file search and optional SQLite relationship lookup at a pinned commit | [Repository tools and SQLite lookup](runtime/native-build/README.md#adaptive-repository-tools-for-a-private-patch-broker) |
 | Set Fargate task limits and reconcile reported usage | [Capacity and accounting](infra/fargate/Capacity.md) |
 | Build a release archive for your platform | [Building a release](docs/Release.md) |
+| Compare coding harnesses and view benchmark results | [Coding harness benchmarks](docs/Benchmarks.md) |
 
 ## Status
 
