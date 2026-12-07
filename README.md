@@ -64,6 +64,7 @@ Choose **Hermes pull request review → Connect pull requests** and select the r
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
 | Track work from Jira, GitHub or uploaded files by workflow or repository | [Work intake board and sources](docs/Work-Intake-Setup.md) |
+| Run or pause Flywheel’s own issue-to-draft-PR loop | [Self-build guide](docs/Self-Build.md) |
 | Take a corporate Jira defect through to a reviewed draft PR | [Corporate pilot](examples/corporate-build/README.md) |
 | Configure federated sign-in, repository policy and independent approvals for Hermes | [Private organization setup](docs/Integrations.md#corporate-pilot-on-a-private-worker) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
