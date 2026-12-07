@@ -110,7 +110,7 @@ class GuestTests(GuestBase):
                          files={"{home}/cfg/x.json": '{"u": "{base_url}", "o": "{origin}"}'}, env={"FAKE_BASE": "{base_url}", "FAKE_MODEL": "{model}", "CFG": "{home}/cfg/x.json"})
         result = harnesses.parse(self.direct(spec))
         self.assertIn("task-seen:True", result["tail"])
-        written = json.loads((self.root / "cfg" / "x.json").read_text())
+        written = json.loads(next(self.root.glob("fw-home-*/cfg/x.json")).read_text())
         self.assertTrue(written["u"].startswith("http://127.0.0.1:") and written["u"].endswith("/v1"))
         self.assertEqual(written["o"] + "/v1", written["u"])
 

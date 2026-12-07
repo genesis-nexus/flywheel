@@ -324,7 +324,8 @@ def main():
     raw = base64.b64decode(raw, validate=True) if mode == "subscription" else raw
     context = json.loads(raw)
     text = task_text(context)
-    home = os.environ.get("HOME", "/tmp")
+    # A fresh home: image build steps can leave root-owned directories (like /tmp/opencode) that podman copies into the tmpfs.
+    home = tempfile.mkdtemp(prefix="fw-home-", dir=os.environ.get("HOME", "/tmp"))
     work = os.path.join(home, "flywheel-task")
     os.makedirs(work, exist_ok=True)
     task_file = os.path.join(work, "task.md")
@@ -346,7 +347,7 @@ def main():
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(fill(content))
-        env = dict(os.environ, OPENAI_API_KEY="local-session", OPENAI_BASE_URL=origin + "/v1")
+        env = dict(os.environ, HOME=home, OPENAI_API_KEY="local-session", OPENAI_BASE_URL=origin + "/v1")
         env.update({k: fill(v) for k, v in (spec.get("env") or {}).items()})
         stdin = {"context": raw, "task": text.encode()}.get(spec.get("stdin"))
         started = time.monotonic()
