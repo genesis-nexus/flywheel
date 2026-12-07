@@ -12,6 +12,16 @@ REQUIRED_SECTIONS = (
     "Out of scope",
     "Files in scope",
 )
+REQUIRED_GUIDANCE = {
+    "What to change": (
+        "Change only what this section names. Leave nearby text, commands and wording as they are."
+    ),
+    "Acceptance criteria": (
+        "Each criterion must be checkable by a command or by reading the diff. "
+        "Cite an issue or PR number only after confirming its title."
+    ),
+    "Out of scope": "Anything not named under What to change, including rewording of existing text.",
+}
 
 
 def problems(text):
@@ -50,8 +60,12 @@ def problems(text):
             continue
         sections.append(title)
         end = headings[index + 1][2] if index + 1 < len(headings) else len(body)
-        if not body[stop:end].strip():
+        section_body = body[stop:end]
+        if not section_body.strip():
             found.append(f"Empty section: {title}")
+        guidance = REQUIRED_GUIDANCE.get(title)
+        if guidance is not None and guidance not in section_body.splitlines():
+            found.append(f"Missing required guidance: {title}")
     if tuple(sections) != REQUIRED_SECTIONS:
         found.append(f"Sections {sections} != {list(REQUIRED_SECTIONS)}")
     return found
@@ -61,6 +75,16 @@ class BriefTemplateTests(unittest.TestCase):
     def test_required_sections(self):
         text = TEMPLATE.read_text(encoding="utf-8")
         self.assertEqual(problems(text), [])
+
+    def test_removing_required_guidance_fails(self):
+        text = TEMPLATE.read_text(encoding="utf-8")
+        for title, guidance in REQUIRED_GUIDANCE.items():
+            with self.subTest(section=title):
+                broken = "".join(
+                    line for line in text.splitlines(keepends=True)
+                    if line.rstrip("\n") != guidance
+                )
+                self.assertEqual(problems(broken), [f"Missing required guidance: {title}"])
 
     def test_fenced_headings_do_not_count(self):
         text = TEMPLATE.read_text(encoding="utf-8")
