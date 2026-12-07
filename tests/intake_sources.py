@@ -247,6 +247,18 @@ class Sources(unittest.TestCase):
             self.assertEqual({c["revision"] for c in service.board(owner)},{"1","2"})
             self.assertEqual([c["revision"] for c in service.board(owner) if c.get("run")],["1"])
 
+    def test_pause_file_location(self):
+        # The production path must not depend on the working directory.
+        import intake.service as service_module
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as elsewhere:
+            os.chdir(elsewhere)
+            try:
+                self.assertEqual(service_module.PAUSE_FILE, ROOT / ".flywheel" / "PAUSE")
+                self.assertTrue(service_module.PAUSE_FILE.is_absolute())
+            finally:
+                os.chdir(previous)
+
     def test_dispatch_pause_switches(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
             root = Path(tmp)
