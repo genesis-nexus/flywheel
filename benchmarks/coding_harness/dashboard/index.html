@@ -53,7 +53,7 @@ function select(){
   const all=[];DATA.sets.forEach(s=>s.runs.forEach(r=>all.push({...r,set:s.name})));
   if($("allruns").checked)return all;
   const best={};
-  all.forEach(r=>{const k=r.harness+"|"+r.task;if(!best[k]||String(r.finished)>=String(best[k].finished))best[k]=r});
+  all.forEach(r=>{const k=r.harness+"|"+r.task+"|"+(r.repeat??0);if(!best[k]||String(r.finished)>=String(best[k].finished))best[k]=r});
   return Object.values(best);
 }
 function render(){
@@ -88,7 +88,7 @@ function render(){
   $("accounts").innerHTML=`<p>Runs per account: ${Object.entries(used).sort().map(([a,n])=>`<b>${esc(a)}</b> ${n}`).join(" &middot; ")||"none"}. Runs with a non-200 model response: ${rate}.</p>`+(acc.join("")||`<p class="pill">No cooldown state recorded (no 429 or login failures so far).</p>`);
 }
 function detail(d){
-  const s=DATA.sets.find(x=>x.name===d.s);const r=s.runs.find(x=>x.harness===d.h&&x.task===d.t&&String(x.finished)===d.f);if(!r)return;
+  const s=DATA.sets.find(x=>x.name===d.s);const found=s.runs.find(x=>x.harness===d.h&&x.task===d.t&&String(x.finished)===d.f);if(!found)return;const r={...found,set:s.name};
   const rows=[["Task",r.task],["Harness",r.harness],["Result",r.passed?"passed (verifier accepted the patch)":"not passed"],["Patch verified",r.patch_verified],["Timed out",r.timed_out],
    ["Wall / agent / model seconds",[r.wall_seconds,r.agent_seconds,r.model_seconds].map(x=>x==null?"-":x).join(" / ")],["Prompt / completion / cached tokens",[r.prompt_tokens,r.completion_tokens,r.cached_tokens].map(fmt).join(" / ")],
    ["Model calls (failed)",`${r.requests} (${r.failed_requests||0})`],["HTTP statuses",JSON.stringify(r.statuses||{})],["Account",r.account||"-"],["Accounts tried",(r.accounts_tried||[]).join(", ")||"-"],
