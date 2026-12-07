@@ -49,7 +49,7 @@ Create `.flywheel/PAUSE` at the root of the Flywheel checkout, or start the inta
 
 ## Retrying a failed or blocked issue
 
-Once GitHub Issue-to-PR intake has launched a run, editing the issue body or removing and re-adding `flywheel-ready` won’t start another run for the same issue number. [`Intake.pull()`](../intake/service.py#L171) passes observations to [`observe()`](../intake/store.py#L153), which matches them by source and GitHub issue node ID. [`Intake.create()`](../intake/service.py#L73) disables rebuild-on-change for Issue-to-PR, so a body edit doesn’t create a new build revision.
+Once GitHub Issue-to-PR intake has launched a run, editing the issue body or removing and re-adding `flywheel-ready` won’t start another run for the same issue number. [`Intake.pull()`](../intake/service.py#L171) passes observations to [`observe()`](../intake/store.py#L153), which matches them by source and a key built from the repository ID, item kind and issue number. [`Intake.create()`](../intake/service.py#L73) disables rebuild-on-change for Issue-to-PR, so a body edit doesn’t create a new build revision.
 
 To start a new run, open a fresh issue in the same repository, link to the original, and apply the ready label. A Hermes patch over 24,000 bytes can leave the run `blocked`; if it does, split the brief into smaller issues and label each when it’s ready.
 
