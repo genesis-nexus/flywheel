@@ -1,10 +1,10 @@
 import json
+import os
 import tempfile
 import threading
 import unittest
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from benchmarks.coding_harness.dashboard import serve
@@ -13,13 +13,16 @@ from benchmarks.coding_harness.dashboard import serve
 class DashboardTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        root = Path(self.tmp.name)
-        (root / "set1").mkdir()
+        # outer holds a file the dashboard must never serve; root is the results directory.
+        self.outer = Path(self.tmp.name)
+        root = self.root = self.outer / "results"
+        (root / "set1").mkdir(parents=True)
         (root / "set1" / "runs.jsonl").write_text(json.dumps({"task": "t", "harness": "pi@acp", "passed": True}) + "\nnot json\n")
         (root / "set1" / "results.md").write_text("# r")
         (root / "set1" / "credential.json").write_text("{}")
-        (root.parent / "outside.txt").write_text("secret")
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), serve.make_handler(root))
+        (self.outer / "outside.txt").write_text("secret")
+        (self.outer / "outside.json").write_text('{"secret": 1}')
+        self.server = serve.make_server(root, 0)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.base = f"http://127.0.0.1:{self.server.server_port}"
 
@@ -43,12 +46,43 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(self.get("/raw/set1/results.md"), (200, b"# r"))
 
     def test_raw_is_confined(self):
-        for path in ("/raw/../outside.txt", "/raw/set1/credential.json", "/raw/%2e%2e/outside.txt", "/raw/set1/runs.py"):
+        # outside.txt has an allowed suffix, so only the containment check can refuse it.
+        self.assertEqual(self.get("/raw/set1/results.md")[0], 200)
+        for path in ("/raw/../outside.txt", "/raw/%2e%2e/outside.txt", "/raw/set1/../../outside.txt",
+                     "/raw/set1/%2e%2e/%2e%2e/outside.json", "/raw/set1/credential.json", "/raw/set1/runs.py"):
             self.assertEqual(self.get(path)[0], 404, path)
         self.assertNotIn(b"credential", self.get("/raw/set1/")[1])
 
+    def test_symlinks_cannot_leave_the_results_directory(self):
+        (self.root / "linked").mkdir()
+        os.symlink(self.outer / "outside.json", self.root / "linked" / "accounts.json")
+        os.symlink(self.outer / "outside.json", self.root / "linked" / "results.json")
+        (self.root / "linked" / "runs.jsonl").write_text("{}\n")
+        os.symlink(self.outer / "outside.json", self.root / "set1" / "accounts.json")
+        os.symlink(self.outer, self.root / "escape")
+        data = self.get("/api/data")[1]
+        self.assertNotIn(b"secret", data)
+        self.assertNotIn(b'"escape"', data)
+        self.assertEqual(self.get("/raw/escape/outside.txt")[0], 404)
+        os.symlink(self.outer / "outside.txt", self.root / "set1" / "leak.txt")
+        self.assertEqual(self.get("/raw/set1/leak.txt")[0], 404)
+
+    def test_names_are_escaped_in_listings(self):
+        evil = '"><img src=x onerror=alert(1)>'
+        (self.root / evil).mkdir()
+        (self.root / evil / "runs.jsonl").write_text("{}\n")
+        (self.root / "set1" / "a&b<i>.txt").write_text("x")
+        for path in ("/raw/", "/raw/set1/"):
+            body = self.get(path)[1].decode()
+            self.assertNotIn("<img", body, path)
+            self.assertNotIn("<i>", body, path)
+        # Listing links must resolve to the file they name.
+        self.assertEqual(self.get("/raw/set1/a%26b%3Ci%3E.txt"), (200, b"x"))
+
     def test_loopback_only(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
+        with serve.make_server(self.root, 0) as other:
+            self.assertEqual(other.server_address[0], "127.0.0.1")
 
 
 if __name__ == "__main__":

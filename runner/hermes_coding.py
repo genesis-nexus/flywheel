@@ -332,7 +332,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                         metrics.update(harness=agent, exit_code=harness["exit_code"], timed_out=harness["timed_out"],
                                        meter=harness["meter"], reported=harnesses.reported(agent, harness),
                                        acp=harness.get("acp"))
-                    if harness is None or harnesses.outcome(agent, harness) == "failed":
+                    if rc or harness is None or harnesses.outcome(agent, harness) == "failed":
                         reason = None
                         if agent == "mini-swe-agent" and harness:
                             from . import mini_swe_agent

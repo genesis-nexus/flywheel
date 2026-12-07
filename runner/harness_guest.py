@@ -19,7 +19,7 @@ sends the task as one prompt, answers permission requests with a fixed policy, r
 notifications and ends at the prompt's stop reason. The metered loopback endpoint is unchanged.
 """
 import base64
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import queue
@@ -37,6 +37,8 @@ TAIL_BYTES = 18000
 INLINE_TASK_BYTES = 60000
 METER = dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0.0, statuses={})
 LOCK = threading.Lock()
+TRANSPORT = threading.Lock()  # one completion frame exchange at a time on stdin/stdout
+DEADLINE = [None]  # monotonic time after which upstream calls stop waiting
 
 
 def send(kind, data, **fields):
@@ -105,12 +107,13 @@ def permission_decision(params, roots, cwd):
         if not any(full == r or full.startswith(r.rstrip("/") + "/") for r in roots):
             reason = "path outside the work directory"
             break
-    wanted = ("reject_once", "reject_always") if reason else ("allow_once", "allow_always")
+    # Never grant a persistent approval: it would cover later calls without another path check.
+    wanted = ("reject_once", "reject_always") if reason else ("allow_once",)
     for kind in wanted:
         for option in options:
             if option.get("kind") == kind:
                 return option["optionId"], not reason, reason
-    return None, False, reason or "no matching option"
+    return None, False, reason or "no one-shot approval offered"
 
 
 class Acp:
@@ -119,11 +122,23 @@ class Acp:
     def __init__(self, child, cwd, roots):
         self.child, self.cwd, self.roots = child, cwd, roots
         self.lines = queue.Queue()
+        self.outgoing = queue.Queue()
         self.next_id = 0
         self.calls, self.permissions, self.counts = {}, [], {}
         self.usage, self.message_tail, self.thought_chars = None, "", 0
         self.stop_reason = None
         threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._send_loop, daemon=True).start()
+
+    def _send_loop(self):
+        # An agent that stops reading must not stall the session: only this thread blocks, and the deadline still applies.
+        while True:
+            data = self.outgoing.get()
+            try:
+                self.child.stdin.write(data)
+                self.child.stdin.flush()
+            except (OSError, ValueError):
+                return
 
     def _read(self):
         for line in iter(self.child.stdout.readline, b""):
@@ -131,11 +146,7 @@ class Acp:
         self.lines.put(None)
 
     def _write(self, message):
-        try:
-            self.child.stdin.write((json.dumps(dict(jsonrpc="2.0", **message)) + "\n").encode())
-            self.child.stdin.flush()
-        except OSError:
-            pass
+        self.outgoing.put((json.dumps(dict(jsonrpc="2.0", **message)) + "\n").encode())
 
     def request(self, method, params, deadline):
         self.next_id += 1
@@ -280,6 +291,8 @@ def make_handler(mode, spec):
                         while self.rfile.readline().strip():
                             pass
                         break
+                    if n < 0 or n > limit - len(body):
+                        return self.send_error(400)
                     body += self.rfile.read(n)
                     self.rfile.readline()
                     if len(body) > limit:
@@ -301,16 +314,20 @@ def make_handler(mode, spec):
                 return self.send_error(400)
             started = time.monotonic()
             if mode == "subscription":
-                send("completion", body)
-                frame = json.loads(sys.stdin.buffer.readline(4 * 1024 * 1024))
+                with TRANSPORT:
+                    send("completion", body)
+                    frame = json.loads(sys.stdin.buffer.readline(4 * 1024 * 1024))
                 status, mime, data = frame["status"], frame["mime"], base64.b64decode(frame["data"], validate=True)
             else:
                 request = urllib.request.Request(
                     spec["upstream"].rstrip("/") + "/chat/completions", data=body, method="POST",
                     headers={"Content-Type": "application/json",
                              "Authorization": "Bearer " + os.environ.get("OPENAI_API_KEY", "none")})
+                left = DEADLINE[0] - time.monotonic() if DEADLINE[0] else 300
                 try:
-                    with urllib.request.urlopen(request, timeout=300) as response:
+                    if left <= 0:
+                        raise OSError("run deadline passed")
+                    with urllib.request.urlopen(request, timeout=min(300, left)) as response:
                         status, mime = response.status, response.headers.get("Content-Type", "application/json")
                         data = response.read(8 * 1024 * 1024)
                 except urllib.error.HTTPError as error:
@@ -361,7 +378,8 @@ def main():
     with open(task_file, "w", encoding="utf-8") as handle:
         handle.write(text)
     inline = text if len(text.encode()) <= INLINE_TASK_BYTES else f"Read the task from {task_file} and complete it."
-    with HTTPServer(("127.0.0.1", 0), make_handler(mode, spec)) as server, tempfile.NamedTemporaryFile() as output:
+    # Threaded with daemon handlers, so a call stuck on the network or the transport cannot block shutdown.
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(mode, spec)) as server, tempfile.NamedTemporaryFile() as output:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         origin = f"http://127.0.0.1:{server.server_port}"
         values = {"{origin}": origin, "{base_url}": origin + "/v1", "{model}": spec["model"], "{home}": home,
@@ -380,6 +398,7 @@ def main():
         env.update({k: fill(v) for k, v in (spec.get("env") or {}).items()})
         stdin = {"context": raw, "task": text.encode()}.get(spec.get("stdin"))
         started = time.monotonic()
+        DEADLINE[0] = started + spec["timeout"] + 5
         timed_out = False
         acp = None
         driver = spec.get("driver") == "acp"
@@ -436,7 +455,9 @@ def main():
                     else:
                         code = -9
         wall = round(time.monotonic() - started, 3)
-        server.shutdown()
+        stopper = threading.Thread(target=server.shutdown, daemon=True)
+        stopper.start()
+        stopper.join(5)
         output.flush()
         result = dict(exit_code=code, timed_out=timed_out, error=error, wall_seconds=wall,
                       meter={k: round(v, 3) if isinstance(v, float) else v for k, v in METER.items()})
