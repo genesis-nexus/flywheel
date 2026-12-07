@@ -26,9 +26,10 @@ def configure(profile):
         raise ValueError("A subscription account is a short name (a-z, 0-9, _ -) and is available for chatgpt")
     if "accounts" in sub:
         names = sub["accounts"]
+        # Check each element's type before comparing them: an element like {} cannot be hashed.
         if ("account" in sub or sub["provider"] != "chatgpt" or not isinstance(names, list) or not names
-                or len(set(names)) != len(names)
-                or not all(isinstance(n, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", n) for n in names)):
+                or not all(isinstance(n, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", n) for n in names)
+                or len(set(names)) != len(names)):
             raise ValueError("subscription.accounts is a list of distinct short account names for chatgpt, without account")
     for key in ("cooldown_minutes", "max_wait_minutes"):
         if key in sub and (type(sub[key]) not in (int, float) or not 0 <= sub[key] <= 1440 or "accounts" not in sub):
@@ -79,5 +80,8 @@ def worker_command(profile, command):
         return command
     account = profile["subscription"].get("account")
     return [sys.executable, str(Path(__file__).with_name("subscription_transport.py")),
-            *(["--account=" + account] if account else []), *(["--pooled"] if profile["subscription"].get("pooled") else []),
+            *(["--account=" + account] if account else []),
+            *(["--pooled"] + (["--cooldown=" + str(profile["subscription"]["cooldown_minutes"])]
+                              if "cooldown_minutes" in profile["subscription"] else [])
+              if profile["subscription"].get("pooled") else []),
             profile["subscription"]["provider"], profile["model"], *command]

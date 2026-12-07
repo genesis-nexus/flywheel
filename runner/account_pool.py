@@ -2,7 +2,11 @@
 
 One run uses one account at a time. An account that hits its plan limit (429) rests for the cooldown, and one whose
 sign-in is rejected (401, 403) stays out until someone clears it. State is a private JSON file shared by every worker
-process on the host, under an exclusive file lock.
+process on the host, under an exclusive file lock. An unreadable or malformed state file stops the pool: it is never
+replaced by an empty one, because that would make leased and rejected accounts look free.
+
+A lease belongs to the process that took it. It lasts while that process is alive, up to `lease_seconds` (the ceiling
+for a holder that never releases), and is dropped at once when the process is gone.
 """
 import contextlib
 import fcntl
@@ -13,7 +17,7 @@ import sys
 import time
 
 COOLDOWN_MINUTES = 45
-LEASE_SECONDS = 1500
+LEASE_SECONDS = 4 * 3600
 
 
 class AccountsUnavailable(RuntimeError):
@@ -34,15 +38,20 @@ class Pool:
         self.clock, self.sleep = clock, sleep
 
     @contextlib.contextmanager
-    def _state(self):
+    def _state(self, write=True):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(self.path.with_name(self.path.name + ".lock"), "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             try:
                 state = json.loads(self.path.read_text()) if self.path.exists() else {}
+                if not isinstance(state, dict) or not all(isinstance(v, dict) for v in state.values()):
+                    raise ValueError("unexpected shape")
             except ValueError:
-                state = {}
+                raise AccountsUnavailable(f"The account pool state {self.path} is unreadable. Check it or remove it, "
+                                          "then start the run again.") from None
             yield state
+            if not write:
+                return
             tmp = self.path.with_name(self.path.name + ".tmp")
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as handle:
@@ -56,11 +65,26 @@ class Pool:
     def _free(self, state, name, now, skip):
         entry = self._entry(state, name)
         lease = entry["lease"]
-        if lease and lease["at"] + self.lease_seconds <= now:
+        if lease and self._stale(lease, now):
             entry["lease"] = lease = None  # the run that held it is gone
         return name not in skip and not entry["needs_login"] and entry["until"] <= now and not lease
 
-    def acquire(self, lease, skip=()):
+    def _stale(self, lease, now):
+        """A lease is stale when its holder process is gone, or it has outlived the ceiling."""
+        if now - lease["at"] >= self.lease_seconds:
+            return True
+        pid = lease.get("pid")
+        if type(pid) is not int:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass  # exists, owned by someone else
+        return False
+
+    def acquire(self, lease, skip=(), pid=None):
         """Take the least-used free account for this lease id, or return None."""
         with self._state() as state:
             now = self.clock()
@@ -68,19 +92,25 @@ class Pool:
             if not free:
                 return None
             name = min(free, key=lambda n: (state[n]["uses"], self.names.index(n)))
-            state[name].update(lease=dict(id=lease, at=now), uses=state[name]["uses"] + 1)
+            state[name].update(lease=dict(id=lease, at=now, pid=os.getpid() if pid is None else pid), uses=state[name]["uses"] + 1)
             return name
 
-    def wait_for(self, state, now, skip):
-        """Seconds until some usable account frees up, or None when none ever will without help."""
-        waits = []
+    def outlook(self, state, now, skip):
+        """(usable, busy, rest_wait): accounts that could ever serve this run, whether one is held by a live run
+        (it can be released at any moment), and seconds until the first resting account returns."""
+        usable = busy = 0
+        rest_wait = None
         for n in self.names:
             entry = self._entry(state, n)
             if n in skip or entry["needs_login"]:
                 continue
+            usable += 1
             lease = entry["lease"]
-            waits.append(max(entry["until"] - now, lease["at"] + self.lease_seconds - now if lease else 0, 0))
-        return min(waits) if waits else None
+            if lease and not self._stale(lease, now):
+                busy += 1
+            elif entry["until"] > now:
+                rest_wait = entry["until"] - now if rest_wait is None else min(rest_wait, entry["until"] - now)
+        return usable, busy, rest_wait
 
     def describe(self, state, now):
         parts = []
@@ -96,19 +126,23 @@ class Pool:
 
     def acquire_wait(self, lease, skip=(), max_wait=480):
         """Wait up to max_wait seconds for an account. Raise AccountsUnavailable with the reason when none frees up."""
-        started = self.clock()
+        deadline = self.clock() + max_wait
         while True:
             name = self.acquire(lease, skip)
             if name:
                 return name
-            with self._state() as state:
+            with self._state(write=False) as state:
                 now = self.clock()
-                wait = self.wait_for(state, now, skip)
+                usable, busy, rest_wait = self.outlook(state, now, skip)
                 why = self.describe(state, now)
-            if wait is None or wait > max_wait - (now - started):
+            left = deadline - now
+            # A busy account can be released at any moment, so keep polling it until the deadline.
+            # Resting accounts only return at a known time: give up now if that is past the deadline.
+            hopeless = not usable or left <= 0 or (not busy and (rest_wait is None or rest_wait > left))
+            if hopeless:
                 raise AccountsUnavailable("No ChatGPT account is available: " + (why or "none configured")
                                           + ". The run can be started again once one is free.")
-            self.sleep(min(max(wait, 1), 10))
+            self.sleep(min(2 if busy else max(1, rest_wait), 10, max(left, 1)))
 
     def release(self, name, lease):
         with self._state() as state:
@@ -129,6 +163,11 @@ class Pool:
         with self._state() as state:
             return dict(self._entry(state, name))
 
+    def summary(self):
+        """One line about every account that is not simply free."""
+        with self._state(write=False) as state:
+            return self.describe(state, self.clock())
+
     def clear(self, name):
         with self._state() as state:
             self._entry(state, name).update(until=0, needs_login=False, reason="")
@@ -144,11 +183,14 @@ def for_profile(profile, **overrides):
 if __name__ == "__main__":
     usage = "usage: python -m runner.account_pool status | clear ACCOUNT"
     pool = Pool()
-    if sys.argv[1:2] == ["status"]:
-        with pool._state() as current:
-            print(json.dumps({k: {f: v for f, v in e.items() if f != "lease"} | {"busy": bool(e["lease"])}
-                              for k, e in current.items()}, indent=2))
-    elif sys.argv[1:2] == ["clear"] and len(sys.argv) == 3:
-        pool.clear(sys.argv[2])
-    else:
-        sys.exit(usage)
+    try:
+        if sys.argv[1:2] == ["status"]:
+            with pool._state(write=False) as current:
+                print(json.dumps({k: {f: v for f, v in e.items() if f != "lease"} | {"busy": bool(e.get("lease"))}
+                                  for k, e in current.items()}, indent=2))
+        elif sys.argv[1:2] == ["clear"] and len(sys.argv) == 3:
+            pool.clear(sys.argv[2])
+        else:
+            sys.exit(usage)
+    except AccountsUnavailable as exc:
+        sys.exit(str(exc))

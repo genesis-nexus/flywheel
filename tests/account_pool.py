@@ -118,6 +118,54 @@ class PoolState(unittest.TestCase):
         self.clock.now += account_pool.LEASE_SECONDS + 1
         self.assertEqual(self.pool.acquire("fresh"), "a1")
 
+    def test_a_live_holder_keeps_its_account_past_the_old_expiry_and_a_dead_one_loses_it(self):
+        self.pool.acquire("live")  # held by this process, which is alive
+        self.pool.acquire("l2"); self.pool.acquire("l3")
+        self.clock.now += 2 * 3600  # far beyond the previous 25 minute lease
+        self.assertIsNone(self.pool.acquire("late"))
+        dead = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead.wait()
+        self.pool.release("a1", "live")
+        self.assertEqual(self.pool.acquire("gone", pid=dead.pid), "a1")
+        self.assertEqual(self.pool.acquire("next"), "a1")  # the dead holder's lease is dropped immediately
+        self.clock.now += account_pool.LEASE_SECONDS + 1  # even a live holder has a ceiling
+        self.assertEqual(self.pool.acquire("after-ceiling"), "a2")
+
+    def test_waiting_picks_up_an_account_released_before_the_lease_would_expire(self):
+        for i in range(3):
+            self.pool.acquire(f"busy{i}")
+        releases = []
+
+        def sleep(seconds):
+            self.clock.sleep(seconds)
+            if not releases:
+                releases.append(self.clock.now)
+                self.pool.release("a2", "busy1")  # a worker finishes a moment later
+        pool = account_pool.Pool(SUB["accounts"], self.pool.path, clock=self.clock, sleep=sleep)
+        self.assertEqual(pool.acquire_wait("waiter", max_wait=480), "a2")
+        self.assertLess(releases[0] - 1000, 60)
+        # With nobody releasing, it waits the full time and then says every account is busy.
+        quiet = account_pool.Pool(SUB["accounts"], self.pool.path, clock=self.clock, sleep=self.clock.sleep)
+        before = self.clock.now
+        with self.assertRaisesRegex(account_pool.AccountsUnavailable, "busy with another run"):
+            quiet.acquire_wait("w2", max_wait=60)
+        self.assertGreaterEqual(self.clock.now - before, 59)
+
+    def test_unreadable_pool_state_fails_closed_and_is_not_overwritten(self):
+        self.pool.acquire("held")
+        for bad in ("{not json", "[]", '{"a1": 5}'):
+            self.pool.path.write_text(bad)
+            with self.assertRaisesRegex(account_pool.AccountsUnavailable, "unreadable"):
+                self.pool.acquire("x")
+            with self.assertRaises(account_pool.AccountsUnavailable):
+                self.pool.summary()
+            with self.assertRaises(account_pool.AccountsUnavailable):
+                self.pool.acquire_wait("y", max_wait=5)
+            self.assertEqual(self.pool.path.read_text(), bad)  # evidence kept, nothing reset
+        status = subprocess.run([sys.executable, "-m", "runner.account_pool", "status"], cwd=ROOT, capture_output=True, text=True,
+                                env=dict(os.environ, HOME=str(self.pool.path.parent.parent)))
+        self.assertEqual(self.pool.path.read_text(), '{"a1": 5}')  # even the status command leaves the file alone
+
     def test_cooldown_skips_an_account_then_returns_it(self):
         self.pool.rest("a1", 429)
         self.assertEqual(self.pool.acquire("r1"), "a2")
@@ -162,7 +210,8 @@ class Profiles(unittest.TestCase):
         subscriptions.configure(ok)
         self.assertEqual(ok["base_url"], "subscription://chatgpt")
         for bad in (dict(accounts=[]), dict(accounts=["A"]), dict(accounts=["a", "a"]), dict(accounts="a1"),
-                    dict(account="a1"), dict(provider="copilot"), dict(cooldown_minutes=-1), dict(unknown=1)):
+                    dict(account="a1"), dict(provider="copilot"), dict(cooldown_minutes=-1), dict(unknown=1),
+                    dict(accounts=[{}]), dict(accounts=[None, "a1"]), dict(accounts=[["a1"]]), dict(accounts=["a1", 3])):
             with self.assertRaises(ValueError, msg=bad):
                 subscriptions.configure(dict(subscription={**SUB, **bad}))
         with self.assertRaises(ValueError):  # a cooldown without accounts means nothing
@@ -226,6 +275,26 @@ class Production(unittest.TestCase):
             hermes_coding.coding_artifact(self.profile, dict(lease_id="lease-2"))
         self.assertEqual(seen[2:], ["a3"])  # the least-used free account, with a1 resting
 
+    def test_the_profiles_cooldown_reaches_the_transport(self):
+        self.bridges["a1"].status = 429
+        profile = dict(self.profile, subscription=dict(SUB, cooldown_minutes=5))
+        seen = []
+
+        def run(prof, job, session=None, metrics=None):
+            account = prof["subscription"]["account"]
+            seen.append(account)
+            self.assertEqual(prof["subscription"]["cooldown_minutes"], 5)
+            code, _ = subprocess.run(subscriptions.worker_command(prof, [sys.executable, "-c", CHILD]), input=b"{}",
+                                     capture_output=True, env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=30).returncode, None
+            if code:
+                raise CodingError("subscription run failed")
+        import time
+        before = time.time()
+        with patch.object(hermes_coding, "_coding_artifact", side_effect=run):
+            hermes_coding.coding_artifact(profile, dict(lease_id="c1"))
+        rested = account_pool.for_profile(profile).get("a1")["until"] - before
+        self.assertTrue(290 < rested < 330, rested)  # five minutes, not the 45 minute default
+
     def test_a_rejected_sign_in_retries_and_stays_out(self):
         seen = []
         self.bridges["a1"].status = 401
@@ -250,7 +319,8 @@ class Production(unittest.TestCase):
             bridge.status = 429
         seen = []
         with patch.object(hermes_coding, "_coding_artifact", side_effect=self.fake_run(seen)):
-            with self.assertRaises(CodingError):
+            # The run that uses up the pool is told which accounts stopped and why, not only the last harness error.
+            with self.assertRaisesRegex(CodingError, "No ChatGPT account could finish this run: a1 resting.*a2 resting.*a3 resting"):
                 hermes_coding.coding_artifact(self.profile, dict(lease_id="l1"))
             self.assertEqual(seen, ["a1", "a2", "a3"])
             with self.assertRaisesRegex(CodingError, "No ChatGPT account is available.*resting"):
