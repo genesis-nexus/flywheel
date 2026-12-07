@@ -2,6 +2,7 @@
 import base64
 import hmac
 import json
+import logging
 import re
 import os
 import threading
@@ -18,6 +19,10 @@ from .files import extract
 from .providers import collect, digest, item, RemoteError
 from .board import cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
+
+
+PAUSE_FILE = Path(__file__).resolve().parents[1] / ".flywheel" / "PAUSE"
+logger = logging.getLogger(__name__)
 
 
 class Intake:
@@ -205,6 +210,9 @@ class Intake:
             for d in pending:
                 if not d["enabled"]:
                     continue
+                if os.environ.get("FLYWHEEL_PAUSE") == "1" or PAUSE_FILE.exists():
+                    logger.warning("Intake dispatch paused; skipping new launches")
+                    return
                 try:
                     s = json.loads(d["spec"])
                     u = next(x for x in self.users if x["id"]==d["owner"] and x["role"] in ("editor","admin"))
