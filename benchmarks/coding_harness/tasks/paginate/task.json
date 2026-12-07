@@ -1,0 +1,5 @@
+{
+  "id": "paginate",
+  "title": "Fix 1-based pagination helpers",
+  "instruction": "The helpers in pager.py are wrong. Fix them so that: pages are 1-based; paginate(items, page, per_page) returns that page's items as a list (an empty list for a page past the end); page_count(total, per_page) counts a final partial page; page < 1 or per_page < 1 raises ValueError in both functions. Keep the function names and signatures. Do not add dependencies."
+}

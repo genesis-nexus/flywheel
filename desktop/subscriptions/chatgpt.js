@@ -183,4 +183,4 @@ async function connect(ctx, openBrowser) {
     return completed(res.body);
   }};
 }
-module.exports = {connect, identity, responsesInput, completed, credential};
+module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope};

@@ -1,0 +1,756 @@
+"""Harness adapters, the metering guest and the benchmark runner.
+
+The guest tests run a fake harness (a Python script) against a scripted OpenAI-compatible server, so
+they need no container engine and no real harness. The mini-swe-agent end-to-end test needs
+`pip install mini-swe-agent` and skips without it. Real harness installs, containers and real
+subscription runs are not covered here.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import queue
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import unittest.mock
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from benchmarks.coding_harness import bench
+from runner import harnesses
+from runner.hermes_coding import CodingError, coding_artifact, validate_profile
+from tests.mini_swe_agent import PATCH, base_profile
+
+# The guest runs `python -I`, which ignores user site packages, so probe the same way.
+HAVE_MINI = subprocess.run([sys.executable, "-I", "-c", "import minisweagent"], capture_output=True).returncode == 0
+
+GUEST = (ROOT / "runner" / "harness_guest.py").read_text()
+CONTEXT = json.dumps(dict(instruction="Fix it", brief="the brief", feedback="", previous=None, followups=["hurry"])).encode()
+# A harness that reads the task from argv or stdin, makes two model calls and edits a file.
+FAKE = r'''
+import json, os, sys, urllib.request
+base = os.environ["FAKE_BASE"]
+task = sys.stdin.read() if "--stdin" in sys.argv else sys.argv[-1]
+for i in range(2):
+    req = urllib.request.Request(base + "/chat/completions", json.dumps({"model": os.environ["FAKE_MODEL"], "messages": [{"role": "user", "content": task}]}).encode(),
+                                 {"Content-Type": "application/json"})
+    urllib.request.urlopen(req).read()
+open("value", "w").write("after\n")
+print(json.dumps({"type": "result", "usage": {"cost_usd": 0.5}}))
+print("task-seen:" + ("hurry" in task and "the brief" in task).__str__())
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+'''
+
+
+class Model(BaseHTTPRequestHandler):
+    seen = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).seen.append((self.path, self.headers.get("Authorization"), body))
+        data = json.dumps({"id": "x", "choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 7,
+                           "prompt_tokens_details": {"cached_tokens": 40}}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+def read_frame(proc, timeout=30):
+    """Read one transport frame, failing (and killing the process) instead of hanging."""
+    lines = queue.Queue()
+    threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True).start()
+    try:
+        return json.loads(lines.get(timeout=timeout))
+    except queue.Empty:
+        proc.kill()
+        proc.wait()
+        raise AssertionError("no transport frame within %ss" % timeout)
+
+
+class GuestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        (self.root / "fake.py").write_text(FAKE)
+        Model.seen = []
+        self.server = HTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def spec(self, **extra):
+        spec = dict(argv=[sys.executable, str(self.root / "fake.py"), "{task}"], env={"FAKE_BASE": "{base_url}", "FAKE_MODEL": "{model}"},
+                    model="m-1", timeout=30, cwd=str(self.work), upstream=f"http://127.0.0.1:{self.server.server_port}/v1")
+        spec.update(extra)
+        return spec
+
+    def direct(self, spec, **env):
+        run = subprocess.run([sys.executable, "-I", "-c", GUEST, "direct", json.dumps(spec)], input=CONTEXT, capture_output=True,
+                             env=dict(os.environ, HOME=str(self.root), OPENAI_API_KEY="sk-real", **env), timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr.decode()[-1500:])
+        return run.stdout
+
+
+
+class GuestTests(GuestBase):
+    def test_direct_mode_meters_and_forwards_with_the_real_key(self):
+        result = harnesses.parse(self.direct(self.spec()))
+        self.assertEqual(result["exit_code"], 0)
+        self.assertFalse(result["timed_out"])
+        self.assertEqual(result["meter"], dict(requests=2, errors=0, prompt_tokens=200, completion_tokens=14, cached_tokens=80,
+                                               model_seconds=result["meter"]["model_seconds"], statuses={}))
+        self.assertEqual((self.work / "value").read_text(), "after\n")
+        self.assertEqual(Model.seen[0][0], "/v1/chat/completions")
+        self.assertEqual(Model.seen[0][1], "Bearer sk-real")
+        self.assertIn("task-seen:True", result["tail"])
+        self.assertEqual(harnesses.outcome("pi", result), "submitted")
+        self.assertEqual(harnesses.reported("pi", result), {"cost_usd": 0.5})
+
+    def test_stdin_task_files_and_placeholders(self):
+        spec = self.spec(argv=[sys.executable, str(self.root / "fake.py"), "--stdin"], stdin="task",
+                         files={"{home}/cfg/x.json": '{"u": "{base_url}", "o": "{origin}"}'}, env={"FAKE_BASE": "{base_url}", "FAKE_MODEL": "{model}", "CFG": "{home}/cfg/x.json"})
+        result = harnesses.parse(self.direct(spec))
+        self.assertIn("task-seen:True", result["tail"])
+        written = json.loads(next(self.root.glob("fw-home-*/cfg/x.json")).read_text())
+        self.assertTrue(written["u"].startswith("http://127.0.0.1:") and written["u"].endswith("/v1"))
+        self.assertEqual(written["o"] + "/v1", written["u"])
+
+    def test_nonzero_exit_timeout_and_missing_binary(self):
+        failed = harnesses.parse(self.direct(self.spec(), FAKE_EXIT="3"))
+        self.assertEqual((failed["exit_code"], harnesses.outcome("pi", failed)), (3, "failed"))
+        (self.root / "slow.py").write_text("import time\ntime.sleep(60)\n")
+        slow = harnesses.parse(self.direct(self.spec(argv=[sys.executable, str(self.root / "slow.py")], timeout=1)))
+        self.assertTrue(slow["timed_out"])
+        self.assertEqual(harnesses.outcome("pi", slow), "incomplete")
+        missing = harnesses.parse(self.direct(self.spec(argv=["definitely-not-installed"])))
+        self.assertEqual((missing["exit_code"], harnesses.outcome("pi", missing)), (127, "failed"))
+
+    def test_rejected_credential_counts_as_failed_request(self):
+        class Reject(Model):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(401)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+        server = HTTPServer(("127.0.0.1", 0), Reject)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        result = harnesses.parse(self.direct(self.spec(upstream=f"http://127.0.0.1:{server.server_port}/v1")))
+        self.assertEqual((result["meter"]["requests"], result["meter"]["errors"], result["meter"]["prompt_tokens"]), (1, 1, 0))
+
+    def test_subscription_mode_uses_transport_frames_and_never_sees_a_network(self):
+        spec = self.spec()
+        spec.pop("upstream")
+        proc = subprocess.Popen([sys.executable, "-I", "-c", GUEST, "subscription", json.dumps(spec)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, env=dict(os.environ, HOME=str(self.root)))
+        proc.stdin.write(base64.b64encode(CONTEXT) + b"\n")
+        proc.stdin.flush()
+        completions = 0
+        while True:
+            frame = read_frame(proc)
+            data = base64.b64decode(frame["data"])
+            if frame["kind"] == "result":
+                break
+            self.assertEqual(json.loads(data)["model"], "m-1")
+            completions += 1
+            answer = json.dumps({"usage": {"prompt_tokens": 10, "completion_tokens": 2}}).encode()
+            proc.stdin.write(json.dumps(dict(status=200, mime="application/json", data=base64.b64encode(answer).decode())).encode() + b"\n")
+            proc.stdin.flush()
+        proc.wait(timeout=30)
+        result = harnesses.parse(data)
+        self.assertEqual(completions, 2)
+        self.assertEqual((result["meter"]["prompt_tokens"], result["meter"]["completion_tokens"]), (20, 4))
+        self.assertEqual(Model.seen, [])  # the scripted server was never contacted
+
+    def test_unanswered_transport_still_ends_with_a_timeout_result(self):
+        # The host never answers the first completion. The harness is killed at the limit, and the guest must
+        # still emit its result frame rather than wait on the stuck request.
+        spec = self.spec(timeout=2)
+        spec.pop("upstream")
+        proc = subprocess.Popen([sys.executable, "-I", "-c", GUEST, "subscription", json.dumps(spec)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, env=dict(os.environ, HOME=str(self.root)))
+        self.addCleanup(proc.kill)
+        proc.stdin.write(base64.b64encode(CONTEXT) + b"\n")
+        proc.stdin.flush()
+        started = time.monotonic()
+        self.assertEqual(read_frame(proc, 20)["kind"], "completion")
+        frame = read_frame(proc, 20)
+        self.assertEqual(frame["kind"], "result")
+        self.assertLess(time.monotonic() - started, 20)
+        result = harnesses.parse(base64.b64decode(frame["data"]))
+        self.assertTrue(result["timed_out"])
+        self.assertEqual(harnesses.outcome("pi", result), "incomplete")
+
+    def test_chunk_sizes_are_bounded_before_reading(self):
+        import runner.harness_guest as guest
+        server = guest.ThreadingHTTPServer(("127.0.0.1", 0), guest.make_handler("direct", dict(model="m-1", upstream="http://127.0.0.1:9/v1")))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for size in (b"-1", b"ffffffff", b"200001"):
+            with self.subTest(size=size), socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as conn:
+                conn.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + size + b"\r\nabc")
+                # The connection stays open: a handler that tries to read the chunk would wait for more bytes.
+                self.assertIn(b" 400 ", conn.recv(200))
+
+    @unittest.skipUnless(HAVE_MINI, "requires mini-swe-agent")
+    def test_mini_swe_agent_runs_through_the_guest(self):
+        class Scripted(Model):
+            n = 0
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                type(self).n += 1
+                command = "printf 'after\\n' > value" if self.n == 1 else "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                reply = {"id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
+                         "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": "s", "tool_calls": [
+                             {"id": "c%d" % self.n, "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}}],
+                         "usage": {"prompt_tokens": 50, "completion_tokens": 5}}
+                data = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        server = HTTPServer(("127.0.0.1", 0), Scripted)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.work / "value").write_text("before\n")
+        profile = validate_profile(base_profile(self.root), self.root)
+        entry, args = harnesses.command(profile)
+        spec = json.loads(args[-1])
+        spec.update(upstream=f"http://127.0.0.1:{server.server_port}/v1", cwd=str(self.work))
+        spec["argv"][0] = sys.executable
+        spec["argv"][-1] = spec["argv"][-1].replace('"base_url"', '"cwd": "%s", "base_url"' % self.work)
+        out = subprocess.run([sys.executable, "-I", "-c", GUEST, "direct", json.dumps(spec)], input=CONTEXT, capture_output=True,
+                             env=dict(os.environ, HOME=str(self.root), MSWEA_CONFIGURED="true", MSWEA_COST_TRACKING="ignore_errors"), timeout=120)
+        result = harnesses.parse(out.stdout)
+        self.assertIsNotNone(result, out.stderr.decode()[-1500:])
+        self.assertEqual(harnesses.outcome("mini-swe-agent", result), "submitted", (result, out.stderr.decode()[-800:]))
+        self.assertEqual(result["meter"]["requests"], 2)
+        self.assertEqual(result["meter"]["prompt_tokens"], 100)
+        self.assertEqual((self.work / "value").read_text(), "after\n")
+
+
+class AdapterTests(unittest.TestCase):
+    def profile(self, agent, **extra):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return validate_profile(base_profile(root, **{**extra}) | {"agent": agent}, root)
+
+    def test_every_harness_has_a_loopback_only_chat_completions_adapter(self):
+        for name in harnesses.NAMES:
+            p = self.profile(name, metered=True)
+            entry, args = harnesses.command(p)
+            spec = json.loads(args[-1])
+            self.assertEqual((entry, args[:2], args[-2]), ("python3", ["-I", "-c"], "direct"), name)
+            self.assertIn("{base_url}", json.dumps(spec), name)
+            self.assertEqual(spec["upstream"], "http://models/v1")
+            self.assertNotIn("http://models", json.dumps({k: v for k, v in spec.items() if k != "upstream"}), name)
+            self.assertLess(spec["timeout"], harnesses.STAGE_SECONDS)
+
+    def test_subscription_profile_selects_frame_mode_for_every_harness(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        for name in harnesses.NAMES:
+            raw = {k: v for k, v in base_profile(root).items() if k not in ("network", "base_url")}
+            raw.update(agent=name, subscription={"provider": "chatgpt", "owner": "me"})
+            p = validate_profile(raw, root)
+            entry, args = harnesses.command(p)
+            self.assertEqual(args[-2], "subscription", name)
+            self.assertEqual(p["network"], "none")
+            self.assertNotIn("upstream", json.loads(args[-1]))
+
+    def test_profile_validation(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        base = base_profile(root)
+        for bad in (dict(agent="aider"), dict(harness_timeout_seconds=600), dict(harness_timeout_seconds=10),
+                    dict(metered="yes"), dict(model="has space"), dict(agent="mini-swe-agent", harness_timeout_seconds=100)):
+            with self.assertRaises(CodingError, msg=bad):
+                validate_profile({**base, **bad}, root)
+        for name in harnesses.NAMES:
+            self.assertEqual(validate_profile({**base, "agent": name}, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
+
+    def test_reported_usage_and_outcomes(self):
+        tail = '{"type":"session"}\n{"type":"result","status":"ok","usage":{"input":5,"output":2,"cost_usd":0.01}}'
+        result = dict(exit_code=0, timed_out=False, error="", tail=tail, meter={})
+        self.assertEqual(harnesses.reported("freehand", result)["cost_usd"], 0.01)
+        self.assertIsNone(harnesses.reported("goose", dict(result, tail="plain text")))
+        self.assertEqual(harnesses.outcome("goose", dict(result, exit_code=1)), "failed")
+        self.assertEqual(harnesses.outcome("goose", dict(result, error="OSError")), "failed")
+        mini = dict(result, tail='FLYWHEEL_MINI_RESULT {"exit_status":"Submitted"}\n')
+        self.assertEqual(harnesses.outcome("mini-swe-agent", mini), "submitted")
+        self.assertEqual(harnesses.outcome("mini-swe-agent", dict(mini, timed_out=True)), "incomplete")
+        self.assertIsNone(harnesses.parse(b"nothing\n"))
+        self.assertIsNone(harnesses.parse(b"FLYWHEEL_HARNESS_RESULT {bad\n"))
+
+
+# A scripted ACP agent: JSON-RPC over stdio. It makes two model calls through the metered endpoint, edits a file,
+# asks permission for one path inside the work directory and one outside it, and reports what the client answered.
+ACP_AGENT = r'''
+import json, os, sys, urllib.request
+def send(m): sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **m)) + "\n"); sys.stdout.flush()
+def read(): return json.loads(sys.stdin.readline())
+answers = []
+def ask(ident, path, kind="edit"):
+    send(dict(id=ident, method="session/request_permission", params=dict(sessionId="s1", toolCall=dict(toolCallId="t%d" % ident, kind=kind, title="touch " + path, locations=[dict(path=path)]),
+         options=[dict(optionId="yes", name="Allow", kind="allow_once"), dict(optionId="no", name="Reject", kind="reject_once")])))
+    while True:
+        m = read()
+        if m.get("id") == ident and "method" not in m:
+            return m["result"]["outcome"].get("optionId")
+while True:
+    line = sys.stdin.readline()
+    if not line: break
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        sys.stdout.write("starting up...\n")  # stray non-protocol output must be ignored
+        send(dict(id=m["id"], result=dict(protocolVersion=int(os.environ.get("ACP_VERSION", "1")), agentCapabilities={}, authMethods=[])))
+    elif m.get("method") == "session/new":
+        assert m["params"]["cwd"] == os.getcwd() and m["params"]["mcpServers"] == []
+        send(dict(id=m["id"], result=dict(sessionId="s1")))
+    elif m.get("method") == "session/prompt":
+        text = m["params"]["prompt"][0]["text"]
+        if os.environ.get("ACP_HANG"):
+            import time; time.sleep(60)
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="agent_thought_chunk", content=dict(type="text", text="thinking")))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call", toolCallId="t1", title="Edit value", kind="edit", status="pending", locations=[dict(path="value")]))))
+        inside = ask(100, os.path.join(os.getcwd(), "value"))
+        outside = ask(101, "/etc/passwd", "read")
+        fetch = ask(102, "value", "fetch")
+        for _ in range(2):
+            req = urllib.request.Request(os.environ["FAKE_BASE"] + "/chat/completions", json.dumps(dict(model="m-1", messages=[dict(role="user", content=text)])).encode(), {"Content-Type": "application/json"})
+            urllib.request.urlopen(req).read()
+        if inside == "yes":
+            open("value", "w").write("after\n")
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call_update", toolCallId="t1", status="completed"))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="usage_update", used=250, size=1000, cost=dict(amount=0.02, currency="USD")))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="decisions %s/%s/%s task-seen:%s" % (inside, outside, fetch, "hurry" in text))))))
+        send(dict(id=m["id"], result=dict(stopReason=os.environ.get("ACP_STOP", "end_turn"))))
+'''
+
+
+class AcpTests(GuestBase):
+    def spec(self, **extra):
+        (self.root / "acp_agent.py").write_text(ACP_AGENT)
+        spec = super().spec(argv=[sys.executable, str(self.root / "acp_agent.py")], driver="acp")
+        spec.update(extra)
+        return spec
+
+    def test_policy_units(self):
+        from runner.harness_guest import permission_decision
+        roots = ["/work", "/tmp"]
+        opts = [dict(optionId="a", kind="allow_once"), dict(optionId="r", kind="reject_once")]
+        call = lambda **c: dict(toolCall=c, options=opts)
+        self.assertEqual(permission_decision(call(kind="edit", locations=[dict(path="/work/x.py")]), roots, "/work")[:2], ("a", True))
+        self.assertEqual(permission_decision(call(kind="edit", locations=[dict(path="src/x.py")]), roots, "/work")[:2], ("a", True))
+        self.assertEqual(permission_decision(call(kind="edit", locations=[dict(path="/work/../etc/x")]), roots, "/work")[:2], ("r", False))
+        self.assertEqual(permission_decision(call(kind="read", rawInput=dict(file_path="/root/.ssh/id")), roots, "/work")[:2], ("r", False))
+        self.assertEqual(permission_decision(call(kind="fetch"), roots, "/work")[:2], ("r", False))
+        self.assertEqual(permission_decision(call(kind="execute", rawInput=dict(command="ls")), roots, "/work")[:2], ("a", True))
+        self.assertEqual(permission_decision(call(kind="fetch")|{"options": [dict(optionId="a", kind="allow_once")]}, roots, "/work")[0], None)
+        # Only a one-shot approval is ever granted, never a persistent one.
+        always = [dict(optionId="always", kind="allow_always"), dict(optionId="r", kind="reject_once")]
+        self.assertEqual(permission_decision(dict(toolCall=dict(kind="edit", locations=[dict(path="/work/x")]), options=always), roots, "/work")[:2], (None, False))
+        both = [dict(optionId="always", kind="allow_always"), dict(optionId="once", kind="allow_once")]
+        self.assertEqual(permission_decision(dict(toolCall=dict(kind="edit", locations=[dict(path="/work/x")]), options=both), roots, "/work")[:2], ("once", True))
+
+    def test_session_drives_agent_applies_policy_and_records_updates(self):
+        result = harnesses.parse(self.direct(self.spec()))
+        acp = result["acp"]
+        self.assertEqual((result["exit_code"], acp["protocol"], acp["stop_reason"]), (0, 1, "end_turn"))
+        self.assertEqual(harnesses.outcome("opencode", result), "submitted")
+        self.assertEqual((acp["permissions_allowed"], acp["permissions_denied"]), (1, 2))
+        self.assertEqual({d["kind"] for d in acp["denied"]}, {"read", "fetch"})
+        self.assertEqual(acp["tool_calls"], 1)
+        self.assertEqual(acp["calls"][0]["status"], "completed")
+        self.assertEqual(acp["calls"][0]["paths"], ["value"])
+        self.assertEqual(acp["updates"]["usage_update"], 1)
+        self.assertEqual(acp["usage"]["cost"], dict(amount=0.02, currency="USD"))
+        self.assertIn("decisions yes/no/no task-seen:True", acp["final_message"])
+        self.assertEqual(acp["thought_chars"], 8)
+        self.assertEqual(result["meter"]["requests"], 2)  # the loopback meter still counts the model calls
+        self.assertEqual(result["meter"]["prompt_tokens"], 200)
+        self.assertEqual((self.work / "value").read_text(), "after\n")
+        self.assertEqual(harnesses.reported("opencode", result)["cost_usd"], 0.02)
+        self.assertIn("ACP v1: stop end_turn, tool calls 1, permissions allowed 1 / denied 2", harnesses.evidence("opencode", result))
+
+    def test_stop_reasons_version_mismatch_and_timeout(self):
+        for stop, want in (("max_tokens", "incomplete"), ("max_turn_requests", "incomplete"), ("refusal", "failed"), ("cancelled", "failed")):
+            result = harnesses.parse(self.direct(self.spec(), ACP_STOP=stop))
+            self.assertEqual(harnesses.outcome("goose", result), want, stop)
+        bad = harnesses.parse(self.direct(self.spec(), ACP_VERSION="2"))
+        self.assertIn("ACP version 2", bad["error"])
+        self.assertEqual(harnesses.outcome("goose", bad), "failed")
+        slow = harnesses.parse(self.direct(self.spec(timeout=2), ACP_HANG="1"))
+        self.assertTrue(slow["timed_out"])
+        self.assertEqual(harnesses.outcome("goose", slow), "incomplete")
+        missing = harnesses.parse(self.direct(self.spec(argv=["no-such-acp-agent"])))
+        self.assertEqual(harnesses.outcome("goose", missing), "failed")
+
+    def test_a_silent_agent_cannot_block_the_session_past_its_deadline(self):
+        from runner.harness_guest import Acp
+        child = subprocess.Popen(["sleep", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        client = Acp(child, "/work", ["/work"])
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            client.request("session/prompt", dict(text="x" * 4_000_000), time.monotonic() + 1)
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_summary_stays_bounded(self):
+        from runner.harness_guest import Acp, ACP_SUMMARY_BYTES
+        client = Acp.__new__(Acp)
+        client.calls = {"c%d" % i: dict(kind="edit", status="completed", title="t" * 100, paths=["p" * 120] * 3) for i in range(500)}
+        client.permissions, client.counts, client.usage = [], {}, None
+        client.message_tail, client.thought_chars, client.stop_reason = "", 0, "end_turn"
+        self.assertLessEqual(len(json.dumps(client.summary())), ACP_SUMMARY_BYTES)
+
+
+class AcpAdapterTests(unittest.TestCase):
+    def profile(self, agent, driver, **extra):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return validate_profile({**base_profile(root), "agent": agent, "driver": driver, **extra}, root)
+
+    def test_acp_command_per_harness(self):
+        for name, argv in harnesses.ACP_COMMANDS.items():
+            spec = json.loads(harnesses.command(self.profile(name, "acp"))[1][-1])
+            self.assertEqual((spec["driver"], spec["argv"], spec["stdin"]), ("acp", argv, None), name)
+            self.assertIn("{base_url}", json.dumps(spec), name)
+        spec = json.loads(harnesses.command(self.profile("pi", "acp"))[1][-1])
+        self.assertIn("flywheel", spec["files"]["{home}/pi/settings.json"])
+        self.assertTrue(harnesses.uses_guest(self.profile("hermes", "acp")))
+        self.assertNotIn("driver", json.loads(harnesses.command(self.profile("pi", "native"))[1][-1]))
+
+    def test_acp_validation(self):
+        for name in ("mini-swe-agent", "freehand"):
+            with self.assertRaisesRegex(CodingError, "No ACP command"):
+                self.profile(name, "acp")
+        with self.assertRaisesRegex(CodingError, "native or acp"):
+            self.profile("pi", "rest")
+        self.assertEqual(self.profile("pi", "native")["driver"], "native")
+
+    def test_runner_records_acp_summary_and_labels_the_artifact(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        acp = dict(protocol=1, stop_reason="end_turn", updates={}, tool_calls=2, tool_call_statuses={}, permissions_allowed=2,
+                   permissions_denied=1, usage=None, thought_chars=0, final_message="", denied=[], calls=[])
+        out = "FLYWHEEL_HARNESS_RESULT " + json.dumps(dict(exit_code=0, timed_out=False, error="", wall_seconds=4, acp=acp,
+              meter=dict(requests=1, errors=0, prompt_tokens=5, completion_tokens=1, cached_tokens=0, model_seconds=1))) + "\n"
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport sys\na=sys.argv[1:]\nif a[0]!='run': sys.exit(0)\n"
+                                        "stage=a[a.index('--name')+1].rsplit('-',1)[1]\nif stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\n" % (out, PATCH))
+        (bin_dir / "docker").chmod(0o755)
+        profile = validate_profile({**base_profile(root), "agent": "goose", "driver": "acp"}, root)
+        metrics = {}
+        with patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"]):
+            artifact = coding_artifact(profile, dict(instruction="x", brief="", feedback="", previous=None), metrics=metrics)
+        self.assertTrue(artifact["tests_passed"])
+        self.assertIn("goose (ACP) patch", artifact["label"])
+        self.assertEqual(metrics["acp"]["tool_calls"], 2)
+        self.assertIn("permissions allowed 2 / denied 1", artifact["body"])
+
+
+class RunnerTests(unittest.TestCase):
+    def run_artifact(self, agent, harness_exit=0, timed_out=False, patch_text=PATCH, agent_rc=0, **extra):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        out = ('{"type":"result","usage":{"cost_usd":0.2}}\nFLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(
+            exit_code=harness_exit, timed_out=timed_out, error="", wall_seconds=9.5,
+            meter=dict(requests=3, errors=0, prompt_tokens=300, completion_tokens=30, cached_tokens=0, model_seconds=2.0))) + "\n")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        calls = root / "calls.jsonl"
+        (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport json,sys\na=sys.argv[1:]\nopen(%r,'a').write(json.dumps(a)+'\\n')\n"
+                                        "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1]\n"
+                                        "if stage=='agent': sys.stdout.write(%r); sys.exit(%d)\nif stage=='diff': sys.stdout.write(%r)\n" % (str(calls), out, agent_rc, patch_text))
+        (bin_dir / "docker").chmod(0o755)
+        profile = validate_profile({**base_profile(root, **extra), "agent": agent, "metered": True}, root)
+        metrics = {}
+        job = dict(instruction="x", brief="b", feedback="", previous=None)
+        with patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], MODEL_KEY="k"):
+            try:
+                artifact = coding_artifact(profile, job, metrics=metrics)
+            except CodingError as exc:
+                return exc, metrics, [json.loads(l) for l in calls.read_text().splitlines()]
+        return artifact, metrics, [json.loads(l) for l in calls.read_text().splitlines()]
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+    def test_each_harness_runs_through_the_shared_path_and_fills_metrics(self):
+        for name in ("pi", "opencode", "freehand", "goose", "hermes"):
+            artifact, metrics, calls = self.run_artifact(name, key_env="MODEL_KEY")
+            self.assertTrue(artifact["tests_passed"], name)
+            self.assertIn(("Hermes" if name == "hermes" else name) + " patch", artifact["label"])
+            self.assertEqual(metrics["meter"]["prompt_tokens"], 300)
+            self.assertTrue(metrics["passed"] and metrics["patch_verified"])
+            self.assertEqual(metrics["patch_bytes"], len(PATCH))
+            agent = next(c for c in calls if c[0] == "run" and c[c.index("--name") + 1].endswith("-agent"))
+            self.assertEqual(agent[agent.index("--entrypoint") + 1], "python3")
+            self.assertIn("OPENAI_API_KEY", agent)
+            self.assertIn("Model calls: 3", artifact["body"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+    def test_limits_failures_and_caps(self):
+        artifact, metrics, _ = self.run_artifact("pi", timed_out=True, harness_exit=-15)
+        self.assertFalse(artifact["tests_passed"])
+        self.assertIn("agent stopped: time limit", artifact["label"])
+        self.assertTrue(metrics["patch_verified"] and not metrics["passed"] and metrics["timed_out"])
+        err, metrics, _ = self.run_artifact("goose", harness_exit=1)
+        self.assertRegex(str(err), "goose did not complete")
+        self.assertEqual(metrics["meter"]["requests"], 3)  # metrics survive a failed step
+        # A valid result line followed by a nonzero container exit is not a pass.
+        err, _, _ = self.run_artifact("pi", agent_rc=137)
+        self.assertRegex(str(err), "pi did not complete")
+        err, _, _ = self.run_artifact("pi", patch_text=PATCH + "+" + "x" * 25000 + "\n")
+        self.assertRegex(str(err), "larger than the 24,000-byte limit")
+        err, _, _ = self.run_artifact("pi", patch_text="")
+        self.assertRegex(str(err), "empty Git diff")
+
+
+class BenchTests(unittest.TestCase):
+    def test_starter_tasks_are_valid_offline(self):
+        self.assertEqual(bench.check_tasks(), [])
+        self.assertGreaterEqual(len(bench.load_tasks()), 4)
+
+    def test_materialize_is_deterministic_and_pinned(self):
+        task = bench.load_tasks(["paginate"])[0]
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            (_, one), (_, two) = bench.materialize(task, a), bench.materialize(task, b)
+        self.assertEqual(one, two)
+        self.assertRegex(one, r"^[0-9a-f]{40}$")
+
+    def test_config_validation_and_cost(self):
+        ok = dict(model="m", verifier_image="v", subscription=dict(provider="chatgpt", owner="o"))
+        self.assertEqual(bench.validate_config(ok), list(harnesses.NAMES))
+        self.assertEqual(bench.validate_config(dict(ok, harnesses=["pi", "pi@acp"])), ["pi", "pi@acp"])
+        with self.assertRaises(ValueError):
+            bench.validate_config(dict(ok, harnesses=["freehand@acp"]))
+        self.assertEqual(bench.build_profile(dict(ok, images={"pi@acp": "img"}), "pi@acp", dict(id="t"), "/c", "r")["hermes_image"], "img")
+        self.assertEqual(bench.build_profile(ok, "pi@acp", dict(id="t"), "/c", "r")["driver"], "acp")
+        for bad in (dict(ok, harnesses=["aider"]), dict(ok, base_url="http://x/v1"), dict(ok, repeats=0), dict(ok, extra=1),
+                    dict(ok, pricing={"input_per_mtok": -1}), {k: v for k, v in ok.items() if k != "model"}):
+            with self.assertRaises(ValueError, msg=bad):
+                bench.validate_config(bad)
+        meter = dict(prompt_tokens=1_000_000, cached_tokens=500_000, completion_tokens=100_000)
+        price = dict(input_per_mtok=2.0, cached_input_per_mtok=0.5, output_per_mtok=10.0)
+        self.assertEqual(bench.estimate_cost(meter, price), 2.25)
+        self.assertIsNone(bench.estimate_cost(meter, None))
+
+    def test_run_all_records_comparable_rows_and_resumes(self):
+        config = dict(model="m", verifier_image="v", subscription=dict(provider="chatgpt", owner="o"), harnesses=["pi", "goose"], repeats=2,
+                      pricing=dict(input_per_mtok=1.0, output_per_mtok=2.0))
+        calls = []
+
+        def fake(profile, job, metrics=None):
+            calls.append((profile["agent"], profile["repository"], profile["check"]))
+            self.assertEqual(profile["network"], "none")
+            self.assertTrue(profile["metered"])
+            win = profile["agent"] == "pi"
+            metrics.update(meter=dict(requests=2, errors=0, prompt_tokens=1000, completion_tokens=100, cached_tokens=0, model_seconds=1),
+                           passed=win, patch_verified=win, timed_out=False, agent_seconds=3.0, patch_bytes=120)
+            if not win:
+                raise CodingError("goose did not complete the coding step")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = bench.run_all(config, out, ["paginate", "slugify"], run=fake)
+            self.assertEqual(len(rows), 8)
+            self.assertEqual(len(calls), 8)
+            self.assertIn(("pi", "bench/slugify", "/opt/checks/slugify/run.sh"), calls)
+            summary = {s["harness"]: s for s in bench.summarize(rows)}
+            self.assertEqual((summary["pi"]["passed"], summary["goose"]["passed"], summary["goose"]["errors"]), (4, 0, 4))
+            self.assertEqual(summary["pi"]["est_cost_usd"], round(4 * (1000 + 200) / 1e6, 6))
+            self.assertIsNone(summary["goose"]["est_cost_per_pass_usd"])
+            md = (out / "results.md").read_text()
+            self.assertIn("| pi | 4/4 | 100% |", md)
+            self.assertIn("goose did not complete", md)
+            data = json.loads((out / "results.json").read_text())
+            self.assertEqual(len(data["runs"]), 8)
+            bench.run_all(config, out, ["paginate", "slugify"], run=fake)  # resume: nothing re-run
+            self.assertEqual(len(calls), 8)
+            # Resuming under another model must not reuse the old measurements.
+            with self.assertRaisesRegex(ValueError, "different model"):
+                bench.run_all(dict(config, model="other"), out, ["paginate", "slugify"], run=fake)
+            self.assertEqual(len(calls), 8)
+            # Cells this run does not cover are left alone, and a larger repeats count only adds cells.
+            more = bench.run_all(dict(config, repeats=3), out, ["paginate"], run=fake)
+            self.assertEqual(len(calls), 8 + 2)
+            self.assertEqual(len(more), 8 + 2)
+            # A fresh run empties both logs so a later resume sees one run only.
+            (out / "attempts.jsonl").write_text("{}\n")
+            bench.run_all(config, out, ["paginate"], resume=False, run=fake)
+            self.assertEqual(len((out / "runs.jsonl").read_text().splitlines()), 4)
+            self.assertFalse((out / "attempts.jsonl").exists())
+            self.assertEqual(len(bench.run_all(config, out, ["paginate"], run=fake)), 4)
+
+    def test_unknown_usage_is_not_reported_as_zero(self):
+        config = dict(model="m", verifier_image="v", base_url="http://x", harnesses=["pi"], pricing=dict(input_per_mtok=1.0, output_per_mtok=2.0))
+
+        def fake(profile, job, metrics=None):
+            raise CodingError("pi did not start")  # no meter was ever reported
+        with tempfile.TemporaryDirectory() as tmp:
+            row = bench.run_all(config, Path(tmp), ["paginate"], run=fake)[0]
+            for key in ("prompt_tokens", "completion_tokens", "requests", "est_cost_usd", "model_seconds"):
+                self.assertIsNone(row[key], key)
+            self.assertFalse(row["tokens_metered"])
+            summary = bench.summarize([row])[0]
+            self.assertEqual((summary["unmetered_runs"], summary["est_cost_usd"]), (1, None))
+            self.assertIn("n/a", bench.markdown([row], config))
+
+
+class AccountPoolTests(unittest.TestCase):
+    SUB = dict(provider="chatgpt", owner="o", accounts=["a1", "a2", "a3"], cooldown_minutes=30, max_wait_minutes=10)
+
+    def pool(self, tmp, clock, sleeps=None, rows=()):
+        sleep = (lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s))) if sleeps is not None else None
+        return bench.AccountPool(self.SUB, Path(tmp) / "accounts.json", rows, clock=lambda: clock[0], sleep=sleep)
+
+    def test_spreads_each_harness_evenly_and_rests_a_limited_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = [1000.0]
+            pool = self.pool(tmp, clock)
+            order = [pool.acquire("pi") for _ in range(4)] + [pool.acquire("goose")]
+            self.assertEqual(sorted(order[:3]), ["a1", "a2", "a3"])
+            self.assertTrue(pool.report("a1", dict(passed=False, statuses={"429": 2})))
+            self.assertNotIn("a1", pool.available())
+            clock[0] += 31 * 60
+            self.assertIn("a1", pool.available())
+            self.assertFalse(pool.report("a2", dict(passed=True, statuses={"429": 1})))
+            self.assertFalse(pool.report("a2", dict(passed=False, statuses={"500": 1})))
+            # a restart keeps the cooldown
+            pool.report("a3", dict(passed=False, statuses={"429": 1}))
+            again = self.pool(tmp, clock)
+            self.assertNotIn("a3", again.available())
+
+    def test_sign_in_rejection_waits_for_a_person_and_all_resting_raises_or_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock, sleeps = [0.0], []
+            pool = self.pool(tmp, clock, sleeps)
+            pool.report("a1", dict(passed=False, statuses={"401": 1}))
+            self.assertTrue(pool.state["a1"]["needs_login"])
+            pool.report("a2", dict(passed=False, statuses={"429": 1}))
+            self.assertEqual(pool.acquire("pi"), "a3")
+            pool.report("a3", dict(passed=False, statuses={"429": 1}))
+            with self.assertRaises(bench.PoolExhausted):  # rests 30 minutes, the limit is 10
+                pool.acquire("pi")
+            pool.max_wait = 3600
+            self.assertIn(pool.acquire("pi"), ("a2", "a3"))
+            self.assertEqual(len(sleeps), 1)
+            for n in ("a2", "a3"):
+                pool.report(n, dict(passed=False, statuses={"403": 1}))
+            with self.assertRaises(bench.PoolExhausted):
+                pool.acquire("pi")
+
+    def test_run_all_retries_a_limited_run_on_another_account_and_records_the_account(self):
+        config = dict(model="m", verifier_image="v", subscription=self.SUB, harnesses=["pi"], repeats=1)
+        seen = []
+
+        def fake(profile, job, metrics=None):
+            account = profile["subscription"]["account"]
+            seen.append(account)
+            self.assertEqual(set(profile["subscription"]), {"provider", "owner", "account"})
+            limited = account == "a1"
+            metrics.update(meter=dict(requests=1, errors=int(limited), prompt_tokens=1, completion_tokens=1, cached_tokens=0,
+                                      model_seconds=1, statuses={"429": 1} if limited else {}),
+                           passed=not limited, patch_verified=not limited, timed_out=False, agent_seconds=1.0, patch_bytes=1)
+            if limited:
+                raise CodingError("pi subscription run failed")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = bench.run_all(config, out, ["paginate", "slugify"], run=fake)
+            self.assertEqual(seen, ["a1", "a2", "a3"])  # a1 limited once, then rested for the second task
+            self.assertEqual([r["account"] for r in rows], ["a2", "a3"])
+            self.assertTrue(all(r["passed"] for r in rows))
+            self.assertEqual(rows[0]["accounts_tried"], ["a1", "a2"])
+            self.assertEqual(len((out / "attempts.jsonl").read_text().splitlines()), 1)
+            self.assertTrue(json.loads((out / "accounts.json").read_text())["a1"]["until"] > 0)
+
+    def test_a_single_account_that_is_stopped_leaves_the_cell_retryable(self):
+        sub = dict(provider="chatgpt", owner="o", accounts=["a1"], cooldown_minutes=1, max_wait_minutes=0)
+        config = dict(model="m", verifier_image="v", subscription=sub, harnesses=["pi"], repeats=1)
+
+        def limited(profile, job, metrics=None):
+            metrics.update(meter=dict(requests=1, errors=1, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1,
+                                      statuses={"429": 1}), passed=False, patch_verified=False, timed_out=False)
+            raise CodingError("pi subscription run failed")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with self.assertRaises(bench.PoolExhausted):
+                bench.run_all(config, out, ["paginate"], run=limited)
+            self.assertFalse((out / "runs.jsonl").exists())  # the rejection was not scored
+            self.assertEqual(len((out / "attempts.jsonl").read_text().splitlines()), 1)
+
+            def fine(profile, job, metrics=None):
+                metrics.update(meter=dict(requests=1, errors=0, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1),
+                               passed=True, patch_verified=True, timed_out=False)
+            state = json.loads((out / "accounts.json").read_text())
+            state["a1"]["until"] = 0
+            (out / "accounts.json").write_text(json.dumps(state))
+            rows = bench.run_all(config, out, ["paginate"], run=fine)
+            self.assertEqual([r["passed"] for r in rows], [True])
+
+    def test_config_accepts_accounts_and_rejects_bad_ones(self):
+        ok = dict(model="m", verifier_image="v", subscription=self.SUB)
+        bench.validate_config(ok)
+        for bad in (dict(accounts=[]), dict(accounts=["A"]), dict(accounts=["a", "a"]), dict(accounts="a1"), dict(provider="copilot"),
+                    dict(cooldown_minutes=-1), dict(unknown=1)):
+            with self.assertRaises(ValueError, msg=bad):
+                bench.validate_config(dict(ok, subscription={**self.SUB, **bad}))
+        profile = bench.build_profile(ok, "pi", dict(id="t"), "/c", "r", "a2")
+        self.assertEqual(profile["subscription"], dict(provider="chatgpt", owner="o", account="a2"))
+
+    def test_transport_reads_the_account_connection_and_worker_command_selects_it(self):
+        from runner import subscription_transport as transport, subscriptions
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home) / ".flywheel-subscriptions"
+            account = root / "accounts" / "a2"
+            account.mkdir(parents=True, mode=0o700)
+            for d in (root, root / "accounts", account):
+                d.chmod(0o700)
+            record = account / "chatgpt.json"
+            record.write_text(json.dumps(dict(port=4242, token="b" * 64)))
+            record.chmod(0o600)
+            with unittest.mock.patch.dict(os.environ, {"HOME": home}):
+                self.assertEqual(transport.connection("chatgpt", "a2")["port"], 4242)
+                with self.assertRaises(OSError):  # the default account is a different file
+                    transport.connection("chatgpt")
+                for bad in ("../a2", "A2", "", "a" * 40):
+                    with self.assertRaises(ValueError):
+                        transport.connection("chatgpt", bad)
+                record.chmod(0o640)
+                with self.assertRaises(ValueError):
+                    transport.connection("chatgpt", "a2")
+        profile = dict(model="m", subscription=dict(provider="chatgpt", owner="o", account="a2"))
+        command = subscriptions.worker_command(profile, ["docker", "run"])
+        self.assertEqual(command[2:5], ["--account=a2", "chatgpt", "m"])
+        profile["subscription"].pop("account")
+        self.assertEqual(subscriptions.worker_command(profile, ["x"])[2:4], ["chatgpt", "m"])
+        with self.assertRaises(ValueError):
+            subscriptions.configure(dict(subscription=dict(provider="copilot", owner="o", account="a2")))
+        with self.assertRaises(ValueError):
+            subscriptions.configure(dict(subscription=dict(provider="chatgpt", owner="o", account="../x")))
+        ok = dict(subscription=dict(provider="chatgpt", owner="o", account="a2"))
+        subscriptions.configure(ok)
+        self.assertEqual(ok["base_url"], "subscription://chatgpt")
+
+
+if __name__ == "__main__":
+    unittest.main()

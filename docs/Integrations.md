@@ -190,6 +190,34 @@ an environment variable with `key_env` for model authentication. The HTTPS
 identity deployment requires operator profiles. The local launcher can use
 its saved worker profile with `--github-publisher` or `--subscription`.
 
+### Other coding agents (Pi, OpenCode, Freehand, goose, mini-swe-agent)
+
+Set `"agent"` in the worker profile to `mini-swe-agent`, `pi`, `opencode`, `freehand` or `goose` instead of
+the default `hermes`. Checkout, patch collection, the independent check, receipts and `tests_passed` are the same
+code path; only the agent container changes. Adapters live in `runner/harnesses.py`, image recipes in
+`runner/images/<agent>/`, and `benchmarks/coding_harness/` runs them side by side. Prototype: untested against real
+installs (see the pull request).
+
+- Build the agent image and put its name in `hermes_image` (the field names the agent-stage image). Pin by digest.
+- Every one of these agents runs under `runner/harness_guest.py`, which serves an OpenAI-compatible endpoint on
+  loopback for the agent, forwards it, and counts tokens. With a `subscription` profile the container stays
+  offline and completions go through the same desktop transport as Hermes, so the agent uses the owner's ChatGPT
+  plan without ever seeing a token. With `base_url` and `key_env` the guest forwards to that endpoint.
+- `harness_timeout_seconds` (default 570, at most 585) stops the agent before the 600 second stage cap so the patch
+  is still collected. An agent stopped this way has its patch checked but is never reported as passed.
+- `"metered": true` runs Hermes through the same guest so its tokens are counted too.
+- mini-swe-agent limits live under `mini`: `step_limit` (default 50), `cost_limit` in dollars (default 0.5),
+  `wall_time_limit_seconds` (default 540, below `harness_timeout_seconds`) and `command_timeout` (default 60).
+  `Submitted` is a normal run. `LimitsExceeded`, `TimeExceeded` and `RepeatedFormatError` still produce a patch that is
+  checked, but `tests_passed` is false. Any other failure fails the step. The artifact body carries the exit status,
+  steps, cost, trajectory hash and first 30 commands.
+- `"driver": "acp"` drives `hermes`, `opencode`, `goose` or `pi` over the Agent Client Protocol (v1, stdio)
+  instead of their native headless command, with the same endpoint, metering and subscription transport.
+  `session/request_permission` is answered by one policy (deny network fetches and paths outside the work
+  directory) and the `session/update` stream is summarised into the run record. See
+  `benchmarks/coding_harness/README.md`.
+- The artifact body also carries the agent's exit code, run time, model calls and token counts.
+
 Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,
 and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and
 LFS content hydration are outside this version. The model has up to ten

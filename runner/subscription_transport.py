@@ -11,11 +11,24 @@ import sys
 import uuid
 
 
-def connection(provider):
+ACCOUNT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
+
+
+def connection(provider, account=None):
     if provider not in ("chatgpt", "copilot", "copilot-cli"):
         raise ValueError("Unknown desktop provider")
-    path = Path.home() / ".flywheel-subscriptions" / (provider + ".json")
-    for entry, kind in [(path.parent, stat.S_ISDIR), (path, stat.S_ISREG)]:
+    # The same override the bridge reads, so the worker and the bridge agree on one directory.
+    root = Path(os.environ.get("FLYWHEEL_SUBSCRIPTIONS_DIR") or Path.home() / ".flywheel-subscriptions")
+    if account is None:
+        path = root / (provider + ".json")
+        chain = [(path.parent, stat.S_ISDIR), (path, stat.S_ISREG)]
+    else:
+        # One bridge and one credential per account: .flywheel-subscriptions/accounts/<account>/<provider>.json
+        if not ACCOUNT.fullmatch(account):
+            raise ValueError("Unknown subscription account")
+        path = root / "accounts" / account / (provider + ".json")
+        chain = [(root, stat.S_ISDIR), (root / "accounts", stat.S_ISDIR), (path.parent, stat.S_ISDIR), (path, stat.S_ISREG)]
+    for entry, kind in chain:
         st = entry.lstat()
         if not kind(st.st_mode) or (os.name == "posix" and (st.st_uid != os.getuid() or st.st_mode & 0o077)):
             raise ValueError("The model connection must be private to the worker's OS account")
@@ -43,21 +56,21 @@ def desktop(record, method, path, data=None):
         conn.close()
 
 
-def selected_model(provider):
-    status, _, payload = desktop(connection(provider), "GET", "/" + provider + "/status")
+def selected_model(provider, account=None):
+    status, _, payload = desktop(connection(provider, account), "GET", "/" + provider + "/status")
     model = json.loads(payload).get("model") if status == 200 else None
     if not isinstance(model, str) or not model.strip() or len(model) > 256:
         raise ValueError("Connect a subscription model in the desktop extension")
     return model
 
 
-def check_connection(provider, model):
-    if selected_model(provider) != model:
+def check_connection(provider, model, account=None):
+    if selected_model(provider, account) != model:
         raise ValueError("Connect the model selected in the coding profile")
 
 
-def run(provider, model, command):
-    record = connection(provider)
+def run(provider, model, command, account=None):
+    record = connection(provider, account)
     prompt = sys.stdin.buffer.read(512 * 1024 + 1)
     if len(prompt) > 512 * 1024:
         raise ValueError("Run prompt exceeded limit")
@@ -97,6 +110,10 @@ def run(provider, model, command):
 
 if __name__ == "__main__":
     try:
-        sys.exit(run(sys.argv[1], sys.argv[2], sys.argv[3:]))
+        args = sys.argv[1:]
+        account = None
+        if args and args[0].startswith("--account="):
+            account, args = args[0].split("=", 1)[1], args[1:]
+        sys.exit(run(args[0], args[1], args[2:], account))
     except (OSError, ValueError, KeyError, http.client.HTTPException):
         sys.exit("Subscription unavailable. Check the desktop connection, model and plan allowance.")

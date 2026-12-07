@@ -332,3 +332,126 @@ test('Claude handoff opens the installed interactive client with only the chosen
     await fs.rm(root,{recursive:true,force:true});
   }
 });
+
+test('headless: lock comes before any credential use; stale locks are replaced; no refresh while served', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-lock-'));
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  const headless = require('../desktop/subscriptions/headless');
+  try {
+    const dir = headless.accountDir('a1');
+    await fs.mkdir(dir, {recursive:true, mode:0o700});
+    const lock = path.join(dir, 'serve.lock');
+    // A live holder (this process): serve, status and check all stop at the lock, before looking for a credential.
+    await fs.writeFile(lock, String(process.pid), {mode:0o600});
+    await assert.rejects(headless.serve('a1'), /already served by process/);
+    await assert.rejects(headless.inspect('a1', 'status'), /already served by process/);
+    await assert.rejects(headless.inspect('a1', 'check'), /already served by process/);
+    assert.equal(await fs.readFile(lock, 'utf8'), String(process.pid));
+    // A dead holder is replaced; this account has no credential, so the command then fails on that and releases the lock.
+    const {spawnSync} = require('node:child_process');
+    const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout);
+    await fs.writeFile(lock, String(dead), {mode:0o600});
+    await assert.rejects(headless.serve('a1'), /has no credential/);
+    await assert.rejects(fs.stat(lock));
+    await fs.writeFile(lock, 'garbage', {mode:0o600});
+    await assert.rejects(headless.inspect('a1', 'status'), /has no credential/);
+    await assert.rejects(fs.stat(lock));
+  } finally {
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
+test('headless: FLYWHEEL_SUBSCRIPTIONS_DIR=. terminates and only touches the normalized base', async () => {
+  const cwd = process.cwd();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-dot-')));
+  const parent = path.dirname(root);
+  const before = (await fs.stat(parent)).mode;
+  process.chdir(root);
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = '.';
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  try {
+    const headless = require('../desktop/subscriptions/headless');
+    assert.equal(headless.base, root);
+    await headless.start('a1');
+    assert.equal((await fs.stat(root)).mode & 0o077, 0);
+    assert.equal((await fs.stat(headless.accountDir('a1'))).mode & 0o077, 0);
+    assert.equal((await fs.stat(parent)).mode, before);
+  } finally {
+    process.chdir(cwd);
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
+test('headless sign-in: link, pasted redirect, account separation, private files', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-'));
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  const headless = require('../desktop/subscriptions/headless');
+  const chatgpt = require('../desktop/subscriptions/chatgpt');
+  const originals = {grant:chatgpt.grant, request:chatgpt.request, identity:chatgpt.identity};
+  try {
+    await assert.rejects(headless.start('../x'), /Account names/);
+    await assert.rejects(headless.finish('a1', 'http://127.0.0.1:1/auth/callback?code=c&state=s'), /No sign-in is waiting/);
+    const link = new URL(await headless.start('a1'));
+    assert.equal(link.origin + link.pathname, 'https://auth.openai.com/api/accounts/authorize');
+    const q = link.searchParams;
+    assert.equal(q.get('client_id'), 'dynamic_agent_client');
+    assert.equal(q.get('agent_name_hint'), 'Flywheel');
+    assert.match(q.get('ext_agent_host_id'), /^urn:uuid:[0-9a-f-]{36}$/);
+    assert.match(q.get('redirect_uri'), /^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
+    assert.ok(q.get('scope').split(' ').includes('chatgpt.tokens.use.direct'));
+    assert.equal(q.get('resource'), 'https://api.openai.com/v1');
+    assert.equal(q.get('code_challenge_method'), 'S256');
+    const pending = JSON.parse(await fs.readFile(path.join(headless.accountDir('a1'), 'pending.json')));
+    assert.equal(q.get('code_challenge'), crypto.createHash('sha256').update(pending.verifier).digest('base64url'));
+    for (const file of [root, path.join(root, 'accounts'), headless.accountDir('a1'), path.join(root, 'host.json'),
+                        path.join(headless.accountDir('a1'), 'pending.json')])
+      assert.equal((await fs.stat(file)).mode & 0o077, 0, file);
+    const redirect = q.get('redirect_uri');
+    const good = state => redirect + '?code=the-code&state=' + state + '&client_id=oaiapp_1';
+    await assert.rejects(headless.finish('a1', 'not a url'), /not a URL/);
+    await assert.rejects(headless.finish('a1', 'http://127.0.0.1:9/auth/callback?code=c&state=' + pending.state), /not the redirect/);
+    await assert.rejects(headless.finish('a1', good('wrong')), /state does not match/);
+    // the failed attempts above did not use the pending sign-in up, except a state mismatch which is checked first
+    await headless.start('a1');
+    const again = JSON.parse(await fs.readFile(path.join(headless.accountDir('a1'), 'pending.json')));
+    const redirect2 = new URL(again.redirect);
+    const calls = [];
+    chatgpt.grant = async params => { calls.push(params); return {access_token:'acc', refresh_token:'ref', token_type:'Bearer', expires_in:3600,
+      scope:'openid chatgpt.tokens.use.direct resource.invoke offline_access', id_token:'id'}; };
+    chatgpt.request = async () => ({json:async () => ({keys:[]})});
+    let expect = again;
+    chatgpt.identity = (token, keys, client, nonce) => { assert.equal(nonce, expect.nonce); return 'subject-one'; };
+    const done = await headless.finish('a1', redirect2.origin + redirect2.pathname + '?code=the-code&state=' + again.state + '&client_id=oaiapp_1');
+    assert.equal(done.account, 'a1');
+    assert.equal(calls[0].redirect_uri, again.redirect);
+    assert.equal(calls[0].code_verifier, again.verifier);
+    assert.equal(calls[0].client_id, 'oaiapp_1');
+    const saved = JSON.parse(await fs.readFile(path.join(headless.accountDir('a1'), 'credential.json')));
+    assert.deepEqual([saved.access, saved.refresh, saved.client, saved.subject], ['acc', 'ref', 'oaiapp_1', 'subject-one']);
+    assert.equal((await fs.stat(path.join(headless.accountDir('a1'), 'credential.json'))).mode & 0o077, 0);
+    await assert.rejects(fs.stat(path.join(headless.accountDir('a1'), 'pending.json')));
+    // the same ChatGPT identity cannot be stored under a second name
+    await headless.start('a2');
+    const second = JSON.parse(await fs.readFile(path.join(headless.accountDir('a2'), 'pending.json')));
+    expect = second;
+    const r2 = new URL(second.redirect);
+    await assert.rejects(headless.finish('a2', r2.origin + r2.pathname + '?code=c&state=' + second.state + '&client_id=oaiapp_2'),
+      /already stored as "a1"/);
+    // a code is used once: the pending record is gone even when the exchange fails
+    await assert.rejects(fs.stat(path.join(headless.accountDir('a2'), 'pending.json')));
+    // the file-backed context hands the bridge this account's credential and registration
+    const ctx = headless.fileContext('a1');
+    await ctx.init();
+    assert.equal(JSON.parse(await ctx.secrets.get('chatgpt')).refresh, 'ref');
+    assert.equal(ctx.globalState.get('chatgptRegistration'), 'oaiapp_1');
+    assert.match(ctx.globalState.get('chatgptHost'), /^urn:uuid:/);
+  } finally {
+    Object.assign(chatgpt, originals);
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});

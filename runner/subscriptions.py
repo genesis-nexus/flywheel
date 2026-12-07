@@ -14,12 +14,15 @@ PROVIDERS = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot (VS Code)", "
 
 def configure(profile):
     sub = profile.get("subscription")
-    if not isinstance(sub, dict) or set(sub) != {"provider", "owner"}:
+    if not isinstance(sub, dict) or not {"provider", "owner"} <= set(sub) <= {"provider", "owner", "account"}:
         raise ValueError("A subscription needs a provider and a Flywheel owner")
     if sub["provider"] not in PROVIDERS:
         raise ValueError("Choose chatgpt, copilot or copilot-cli. Use Claude Code interactively for a personal Claude plan.")
     if not isinstance(sub["owner"], str) or not re.fullmatch(r"[\w.@-]{1,128}", sub["owner"]):
         raise ValueError("Choose the local Flywheel worker owner")
+    if "account" in sub and not (sub["provider"] == "chatgpt" and isinstance(sub["account"], str)
+                                 and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", sub["account"])):
+        raise ValueError("A subscription account is a short name (a-z, 0-9, _ -) and is available for chatgpt")
     if any(k in profile for k in ("key_env", "base_url")) or profile.get("network", "none") != "none":
         raise ValueError("A personal subscription uses only its desktop connection and the offline network")
     profile.update(network="none", base_url="subscription://" + sub["provider"])
@@ -64,5 +67,6 @@ def hermes_command(profile, flags):
 def worker_command(profile, command):
     if "subscription" not in profile:
         return command
+    account = profile["subscription"].get("account")
     return [sys.executable, str(Path(__file__).with_name("subscription_transport.py")),
-            profile["subscription"]["provider"], profile["model"], *command]
+            *(["--account=" + account] if account else []), profile["subscription"]["provider"], profile["model"], *command]

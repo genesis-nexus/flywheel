@@ -25,6 +25,18 @@ Choose **Flywheel: Disconnect model subscription** to stop access, including act
 
 **ChatGPT connection in 0.1.0.** During release testing the VS Code connection listed models and completed sign-in, but inference returned HTTP 502. A connected status confirms model selection. Use a one-line request to check inference before starting a coding run. The separate Codex CLI adapter used for the local trial is outside this release.
 
+## Several ChatGPT accounts on a machine without a browser
+
+For benchmark runs on a server. Each account has its own directory under `~/.flywheel-subscriptions/accounts/<name>/` (credential, bridge descriptor, all `0700`/`0600`), its own bridge, and nothing is shared between accounts except the machine's host ID. Containers never see tokens.
+
+1. `node desktop/subscriptions/headless.js start a1` prints a sign-in link.
+2. Open it in a private window on any device, sign in to ChatGPT account 1, name the agent and approve plan usage. The page then fails to load (127.0.0.1 is that device, not the server). Copy the full address-bar URL.
+3. `printf %s 'THE-URL' | node desktop/subscriptions/headless.js finish a1`. The code is single use and works only with the secret kept in `pending.json` on the server; the pending sign-in expires after 30 minutes.
+4. `node desktop/subscriptions/headless.js check a1` lists the account's models and sends one short request. Do this before relying on an account.
+5. Run the bridge: `node desktop/subscriptions/headless.js serve a1 [MODEL]`, or the `flywheel-chatgpt@.service` systemd user unit. A lock file stops a second bridge from refreshing the same account.
+
+Repeat with a new private window for each account. Signing in with an identity already stored under another name is refused. In the profile, `"subscription": {"provider": "chatgpt", "owner": "...", "account": "a1"}` selects the account; the benchmark picks one per run from `"accounts": ["a1", "a2"]` (see `benchmarks/coding_harness/README.md`). This follows OpenAI's [open-source sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and its [self-hosted VM note](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) (finish OAuth where the browser is). Whether the code exchange accepts a pasted redirect for a callback nobody listened on is verified only up to the authorize request; see the pull request.
+
 ## Plan access and limits
 
 | Choice | How the model is accessed |

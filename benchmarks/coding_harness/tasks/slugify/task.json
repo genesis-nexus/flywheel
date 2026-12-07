@@ -1,0 +1,5 @@
+{
+  "id": "slugify",
+  "title": "Make slugify produce clean URL slugs",
+  "instruction": "slugify in textutil.py only lowercases and swaps spaces for dashes. Make it produce clean URL slugs: fold accented letters to plain ASCII (\"Crème Brûlée\" -> \"creme-brulee\"), turn every run of characters that are not ASCII letters or digits into a single dash, strip leading and trailing dashes, and return \"\" when nothing is left. Add an optional max_length argument (default None): when set, cut the slug to at most max_length characters and never leave a trailing dash. Standard library only."
+}
