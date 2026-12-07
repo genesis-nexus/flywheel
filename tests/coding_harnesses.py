@@ -586,6 +586,34 @@ class BenchTests(unittest.TestCase):
             self.assertEqual(len(data["runs"]), 8)
             bench.run_all(config, out, ["paginate", "slugify"], run=fake)  # resume: nothing re-run
             self.assertEqual(len(calls), 8)
+            # Resuming under another model must not reuse the old measurements.
+            with self.assertRaisesRegex(ValueError, "different model"):
+                bench.run_all(dict(config, model="other"), out, ["paginate", "slugify"], run=fake)
+            self.assertEqual(len(calls), 8)
+            # Cells this run does not cover are left alone, and a larger repeats count only adds cells.
+            more = bench.run_all(dict(config, repeats=3), out, ["paginate"], run=fake)
+            self.assertEqual(len(calls), 8 + 2)
+            self.assertEqual(len(more), 8 + 2)
+            # A fresh run empties both logs so a later resume sees one run only.
+            (out / "attempts.jsonl").write_text("{}\n")
+            bench.run_all(config, out, ["paginate"], resume=False, run=fake)
+            self.assertEqual(len((out / "runs.jsonl").read_text().splitlines()), 4)
+            self.assertFalse((out / "attempts.jsonl").exists())
+            self.assertEqual(len(bench.run_all(config, out, ["paginate"], run=fake)), 4)
+
+    def test_unknown_usage_is_not_reported_as_zero(self):
+        config = dict(model="m", verifier_image="v", base_url="http://x", harnesses=["pi"], pricing=dict(input_per_mtok=1.0, output_per_mtok=2.0))
+
+        def fake(profile, job, metrics=None):
+            raise CodingError("pi did not start")  # no meter was ever reported
+        with tempfile.TemporaryDirectory() as tmp:
+            row = bench.run_all(config, Path(tmp), ["paginate"], run=fake)[0]
+            for key in ("prompt_tokens", "completion_tokens", "requests", "est_cost_usd", "model_seconds"):
+                self.assertIsNone(row[key], key)
+            self.assertFalse(row["tokens_metered"])
+            summary = bench.summarize([row])[0]
+            self.assertEqual((summary["unmetered_runs"], summary["est_cost_usd"]), (1, None))
+            self.assertIn("n/a", bench.markdown([row], config))
 
 
 class AccountPoolTests(unittest.TestCase):
@@ -654,6 +682,30 @@ class AccountPoolTests(unittest.TestCase):
             self.assertEqual(rows[0]["accounts_tried"], ["a1", "a2"])
             self.assertEqual(len((out / "attempts.jsonl").read_text().splitlines()), 1)
             self.assertTrue(json.loads((out / "accounts.json").read_text())["a1"]["until"] > 0)
+
+    def test_a_single_account_that_is_stopped_leaves_the_cell_retryable(self):
+        sub = dict(provider="chatgpt", owner="o", accounts=["a1"], cooldown_minutes=1, max_wait_minutes=0)
+        config = dict(model="m", verifier_image="v", subscription=sub, harnesses=["pi"], repeats=1)
+
+        def limited(profile, job, metrics=None):
+            metrics.update(meter=dict(requests=1, errors=1, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1,
+                                      statuses={"429": 1}), passed=False, patch_verified=False, timed_out=False)
+            raise CodingError("pi subscription run failed")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            with self.assertRaises(bench.PoolExhausted):
+                bench.run_all(config, out, ["paginate"], run=limited)
+            self.assertFalse((out / "runs.jsonl").exists())  # the rejection was not scored
+            self.assertEqual(len((out / "attempts.jsonl").read_text().splitlines()), 1)
+
+            def fine(profile, job, metrics=None):
+                metrics.update(meter=dict(requests=1, errors=0, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1),
+                               passed=True, patch_verified=True, timed_out=False)
+            state = json.loads((out / "accounts.json").read_text())
+            state["a1"]["until"] = 0
+            (out / "accounts.json").write_text(json.dumps(state))
+            rows = bench.run_all(config, out, ["paginate"], run=fine)
+            self.assertEqual([r["passed"] for r in rows], [True])
 
     def test_config_accepts_accounts_and_rejects_bad_ones(self):
         ok = dict(model="m", verifier_image="v", subscription=self.SUB)

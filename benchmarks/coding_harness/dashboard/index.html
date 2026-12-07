@@ -66,7 +66,7 @@ function render(){
   const harnesses=[...new Set(runs.map(r=>r.harness))].sort((a,b)=>base(a).localeCompare(base(b))||mode(a).localeCompare(mode(b)));
   const stats=harnesses.map(h=>{const rs=runs.filter(r=>r.harness===h);
     return {h,rs,n:rs.length,pass:rs.filter(r=>r.passed).length,time:mean(rs.map(r=>r.wall_seconds)),
-    prompt:mean(rs.map(r=>r.prompt_tokens||0)),comp:mean(rs.map(r=>r.completion_tokens||0)),calls:mean(rs.map(r=>r.requests||0)),
+    prompt:mean(rs.filter(r=>r.tokens_metered!==false).map(r=>r.prompt_tokens||0)),comp:mean(rs.filter(r=>r.tokens_metered!==false).map(r=>r.completion_tokens||0)),calls:mean(rs.filter(r=>r.tokens_metered!==false).map(r=>r.requests||0)),
     accts:[...new Set(rs.map(r=>r.account).filter(Boolean))].sort().join(", "),errs:rs.filter(r=>outcome(r)==="err").length}});
   const tot=runs.length,pa=runs.filter(r=>r.passed).length;
   $("kpis").innerHTML=[["Runs shown",tot],["Passed",pa+" ("+(tot?Math.round(100*pa/tot):0)+"%)"],["Harness modes",harnesses.length],

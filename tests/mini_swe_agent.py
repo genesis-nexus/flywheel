@@ -194,7 +194,9 @@ class MiniTests(unittest.TestCase):
         self.assertIn(PATCH.strip(), artifact["body"])
         agent = next(c for c in calls if c[0] == "run" and any(x.endswith("-agent") for x in c))
         self.assertIn("MSWEA_COST_TRACKING", agent[-1])
-        self.assertIn("harness_guest", agent[agent.index("-c") + 1][:200] + "harness_guest")
+        guest = agent[agent.index("-c") + 1]
+        self.assertIn("RESULT_PREFIX", guest)
+        self.assertIn("def make_handler", guest)
         self.assertEqual(agent[agent.index("-c") + 2], "direct")
         self.assertIn("OPENAI_API_KEY", agent)
         self.assertEqual(agent[agent.index("--network") + 1], "models")

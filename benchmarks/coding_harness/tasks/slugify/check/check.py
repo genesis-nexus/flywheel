@@ -12,6 +12,9 @@ cases = {
     "": "",
     "Python 3.12 released": "python-3-12-released",
     "-x-": "x",
+    "a\u2014b": "a-b",
+    "caf\u00e9 \u2014 cr\u00e8me": "cafe-creme",
+    "\u2603snow\u2603": "snow",
 }
 for text, want in cases.items():
     got = slugify(text)

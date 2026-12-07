@@ -11,6 +11,7 @@ byte patch cap, and the independent check in the verifier image. Passing means `
 """
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 import re
@@ -132,10 +133,38 @@ def estimate_cost(meter, pricing):
     """API-list-price estimate from metered tokens. Same table for every harness. None without a table."""
     if not pricing or not {"input_per_mtok", "output_per_mtok"} <= set(pricing):
         return None
+    if not meter:
+        return None
     cached = min(meter["cached_tokens"], meter["prompt_tokens"])
     rate = pricing.get("cached_input_per_mtok", pricing["input_per_mtok"])
     return round(((meter["prompt_tokens"] - cached) * pricing["input_per_mtok"] + cached * rate
                   + meter["completion_tokens"] * pricing["output_per_mtok"]) / 1e6, 6)
+
+
+def task_digest(task):
+    """Digest of everything a task is made of: instruction, starter repo and independent check."""
+    digest = hashlib.sha256()
+    for part in ("task.json", "repo", "check"):
+        root = task["path"] / part
+        for path in sorted([root] if root.is_file() else root.rglob("*")):
+            if path.is_file():
+                digest.update(str(path.relative_to(task["path"])).encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def experiment_id(config, label, task):
+    """What a measurement depends on. Rows recorded under another id must not be mixed into this run."""
+    harness = label.partition("@")[0]
+    images = config.get("images") or {}
+    subscription = config.get("subscription") or {}
+    identity = dict(
+        model=config["model"], verifier_image=config["verifier_image"], engine=config.get("container_engine", "docker"),
+        image=images.get(label, images.get(harness, f"flywheel-{harness}:local")), network=config.get("network"),
+        base_url=config.get("base_url"), key_env=config.get("key_env"),
+        subscription={k: subscription.get(k) for k in ("provider", "owner")} if subscription else None,
+        pricing=config.get("pricing"), timeout=config.get("harness_timeout_seconds"),
+        mini=config.get("mini") if harness == "mini-swe-agent" else None, task=task_digest(task))
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def build_profile(config, label, task, checkout, revision, account=None):
@@ -169,21 +198,21 @@ def run_one(config, harness, task, checkout, revision, repeat, run=None, account
     except CodingError as exc:
         error = str(exc)
     wall = round(time.monotonic() - started, 3)
-    meter = metrics.get("meter") or {}
-    zero = dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0)
-    meter = {**zero, **meter}
+    # No meter means the agent stage never reported usage. That is unknown, not zero tokens and zero cost.
+    meter = metrics.get("meter") or None
+    used = meter or dict.fromkeys(("requests", "errors", "prompt_tokens", "completion_tokens", "cached_tokens", "model_seconds"))
     reported = metrics.get("reported") or {}
     return dict(task=task["id"], harness=harness, repeat=repeat, model=config["model"],
                 passed=bool(metrics.get("passed")), patch_verified=bool(metrics.get("patch_verified")),
                 timed_out=bool(metrics.get("timed_out")), error=error, wall_seconds=wall,
-                agent_seconds=metrics.get("agent_seconds"), model_seconds=meter["model_seconds"],
-                requests=meter["requests"], failed_requests=meter["errors"], prompt_tokens=meter["prompt_tokens"],
-                completion_tokens=meter["completion_tokens"], cached_tokens=meter["cached_tokens"],
-                tokens_metered=bool(metrics.get("meter")), est_cost_usd=estimate_cost(meter, config.get("pricing")),
+                agent_seconds=metrics.get("agent_seconds"), model_seconds=used["model_seconds"],
+                requests=used["requests"], failed_requests=used["errors"], prompt_tokens=used["prompt_tokens"],
+                completion_tokens=used["completion_tokens"], cached_tokens=used["cached_tokens"],
+                tokens_metered=meter is not None, est_cost_usd=estimate_cost(meter, config.get("pricing")),
                 reported_cost_usd=reported.get("cost_usd") if isinstance(reported.get("cost_usd"), (int, float)) else None,
                 patch_bytes=metrics.get("patch_bytes"), acp=metrics.get("acp"),
                 subscription=config["subscription"]["provider"] if "subscription" in config else None,
-                account=account, statuses=meter.get("statuses") or {},
+                account=account, statuses=(meter or {}).get("statuses") or {},
                 finished=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 
@@ -201,8 +230,8 @@ def summarize(rows):
             timed_out=sum(r["timed_out"] for r in mine),
             mean_wall_seconds=round(statistics.mean(r["wall_seconds"] for r in mine), 1),
             median_wall_seconds=round(statistics.median(r["wall_seconds"] for r in mine), 1),
-            prompt_tokens=sum(r["prompt_tokens"] for r in mine), completion_tokens=sum(r["completion_tokens"] for r in mine),
-            requests=sum(r["requests"] for r in mine), unmetered_runs=len(mine) - len(metered),
+            prompt_tokens=sum(r["prompt_tokens"] for r in metered), completion_tokens=sum(r["completion_tokens"] for r in metered),
+            requests=sum(r["requests"] for r in metered), unmetered_runs=len(mine) - len(metered),
             est_cost_usd=total_cost,
             est_cost_per_pass_usd=round(total_cost / len(passed), 6) if total_cost is not None and passed else None))
     return out
@@ -315,16 +344,22 @@ def run_cell(config, harness, task, checkout, revision, repeat, run, pool, out):
     another account. The abandoned attempts go to attempts.jsonl, not into the results."""
     if pool is None:
         return run_one(config, harness, task, checkout, revision, repeat, run)
-    tried = []
+    tried, stopped = [], 0
     while True:
         account = pool.acquire(harness, skip=tried)
         row = run_one(config, harness, task, checkout, revision, repeat, run, account)
         tried.append(account)
-        if not pool.report(account, row) or len(tried) >= len(pool.names):
+        if not pool.report(account, row):
             row["accounts_tried"] = tried
             return row
+        # A rate limit or rejected sign-in says nothing about the harness, so it is never scored as a failure.
         with (out / "attempts.jsonl").open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row) + "\n")
+        stopped += 1
+        if stopped >= 3 * len(pool.names):
+            raise PoolExhausted("Accounts kept stopping this run (plan limit or sign-in). It is not recorded, so a resume retries it.")
+        if len(tried) >= len(pool.names):
+            tried = []  # every account has stopped once: wait for one to rest, or raise if none can
         print(f"{task['id']:12} {harness:15} #{repeat} account {account} stopped ({pool.state[account]['reason']}), trying another", flush=True)
 
 
@@ -332,11 +367,24 @@ def run_all(config, out, selected=None, resume=True, run=None):
     harnesses = validate_config(config)
     out.mkdir(parents=True, exist_ok=True)
     log = out / "runs.jsonl"
-    rows = [json.loads(line) for line in log.read_text().splitlines()] if resume and log.exists() else []
-    done = {(r["task"], r["harness"], r["repeat"]) for r in rows}
+    if not resume:
+        # A fresh run starts both logs empty, so a later resume never sees two runs mixed together.
+        log.write_text("", encoding="utf-8")
+        (out / "attempts.jsonl").unlink(missing_ok=True)
+    rows = [json.loads(line) for line in log.read_text().splitlines() if line.strip()] if log.exists() else []
     sub = config.get("subscription") or {}
     pool = AccountPool(sub, out / "accounts.json", rows) if sub.get("accounts") else None
     tasks = load_tasks(selected or config.get("tasks"))
+    wanted = {(t["id"], h): experiment_id(config, h, t) for t in tasks for h in harnesses}
+    done = set()
+    for r in rows:
+        expected = wanted.get((r.get("task"), r.get("harness")))
+        if expected is None:
+            continue  # a cell this run does not cover
+        if r.get("experiment") != expected:
+            raise ValueError(f"{log} has a result for {r.get('task')} / {r.get('harness')} #{r.get('repeat')} recorded under a "
+                             "different model, image, verifier, pricing or task. Use --no-resume or a new --out.")
+        done.add((r["task"], r["harness"], r["repeat"]))
     with tempfile.TemporaryDirectory(prefix="flywheel-bench-") as tmp:
         for task in tasks:
             checkout, revision = materialize(task, tmp)
@@ -345,6 +393,7 @@ def run_all(config, out, selected=None, resume=True, run=None):
                     if (task["id"], harness, repeat) in done:
                         continue
                     row = run_cell(config, harness, task, checkout, revision, repeat, run, pool, out)
+                    row["experiment"] = wanted[(task["id"], harness)]
                     rows.append(row)
                     with log.open("a", encoding="utf-8") as handle:
                         handle.write(json.dumps(row) + "\n")
