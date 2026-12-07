@@ -1,4 +1,4 @@
-"""mini-swe-agent as the agent stage of the coding worker.
+"""mini-swe-agent as the agent stage of the coding worker (one adapter of runner/harnesses.py).
 
 The Hermes coding runner owns checkout, patch collection, the independent check and
 receipts. This module only supplies the command that runs inside the agent container
@@ -77,8 +77,6 @@ sys.exit(1 if error else 0)
 def validate(p):
     """Normalize the mini-swe-agent settings of a coding profile."""
     from .hermes_coding import CodingError
-    if "subscription" in p:
-        raise CodingError("mini-swe-agent calls an OpenAI-compatible endpoint and cannot use a subscription connection")
     raw = p.get("mini", {})
     if not isinstance(raw, dict) or set(raw) - {*DEFAULTS, "model_class"}:
         raise CodingError("Unknown mini-swe-agent setting")
@@ -97,9 +95,13 @@ def validate(p):
     return p
 
 
-def command(profile):
-    """Entrypoint and arguments for the agent container. The step context arrives on stdin."""
-    settings = dict(profile["mini"], model=profile["model"], base_url=profile["base_url"])
+def command(profile, base_url=None):
+    """Inner command that runs mini-swe-agent. The step context arrives on stdin.
+
+    Under runner/harness_guest.py the endpoint is the loopback meter, so the adapter passes the
+    "{base_url}" placeholder. The guest fills it in, which is how subscription profiles work.
+    """
+    settings = dict(profile["mini"], model=profile["model"], base_url=base_url or profile["base_url"])
     settings["step_limit"] = int(settings["step_limit"])
     return "python3", ["-I", "-c", GUEST, json.dumps(settings)]
 

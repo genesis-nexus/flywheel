@@ -74,8 +74,9 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Expected a Hermes worker profile")
     p = dict(value)
     p.pop("api_key", None)
-    if p.setdefault("agent", "hermes") not in ("hermes", "mini-swe-agent"):
-        raise CodingError("Choose the hermes or mini-swe-agent coding agent")
+    from . import harnesses
+    if p.setdefault("agent", "hermes") not in harnesses.NAMES:
+        raise CodingError("Choose one of the coding agents: " + ", ".join(harnesses.NAMES))
     if personal is not None:
         provider, owner, model = personal
         for key in ("network", "key_env", "base_url"):
@@ -113,9 +114,7 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Install the independent check under /opt in the verifier image")
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
-    if p["agent"] == "mini-swe-agent":
-        from .mini_swe_agent import validate
-        validate(p)
+    harnesses.validate(p)
     p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
 
@@ -151,7 +150,10 @@ printf '%s\n' 'The patch applies cleanly and passes Git whitespace and conflict-
 """
 
 
-def coding_artifact(profile, job, session=None):
+def coding_artifact(profile, job, session=None, metrics=None):
+    """Run one coding step. A caller that passes a dict in `metrics` gets the harness result,
+    token counts and verifier outcome in it, also when the step fails part way."""
+    metrics = {} if metrics is None else metrics
     # Each request gets separate storage, even for overlapping attempts on one run.
     engine = profile.get("container_engine","docker")
     name = "flywheel-code-" + uuid.uuid4().hex
@@ -250,7 +252,7 @@ def coding_artifact(profile, job, session=None):
                                 reader.join()
                 if rc and stage == "agent" and profile.get("subscription"):
                     subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
-                    raise CodingError("Hermes subscription run failed. Check the desktop connection, model and allowance.")
+                    raise CodingError(f"{agent_name} subscription run failed. Check the desktop connection, model and allowance.")
                 return rc, bytes(captured)
 
             verifier = profile["verifier_image"]
@@ -262,13 +264,16 @@ def coding_artifact(profile, job, session=None):
             if rc:
                 raise CodingError("Could not check out the pinned revision")
             from .subscriptions import hermes_command, worker_command
-            mini = profile.get("agent") == "mini-swe-agent"
-            agent_name = "mini-swe-agent" if mini else "Hermes"
-            mini_result = None
-            if mini:
-                from . import mini_swe_agent
-                extra = ["--env", "MSWEA_CONFIGURED=true", "--env", "MSWEA_COST_TRACKING=ignore_errors"]
-                entry, args = mini_swe_agent.command(profile)
+            from . import harnesses
+            agent = profile.get("agent", "hermes")
+            guest = harnesses.uses_guest(profile)
+            agent_name = "Hermes" if agent == "hermes" else agent
+            if guest:
+                extra = ["--env", "HOME=/tmp"]
+                if agent == "hermes":
+                    from .activity import mounts
+                    extra += ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work", *mounts(profile)]
+                entry, args = harnesses.command(profile)
             else:
                 from .activity import mounts
                 extra = ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
@@ -276,19 +281,28 @@ def coding_artifact(profile, job, session=None):
                 entry, args = hermes_command(profile, [])
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
+            harness = None
             while True:
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
                 context["followups"] = notes
+                started = time.monotonic()
                 rc, printed = container("agent", profile["hermes_image"], entry, args,
                                         work=True, network=profile["network"], extra=extra,
                                         prompt=json.dumps(context,ensure_ascii=False).encode(), limit=600,
-                                        output_limit=mini_swe_agent.RESULT_BYTES if mini else None)
-                if mini:
-                    mini_result = mini_swe_agent.parse(printed)
-                    if rc or mini_result is None or mini_swe_agent.outcome(mini_result) == "failed":
-                        reason = (mini_result or {}).get("exit_status")
-                        raise CodingError("mini-swe-agent did not complete the coding step"
+                                        output_limit=harnesses.RESULT_BYTES if guest else None)
+                metrics["agent_seconds"] = round(time.monotonic() - started, 3)
+                if guest:
+                    harness = harnesses.parse(printed)
+                    if harness:
+                        metrics.update(harness=agent, exit_code=harness["exit_code"], timed_out=harness["timed_out"],
+                                       meter=harness["meter"], reported=harnesses.reported(agent, harness))
+                    if harness is None or harnesses.outcome(agent, harness) == "failed":
+                        reason = None
+                        if agent == "mini-swe-agent" and harness:
+                            from . import mini_swe_agent
+                            reason = (mini_swe_agent.parse(harness["tail"].encode()) or {}).get("exit_status")
+                        raise CodingError(f"{agent_name} did not complete the coding step"
                                           + (f" ({reason})" if reason and re.fullmatch(r"[A-Za-z0-9_]{1,60}", reason) else ""))
                 elif rc:
                     raise CodingError("Hermes did not complete the coding step")
@@ -312,16 +326,20 @@ def coding_artifact(profile, job, session=None):
             rc, output = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
             # A run that stopped on a limit still gets its patch checked, but never reports a pass.
-            incomplete = bool(mini) and mini_swe_agent.outcome(mini_result) == "incomplete"
+            incomplete = bool(harness) and harnesses.outcome(agent, harness) == "incomplete"
             passed = rc == 0 and not incomplete
+            metrics.update(patch_bytes=len(patch), verifier_exit=rc, patch_verified=rc == 0, passed=passed)
             result = "passed" if rc == 0 else f"failed (exit {rc})"
             if incomplete:
-                result += f" (agent stopped: {mini_result['exit_status']})"
+                from . import mini_swe_agent
+                stop = ((mini_swe_agent.parse(harness["tail"].encode()) or {}).get("exit_status")
+                        if agent == "mini-swe-agent" else None) or "time limit"
+                result += f" (agent stopped: {stop})"
             digest = hashlib.sha256(patch).hexdigest()
             check_name = "Independent patch check" if checking_patch else "Independent check"
             body = (f"Repository: {profile['repository']}\nBase commit: {base}\nPatch SHA-256: {digest}\n"
                     f"{check_name}: {result}\n{output[:2000].decode('utf-8', 'replace')}\n\n"
-                    + (mini_swe_agent.evidence(mini_result) + "\n\n" if mini else "") + f"Patch:\n{patch_text}")
+                    + (harnesses.evidence(agent, harness) + "\n\n" if harness else "") + f"Patch:\n{patch_text}")
             proof = None
             if session:
                 candidate = dict(repository=profile["repository"], base=base, digest=digest, patch=patch_text,
@@ -330,7 +348,7 @@ def coding_artifact(profile, job, session=None):
                     candidate["verification"] = "patch"
                 proof = session.save(candidate, body)
             result_name = "patch check" if checking_patch else "tests"
-            return {"label": f"{'mini-swe-agent' if mini else 'Hermes'} patch · {result_name} {result}", "body": body, "url": None,
+            return {"label": f"{agent_name} patch · {result_name} {result}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
         finally:
             subprocess.run([engine, "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)

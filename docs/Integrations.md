@@ -190,28 +190,28 @@ an environment variable with `key_env` for model authentication. The HTTPS
 identity deployment requires operator profiles. The local launcher can use
 its saved worker profile with `--github-publisher` or `--subscription`.
 
-### mini-swe-agent as the coding agent
+### Other coding agents (Pi, OpenCode, Freehand, goose, mini-swe-agent)
 
-Set `"agent": "mini-swe-agent"` in the worker profile (see `examples/mini-swe-agent-coding.json`)
-to run [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) instead of Hermes in the agent
-stage. Checkout, patch collection, the independent check, receipts and `tests_passed` are the same
-code path. Only the agent container changes. (This prototype is a draft, see the pull request for the
-tested and untested parts.)
+Set `"agent"` in the worker profile to `mini-swe-agent`, `pi`, `opencode`, `freehand` or `goose` instead of
+the default `hermes`. Checkout, patch collection, the independent check, receipts and `tests_passed` are the same
+code path; only the agent container changes. Adapters live in `runner/harnesses.py`, image recipes in
+`runner/images/<agent>/`, and `benchmarks/coding_harness/` runs them side by side. Prototype: untested against real
+installs (see the pull request).
 
-- Build the agent image with `runner/images/mini-swe-agent/Dockerfile`, and put its name in
-  `hermes_image` (the field names the agent-stage image). Pin it by digest for production.
-- It calls an OpenAI-compatible `base_url` through litellm as `openai/<model>`, on the same dedicated
-  Docker network and `key_env` credential as Hermes. Subscription connections do not work with it.
-- Limits live under `mini`: `step_limit` (default 50), `cost_limit` in dollars (default 0.5),
-  `wall_time_limit_seconds` (default 540, at most 570) and `command_timeout` (default 60). The agent
-  stage is killed at 600 seconds and the whole attempt at 960, so the wall-time limit must stay below 600.
-- Exit status mapping: `Submitted` is a normal run. `LimitsExceeded`, `TimeExceeded` and
-  `RepeatedFormatError` still produce a patch that the independent check runs against, but
-  `tests_passed` is false and the label says the agent stopped. Any other failure, including a rejected
-  credential, fails the step with no patch.
-- The artifact body carries the exit status, steps, model calls, cost, the trajectory's SHA-256 and size,
-  and the first 30 commands. The full trajectory JSON is not stored, because the receipt and 24 KB patch
-  caps leave no room for it.
+- Build the agent image and put its name in `hermes_image` (the field names the agent-stage image). Pin by digest.
+- Every one of these agents runs under `runner/harness_guest.py`, which serves an OpenAI-compatible endpoint on
+  loopback for the agent, forwards it, and counts tokens. With a `subscription` profile the container stays
+  offline and completions go through the same desktop transport as Hermes, so the agent uses the owner's ChatGPT
+  plan without ever seeing a token. With `base_url` and `key_env` the guest forwards to that endpoint.
+- `harness_timeout_seconds` (default 570, at most 585) stops the agent before the 600 second stage cap so the patch
+  is still collected. An agent stopped this way has its patch checked but is never reported as passed.
+- `"metered": true` runs Hermes through the same guest so its tokens are counted too.
+- mini-swe-agent limits live under `mini`: `step_limit` (default 50), `cost_limit` in dollars (default 0.5),
+  `wall_time_limit_seconds` (default 540, below `harness_timeout_seconds`) and `command_timeout` (default 60).
+  `Submitted` is a normal run. `LimitsExceeded`, `TimeExceeded` and `RepeatedFormatError` still produce a patch that is
+  checked, but `tests_passed` is false. Any other failure fails the step. The artifact body carries the exit status,
+  steps, cost, trajectory hash and first 30 commands.
+- The artifact body also carries the agent's exit code, run time, model calls and token counts.
 
 Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,
 and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and

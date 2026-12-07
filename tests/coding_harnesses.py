@@ -1,0 +1,363 @@
+"""Harness adapters, the metering guest and the benchmark runner.
+
+The guest tests run a fake harness (a Python script) against a scripted OpenAI-compatible server, so
+they need no container engine and no real harness. The mini-swe-agent end-to-end test needs
+`pip install mini-swe-agent` and skips without it. Real harness installs, containers and real
+subscription runs are not covered here.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from benchmarks.coding_harness import bench
+from runner import harnesses
+from runner.hermes_coding import CodingError, coding_artifact, validate_profile
+from tests.mini_swe_agent import PATCH, base_profile
+
+# The guest runs `python -I`, which ignores user site packages, so probe the same way.
+HAVE_MINI = subprocess.run([sys.executable, "-I", "-c", "import minisweagent"], capture_output=True).returncode == 0
+
+GUEST = (ROOT / "runner" / "harness_guest.py").read_text()
+CONTEXT = json.dumps(dict(instruction="Fix it", brief="the brief", feedback="", previous=None, followups=["hurry"])).encode()
+# A harness that reads the task from argv or stdin, makes two model calls and edits a file.
+FAKE = r'''
+import json, os, sys, urllib.request
+base = os.environ["FAKE_BASE"]
+task = sys.stdin.read() if "--stdin" in sys.argv else sys.argv[-1]
+for i in range(2):
+    req = urllib.request.Request(base + "/chat/completions", json.dumps({"model": os.environ["FAKE_MODEL"], "messages": [{"role": "user", "content": task}]}).encode(),
+                                 {"Content-Type": "application/json"})
+    urllib.request.urlopen(req).read()
+open("value", "w").write("after\n")
+print(json.dumps({"type": "result", "usage": {"cost_usd": 0.5}}))
+print("task-seen:" + ("hurry" in task and "the brief" in task).__str__())
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
+'''
+
+
+class Model(BaseHTTPRequestHandler):
+    seen = []
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).seen.append((self.path, self.headers.get("Authorization"), body))
+        data = json.dumps({"id": "x", "choices": [], "usage": {"prompt_tokens": 100, "completion_tokens": 7,
+                           "prompt_tokens_details": {"cached_tokens": 40}}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+class GuestTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.work = self.root / "work"
+        self.work.mkdir()
+        (self.root / "fake.py").write_text(FAKE)
+        Model.seen = []
+        self.server = HTTPServer(("127.0.0.1", 0), Model)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def spec(self, **extra):
+        spec = dict(argv=[sys.executable, str(self.root / "fake.py"), "{task}"], env={"FAKE_BASE": "{base_url}", "FAKE_MODEL": "{model}"},
+                    model="m-1", timeout=30, cwd=str(self.work), upstream=f"http://127.0.0.1:{self.server.server_port}/v1")
+        spec.update(extra)
+        return spec
+
+    def direct(self, spec, **env):
+        run = subprocess.run([sys.executable, "-I", "-c", GUEST, "direct", json.dumps(spec)], input=CONTEXT, capture_output=True,
+                             env=dict(os.environ, HOME=str(self.root), OPENAI_API_KEY="sk-real", **env), timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr.decode()[-1500:])
+        return run.stdout
+
+    def test_direct_mode_meters_and_forwards_with_the_real_key(self):
+        result = harnesses.parse(self.direct(self.spec()))
+        self.assertEqual(result["exit_code"], 0)
+        self.assertFalse(result["timed_out"])
+        self.assertEqual(result["meter"], dict(requests=2, errors=0, prompt_tokens=200, completion_tokens=14, cached_tokens=80,
+                                               model_seconds=result["meter"]["model_seconds"]))
+        self.assertEqual((self.work / "value").read_text(), "after\n")
+        self.assertEqual(Model.seen[0][0], "/v1/chat/completions")
+        self.assertEqual(Model.seen[0][1], "Bearer sk-real")
+        self.assertIn("task-seen:True", result["tail"])
+        self.assertEqual(harnesses.outcome("pi", result), "submitted")
+        self.assertEqual(harnesses.reported("pi", result), {"cost_usd": 0.5})
+
+    def test_stdin_task_files_and_placeholders(self):
+        spec = self.spec(argv=[sys.executable, str(self.root / "fake.py"), "--stdin"], stdin="task",
+                         files={"{home}/cfg/x.json": '{"u": "{base_url}", "o": "{origin}"}'}, env={"FAKE_BASE": "{base_url}", "FAKE_MODEL": "{model}", "CFG": "{home}/cfg/x.json"})
+        result = harnesses.parse(self.direct(spec))
+        self.assertIn("task-seen:True", result["tail"])
+        written = json.loads((self.root / "cfg" / "x.json").read_text())
+        self.assertTrue(written["u"].startswith("http://127.0.0.1:") and written["u"].endswith("/v1"))
+        self.assertEqual(written["o"] + "/v1", written["u"])
+
+    def test_nonzero_exit_timeout_and_missing_binary(self):
+        failed = harnesses.parse(self.direct(self.spec(), FAKE_EXIT="3"))
+        self.assertEqual((failed["exit_code"], harnesses.outcome("pi", failed)), (3, "failed"))
+        (self.root / "slow.py").write_text("import time\ntime.sleep(60)\n")
+        slow = harnesses.parse(self.direct(self.spec(argv=[sys.executable, str(self.root / "slow.py")], timeout=1)))
+        self.assertTrue(slow["timed_out"])
+        self.assertEqual(harnesses.outcome("pi", slow), "incomplete")
+        missing = harnesses.parse(self.direct(self.spec(argv=["definitely-not-installed"])))
+        self.assertEqual((missing["exit_code"], harnesses.outcome("pi", missing)), (127, "failed"))
+
+    def test_rejected_credential_counts_as_failed_request(self):
+        class Reject(Model):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(401)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+        server = HTTPServer(("127.0.0.1", 0), Reject)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        result = harnesses.parse(self.direct(self.spec(upstream=f"http://127.0.0.1:{server.server_port}/v1")))
+        self.assertEqual((result["meter"]["requests"], result["meter"]["errors"], result["meter"]["prompt_tokens"]), (1, 1, 0))
+
+    def test_subscription_mode_uses_transport_frames_and_never_sees_a_network(self):
+        spec = self.spec()
+        spec.pop("upstream")
+        proc = subprocess.Popen([sys.executable, "-I", "-c", GUEST, "subscription", json.dumps(spec)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, env=dict(os.environ, HOME=str(self.root)))
+        proc.stdin.write(base64.b64encode(CONTEXT) + b"\n")
+        proc.stdin.flush()
+        completions = 0
+        while True:
+            frame = json.loads(proc.stdout.readline())
+            data = base64.b64decode(frame["data"])
+            if frame["kind"] == "result":
+                break
+            self.assertEqual(json.loads(data)["model"], "m-1")
+            completions += 1
+            answer = json.dumps({"usage": {"prompt_tokens": 10, "completion_tokens": 2}}).encode()
+            proc.stdin.write(json.dumps(dict(status=200, mime="application/json", data=base64.b64encode(answer).decode())).encode() + b"\n")
+            proc.stdin.flush()
+        proc.wait(timeout=30)
+        result = harnesses.parse(data)
+        self.assertEqual(completions, 2)
+        self.assertEqual((result["meter"]["prompt_tokens"], result["meter"]["completion_tokens"]), (20, 4))
+        self.assertEqual(Model.seen, [])  # the scripted server was never contacted
+
+    @unittest.skipUnless(HAVE_MINI, "requires mini-swe-agent")
+    def test_mini_swe_agent_runs_through_the_guest(self):
+        class Scripted(Model):
+            n = 0
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                type(self).n += 1
+                command = "printf 'after\\n' > value" if self.n == 1 else "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+                reply = {"id": "x", "object": "chat.completion", "created": 0, "model": body["model"],
+                         "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": "s", "tool_calls": [
+                             {"id": "c%d" % self.n, "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}}],
+                         "usage": {"prompt_tokens": 50, "completion_tokens": 5}}
+                data = json.dumps(reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+        server = HTTPServer(("127.0.0.1", 0), Scripted)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.work / "value").write_text("before\n")
+        profile = validate_profile(base_profile(self.root), self.root)
+        entry, args = harnesses.command(profile)
+        spec = json.loads(args[-1])
+        spec.update(upstream=f"http://127.0.0.1:{server.server_port}/v1", cwd=str(self.work))
+        spec["argv"][0] = sys.executable
+        spec["argv"][-1] = spec["argv"][-1].replace('"base_url"', '"cwd": "%s", "base_url"' % self.work)
+        out = subprocess.run([sys.executable, "-I", "-c", GUEST, "direct", json.dumps(spec)], input=CONTEXT, capture_output=True,
+                             env=dict(os.environ, HOME=str(self.root), MSWEA_CONFIGURED="true", MSWEA_COST_TRACKING="ignore_errors"), timeout=120)
+        result = harnesses.parse(out.stdout)
+        self.assertIsNotNone(result, out.stderr.decode()[-1500:])
+        self.assertEqual(harnesses.outcome("mini-swe-agent", result), "submitted", (result, out.stderr.decode()[-800:]))
+        self.assertEqual(result["meter"]["requests"], 2)
+        self.assertEqual(result["meter"]["prompt_tokens"], 100)
+        self.assertEqual((self.work / "value").read_text(), "after\n")
+
+
+class AdapterTests(unittest.TestCase):
+    def profile(self, agent, **extra):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return validate_profile(base_profile(root, **{**extra}) | {"agent": agent}, root)
+
+    def test_every_harness_has_a_loopback_only_chat_completions_adapter(self):
+        for name in harnesses.NAMES:
+            p = self.profile(name, metered=True)
+            entry, args = harnesses.command(p)
+            spec = json.loads(args[-1])
+            self.assertEqual((entry, args[:2], args[-2]), ("python3", ["-I", "-c"], "direct"), name)
+            self.assertIn("{origin}" if name == "goose" else "{base_url}", json.dumps(spec), name)
+            self.assertEqual(spec["upstream"], "http://models/v1")
+            self.assertNotIn("http://models", json.dumps({k: v for k, v in spec.items() if k != "upstream"}), name)
+            self.assertLess(spec["timeout"], harnesses.STAGE_SECONDS)
+
+    def test_subscription_profile_selects_frame_mode_for_every_harness(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        for name in harnesses.NAMES:
+            raw = {k: v for k, v in base_profile(root).items() if k not in ("network", "base_url")}
+            raw.update(agent=name, subscription={"provider": "chatgpt", "owner": "me"})
+            p = validate_profile(raw, root)
+            entry, args = harnesses.command(p)
+            self.assertEqual(args[-2], "subscription", name)
+            self.assertEqual(p["network"], "none")
+            self.assertNotIn("upstream", json.loads(args[-1]))
+
+    def test_profile_validation(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        base = base_profile(root)
+        for bad in (dict(agent="aider"), dict(harness_timeout_seconds=600), dict(harness_timeout_seconds=10),
+                    dict(metered="yes"), dict(model="has space"), dict(agent="mini-swe-agent", harness_timeout_seconds=100)):
+            with self.assertRaises(CodingError, msg=bad):
+                validate_profile({**base, **bad}, root)
+        for name in harnesses.NAMES:
+            self.assertEqual(validate_profile({**base, "agent": name}, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
+
+    def test_reported_usage_and_outcomes(self):
+        tail = '{"type":"session"}\n{"type":"result","status":"ok","usage":{"input":5,"output":2,"cost_usd":0.01}}'
+        result = dict(exit_code=0, timed_out=False, error="", tail=tail, meter={})
+        self.assertEqual(harnesses.reported("freehand", result)["cost_usd"], 0.01)
+        self.assertIsNone(harnesses.reported("goose", dict(result, tail="plain text")))
+        self.assertEqual(harnesses.outcome("goose", dict(result, exit_code=1)), "failed")
+        self.assertEqual(harnesses.outcome("goose", dict(result, error="OSError")), "failed")
+        self.assertIsNone(harnesses.parse(b"nothing\n"))
+        self.assertIsNone(harnesses.parse(b"FLYWHEEL_HARNESS_RESULT {bad\n"))
+
+
+class RunnerTests(unittest.TestCase):
+    def run_artifact(self, agent, harness_exit=0, timed_out=False, patch_text=PATCH, **extra):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        out = ('{"type":"result","usage":{"cost_usd":0.2}}\nFLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(
+            exit_code=harness_exit, timed_out=timed_out, error="", wall_seconds=9.5,
+            meter=dict(requests=3, errors=0, prompt_tokens=300, completion_tokens=30, cached_tokens=0, model_seconds=2.0))) + "\n")
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        calls = root / "calls.jsonl"
+        (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport json,sys\na=sys.argv[1:]\nopen(%r,'a').write(json.dumps(a)+'\\n')\n"
+                                        "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1]\n"
+                                        "if stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\n" % (str(calls), out, patch_text))
+        (bin_dir / "docker").chmod(0o755)
+        profile = validate_profile({**base_profile(root, **extra), "agent": agent, "metered": True}, root)
+        metrics = {}
+        job = dict(instruction="x", brief="b", feedback="", previous=None)
+        with patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"], MODEL_KEY="k"):
+            try:
+                artifact = coding_artifact(profile, job, metrics=metrics)
+            except CodingError as exc:
+                return exc, metrics, [json.loads(l) for l in calls.read_text().splitlines()]
+        return artifact, metrics, [json.loads(l) for l in calls.read_text().splitlines()]
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+    def test_each_harness_runs_through_the_shared_path_and_fills_metrics(self):
+        for name in ("pi", "opencode", "freehand", "goose", "hermes"):
+            artifact, metrics, calls = self.run_artifact(name, key_env="MODEL_KEY")
+            self.assertTrue(artifact["tests_passed"], name)
+            self.assertIn(("Hermes" if name == "hermes" else name) + " patch", artifact["label"])
+            self.assertEqual(metrics["meter"]["prompt_tokens"], 300)
+            self.assertTrue(metrics["passed"] and metrics["patch_verified"])
+            self.assertEqual(metrics["patch_bytes"], len(PATCH))
+            agent = next(c for c in calls if c[0] == "run" and c[c.index("--name") + 1].endswith("-agent"))
+            self.assertEqual(agent[agent.index("--entrypoint") + 1], "python3")
+            self.assertIn("OPENAI_API_KEY", agent)
+            self.assertIn("Model calls: 3", artifact["body"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+    def test_limits_failures_and_caps(self):
+        artifact, metrics, _ = self.run_artifact("pi", timed_out=True, harness_exit=-15)
+        self.assertFalse(artifact["tests_passed"])
+        self.assertIn("agent stopped: time limit", artifact["label"])
+        self.assertTrue(metrics["patch_verified"] and not metrics["passed"] and metrics["timed_out"])
+        err, metrics, _ = self.run_artifact("goose", harness_exit=1)
+        self.assertRegex(str(err), "goose did not complete")
+        self.assertEqual(metrics["meter"]["requests"], 3)  # metrics survive a failed step
+        err, _, _ = self.run_artifact("pi", patch_text=PATCH + "+" + "x" * 25000 + "\n")
+        self.assertRegex(str(err), "larger than the 24,000-byte limit")
+        err, _, _ = self.run_artifact("pi", patch_text="")
+        self.assertRegex(str(err), "empty Git diff")
+
+
+class BenchTests(unittest.TestCase):
+    def test_starter_tasks_are_valid_offline(self):
+        self.assertEqual(bench.check_tasks(), [])
+        self.assertGreaterEqual(len(bench.load_tasks()), 4)
+
+    def test_materialize_is_deterministic_and_pinned(self):
+        task = bench.load_tasks(["paginate"])[0]
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            (_, one), (_, two) = bench.materialize(task, a), bench.materialize(task, b)
+        self.assertEqual(one, two)
+        self.assertRegex(one, r"^[0-9a-f]{40}$")
+
+    def test_config_validation_and_cost(self):
+        ok = dict(model="m", verifier_image="v", subscription=dict(provider="chatgpt", owner="o"))
+        self.assertEqual(bench.validate_config(ok), list(harnesses.NAMES))
+        for bad in (dict(ok, harnesses=["aider"]), dict(ok, base_url="http://x/v1"), dict(ok, repeats=0), dict(ok, extra=1),
+                    dict(ok, pricing={"input_per_mtok": -1}), {k: v for k, v in ok.items() if k != "model"}):
+            with self.assertRaises(ValueError, msg=bad):
+                bench.validate_config(bad)
+        meter = dict(prompt_tokens=1_000_000, cached_tokens=500_000, completion_tokens=100_000)
+        price = dict(input_per_mtok=2.0, cached_input_per_mtok=0.5, output_per_mtok=10.0)
+        self.assertEqual(bench.estimate_cost(meter, price), 2.25)
+        self.assertIsNone(bench.estimate_cost(meter, None))
+
+    def test_run_all_records_comparable_rows_and_resumes(self):
+        config = dict(model="m", verifier_image="v", subscription=dict(provider="chatgpt", owner="o"), harnesses=["pi", "goose"], repeats=2,
+                      pricing=dict(input_per_mtok=1.0, output_per_mtok=2.0))
+        calls = []
+
+        def fake(profile, job, metrics=None):
+            calls.append((profile["agent"], profile["repository"], profile["check"]))
+            self.assertEqual(profile["network"], "none")
+            self.assertTrue(profile["metered"])
+            win = profile["agent"] == "pi"
+            metrics.update(meter=dict(requests=2, errors=0, prompt_tokens=1000, completion_tokens=100, cached_tokens=0, model_seconds=1),
+                           passed=win, patch_verified=win, timed_out=False, agent_seconds=3.0, patch_bytes=120)
+            if not win:
+                raise CodingError("goose did not complete the coding step")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = bench.run_all(config, out, ["paginate", "slugify"], run=fake)
+            self.assertEqual(len(rows), 8)
+            self.assertEqual(len(calls), 8)
+            self.assertIn(("pi", "bench/slugify", "/opt/checks/slugify/run.sh"), calls)
+            summary = {s["harness"]: s for s in bench.summarize(rows)}
+            self.assertEqual((summary["pi"]["passed"], summary["goose"]["passed"], summary["goose"]["errors"]), (4, 0, 4))
+            self.assertEqual(summary["pi"]["est_cost_usd"], round(4 * (1000 + 200) / 1e6, 6))
+            self.assertIsNone(summary["goose"]["est_cost_per_pass_usd"])
+            md = (out / "results.md").read_text()
+            self.assertIn("| pi | 4/4 | 100% |", md)
+            self.assertIn("goose did not complete", md)
+            data = json.loads((out / "results.json").read_text())
+            self.assertEqual(len(data["runs"]), 8)
+            bench.run_all(config, out, ["paginate", "slugify"], run=fake)  # resume: nothing re-run
+            self.assertEqual(len(calls), 8)
+
+
+if __name__ == "__main__":
+    unittest.main()

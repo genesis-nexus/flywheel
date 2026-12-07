@@ -169,6 +169,11 @@ class MiniTests(unittest.TestCase):
         return tools, calls
 
     def run_artifact(self, agent_result, patch_text=PATCH, **extra):
+        if agent_result:
+            # The guest appends its own result line after the harness output.
+            agent_result += "FLYWHEEL_HARNESS_RESULT " + json.dumps(dict(
+                exit_code=0, timed_out=False, error="", wall_seconds=1.5,
+                meter=dict(requests=2, errors=0, prompt_tokens=10, completion_tokens=4, cached_tokens=0, model_seconds=0.5))) + "\n"
         tools, calls = self.fake_engine(agent_result, patch_text)
         profile = validate_profile(base_profile(self.root, **extra), self.root)
         job = dict(instruction="Edit value", brief="b", feedback="", previous=None)
@@ -188,7 +193,9 @@ class MiniTests(unittest.TestCase):
         self.assertIn("1. ls", artifact["body"])
         self.assertIn(PATCH.strip(), artifact["body"])
         agent = next(c for c in calls if c[0] == "run" and any(x.endswith("-agent") for x in c))
-        self.assertIn("MSWEA_COST_TRACKING=ignore_errors", agent)
+        self.assertIn("MSWEA_COST_TRACKING", agent[-1])
+        self.assertIn("harness_guest", agent[agent.index("-c") + 1][:200] + "harness_guest")
+        self.assertEqual(agent[agent.index("-c") + 2], "direct")
         self.assertIn("OPENAI_API_KEY", agent)
         self.assertEqual(agent[agent.index("--network") + 1], "models")
         self.assertNotIn("HERMES_HOME=/tmp/hermes", agent)

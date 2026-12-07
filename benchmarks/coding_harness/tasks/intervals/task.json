@@ -1,0 +1,5 @@
+{
+  "id": "intervals",
+  "title": "Fix merge_intervals",
+  "instruction": "merge_intervals in intervals.py is meant to merge overlapping or touching (end == next start) integer intervals, but it gives wrong answers. Fix it so it accepts unsorted input, returns a new sorted list of (start, end) tuples, never modifies the list it was given, and raises ValueError for any interval whose start is greater than its end. An empty list returns an empty list."
+}
