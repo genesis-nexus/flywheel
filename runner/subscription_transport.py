@@ -68,7 +68,7 @@ def check_connection(provider, model, account=None):
         raise ValueError("Connect the model selected in the coding profile")
 
 
-def run(provider, model, command, account=None):
+def run(provider, model, command, account=None, pooled=False):
     record = connection(provider, account)
     prompt = sys.stdin.buffer.read(512 * 1024 + 1)
     if len(prompt) > 512 * 1024:
@@ -91,6 +91,12 @@ def run(provider, model, command, account=None):
                 if frame["kind"] != "completion" or len(data) > 2 * 1024 * 1024 or json.loads(data).get("model") != model:
                     raise ValueError("Unexpected subscription request or model")
                 status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data)
+                if pooled and status in (401, 403, 429):
+                    try:
+                        from .account_pool import Pool
+                    except ImportError:  # run as a script by the worker command
+                        from account_pool import Pool
+                    Pool().rest(account, status)
                 print("FW_EVENT " + json.dumps({
                     "id": uuid.uuid4().hex, "kind": "subscription", "name": provider,
                     "status": "ok" if 200 <= status < 300 else "error", "http_status": status,
@@ -110,9 +116,15 @@ def run(provider, model, command, account=None):
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        account = None
-        if args and args[0].startswith("--account="):
-            account, args = args[0].split("=", 1)[1], args[1:]
-        sys.exit(run(args[0], args[1], args[2:], account))
+        account, pooled = None, False
+        while args and args[0].startswith("--"):
+            if args[0].startswith("--account="):
+                account = args[0].split("=", 1)[1]
+            elif args[0] == "--pooled":
+                pooled = True
+            else:
+                raise ValueError("Unknown option")
+            args = args[1:]
+        sys.exit(run(args[0], args[1], args[2:], account, pooled))
     except (OSError, ValueError, KeyError, http.client.HTTPException):
         sys.exit("Subscription unavailable. Check the desktop connection, model and plan allowance.")
