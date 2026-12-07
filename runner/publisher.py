@@ -105,13 +105,15 @@ def publisher_profile(path, coding):
         raise ValueError("Invalid publication base branch")
     subprocess.run(["git","check-ref-format","refs/heads/"+cfg["base_branch"]],check=True)
     branch = cfg["base_branch"]
-    revision = coding["revision"]
+    revision = coding.get("revision")
     ref = "refs/remotes/origin/" + branch
     try:
+        if not revision or not coding.get("checkout"):
+            raise ValueError("coding profile has no revision or checkout")
         tip = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref],
                              cwd=coding["checkout"], capture_output=True, text=True,
                              check=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         logging.getLogger(__name__).warning("Publisher preflight skipped: could not resolve %s in the coding checkout", ref)
     else:
         if revision != tip:
