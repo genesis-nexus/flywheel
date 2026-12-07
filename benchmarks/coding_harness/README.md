@@ -83,6 +83,10 @@ The account is stored on each row, abandoned attempts go to `attempts.jsonl`, an
 An account that runs out mid-run still counts toward that harness's allowance and can bias results: use the same
 accounts for every harness and `repeats` above 1.
 
+## Results dashboard
+
+`python3 benchmarks/coding_harness/dashboard/serve.py --results ~/results` serves a single page on `127.0.0.1:8765` (loopback only, read-only, no external assets): comparison table per harness and mode (native vs ACP), time and token bars, a per-task pass/fail matrix, and a detail view per run. It reads every `<results>/<set>/runs.jsonl` (plus `accounts.json` and `attempts.jsonl` when present), refreshes every 8 seconds and marks a run in progress when a `runs.jsonl` changed in the last 150 seconds. By default it shows the latest run per harness and task; tick "include superseded runs" to see all. Raw `.json`, `.jsonl`, `.md` and `.txt` files are under `/raw/`. View it from a laptop with `ssh -N -L 8765:127.0.0.1:8765 user@host`. Tested only with the unit test in `tests/results_dashboard.py` and a browser screenshot on one machine.
+
 ## Add a task
 
 Create `tasks/<id>/` with:
