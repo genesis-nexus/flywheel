@@ -211,6 +211,11 @@ installs (see the pull request).
   `Submitted` is a normal run. `LimitsExceeded`, `TimeExceeded` and `RepeatedFormatError` still produce a patch that is
   checked, but `tests_passed` is false. Any other failure fails the step. The artifact body carries the exit status,
   steps, cost, trajectory hash and first 30 commands.
+- `"driver": "acp"` drives `hermes`, `opencode`, `goose` or `pi` over the Agent Client Protocol (v1, stdio)
+  instead of their native headless command, with the same endpoint, metering and subscription transport.
+  `session/request_permission` is answered by one policy (deny network fetches and paths outside the work
+  directory) and the `session/update` stream is summarised into the run record. See
+  `benchmarks/coding_harness/README.md`.
 - The artifact body also carries the agent's exit code, run time, model calls and token counts.
 
 Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,

@@ -12,6 +12,10 @@ An adapter is a function `profile -> spec` returning:
   env     extra environment variables (placeholders allowed)
   files   {path: content} written before launch (placeholders allowed)
   stdin   "task" (prompt text), "context" (raw step context JSON) or None
+
+Profile field "driver" picks how the harness is driven: "native" (default, the adapter's own headless
+command above) or "acp" (the Agent Client Protocol over stdio, for the harnesses in ACP_COMMANDS). The
+model endpoint, metering and subscription transport are identical in both, so the two can be compared.
 """
 import json
 from pathlib import Path
@@ -79,6 +83,15 @@ def _hermes(profile):
                       "--provider", "custom", "--model", "{model}", "--base-url", "{base_url}"], stdin="context")
 
 
+DRIVERS = ("native", "acp")
+# ACP agent command per harness. pi has no ACP mode of its own: `pi-acp` is a separate npm adapter that
+# starts `pi`. mini-swe-agent and freehand do not publish an ACP mode.
+ACP_COMMANDS = {HERMES: ["hermes", "acp"], "opencode": ["opencode", "acp"], "goose": ["goose", "acp"], "pi": ["pi-acp"]}
+# Extra config an ACP launch needs on top of the native adapter's files and env (ACP has no flag for the model).
+ACP_FILES = {
+    "pi": lambda: {"{home}/pi/settings.json": _json({"defaultProvider": "flywheel", "defaultModel": "{model}"})},
+    "hermes": lambda: {"{home}/hermes/config.yaml": _json({"model": {"provider": "custom", "default": "{model}", "base_url": "{base_url}"}})},
+}
 ADAPTERS = {"mini-swe-agent": _mini, "pi": _pi, "opencode": _opencode, "freehand": _freehand, "goose": _goose,
             HERMES: _hermes}
 # Default agent images. Build them with runner/images/<name>/Dockerfile and pin by digest.
@@ -86,7 +99,7 @@ IMAGES = {name: f"flywheel-{name}:local" for name in NAMES}
 
 
 def uses_guest(profile):
-    return profile.get("agent", HERMES) != HERMES or bool(profile.get("metered"))
+    return profile.get("agent", HERMES) != HERMES or bool(profile.get("metered")) or profile.get("driver") == "acp"
 
 
 def validate(profile):
@@ -98,6 +111,10 @@ def validate(profile):
         raise CodingError("metered must be true or false")
     if not MODEL_ID.fullmatch(str(profile.get("model", ""))):
         raise CodingError("Invalid model identifier")
+    if profile.setdefault("driver", "native") not in DRIVERS:
+        raise CodingError("driver must be native or acp")
+    if profile["driver"] == "acp" and profile["agent"] not in ACP_COMMANDS:
+        raise CodingError("No ACP command is known for " + profile["agent"] + ". ACP harnesses: " + ", ".join(ACP_COMMANDS))
     timeout = profile.setdefault("harness_timeout_seconds", DEFAULT_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 30 <= timeout <= STAGE_SECONDS - 15:
         raise CodingError(f"harness_timeout_seconds must be a whole number from 30 to {STAGE_SECONDS - 15}")
@@ -112,6 +129,12 @@ def validate(profile):
 def command(profile):
     """Entrypoint and arguments of the agent container for a guest-run harness."""
     spec = ADAPTERS[profile["agent"]](profile)
+    if profile.get("driver") == "acp":
+        spec["argv"] = list(ACP_COMMANDS[profile["agent"]])
+        spec.update(driver="acp", stdin=None)
+        spec["files"] = {**(spec.get("files") or {}), **ACP_FILES.get(profile["agent"], dict)()}
+        if profile["agent"] == "hermes":
+            spec["env"] = {**(spec.get("env") or {}), "HERMES_HOME": "{home}/hermes"}
     spec.update(model=profile["model"], timeout=profile["harness_timeout_seconds"])
     if "subscription" in profile:
         mode = "subscription"
@@ -154,6 +177,9 @@ def reported(agent, result):
         from . import mini_swe_agent
         mini = mini_swe_agent.parse(result["tail"].encode())
         return {"cost_usd": mini.get("cost"), "api_calls": mini.get("api_calls")} if mini else None
+    acp = (result.get("acp") or {}).get("usage")
+    if acp and isinstance(acp.get("cost"), dict) and acp["cost"].get("currency") == "USD":
+        return {"cost_usd": acp["cost"].get("amount"), "context_tokens": acp.get("used")}
     found = None
     for event in _json_lines(result["tail"]):
         if agent == "freehand" and event.get("type") == "result":
@@ -167,6 +193,11 @@ def outcome(agent, result):
     """'submitted', 'incomplete' (stopped on a limit, patch still checked) or 'failed'."""
     if result.get("error"):
         return "failed"
+    if result.get("acp") is not None:
+        if result["timed_out"]:
+            return "incomplete"
+        stop = result["acp"].get("stop_reason")
+        return "submitted" if stop == "end_turn" else "incomplete" if stop in ("max_tokens", "max_turn_requests") else "failed"
     if agent == "mini-swe-agent":
         from . import mini_swe_agent
         mini = mini_swe_agent.parse(result["tail"].encode())
@@ -185,6 +216,10 @@ def evidence(agent, result):
              f"{result.get('wall_seconds')}s",
              f"Model calls: {meter['requests']} ({meter['errors']} failed), tokens in/out/cached: "
              f"{meter['prompt_tokens']}/{meter['completion_tokens']}/{meter['cached_tokens']}"]
+    acp = result.get("acp")
+    if acp:
+        lines.append(f"ACP v{acp['protocol']}: stop {acp['stop_reason']}, tool calls {acp['tool_calls']}, permissions "
+                     f"allowed {acp['permissions_allowed']} / denied {acp['permissions_denied']}")
     if agent == "mini-swe-agent":
         from . import mini_swe_agent
         mini = mini_swe_agent.parse(result["tail"].encode())

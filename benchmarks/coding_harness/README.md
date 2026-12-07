@@ -27,6 +27,31 @@ usage in the stream. Hermes is run through the same guest when the profile has `
 benchmark sets. Cost is an estimate from `pricing` in the config (per million tokens, same table for every
 harness); subscription runs do not bill per token. `reported` in `results.json` keeps what a harness printed itself.
 
+## Native adapters versus ACP
+
+Hermes, OpenCode, goose and Pi can also be driven over the [Agent Client Protocol](https://agentclientprotocol.com)
+(version 1, JSON-RPC over stdio): put `pi@acp`, `opencode@acp`, `goose@acp` or `hermes@acp` in `harnesses` next to
+the plain name to compare the two drivers on the same tasks and model. In the profile this is `"driver": "acp"`
+(default `"native"`). mini-swe-agent and Freehand have no ACP mode and are rejected.
+
+- The guest is the ACP client. It sends `initialize` (version 1 only; any other answer is a failed run), opens one
+  session in `/work` with no MCP servers, sends the task as one `session/prompt`, and ends at the stop reason.
+  `end_turn` is a normal run, `max_tokens` and `max_turn_requests` are incomplete (patch checked, never a pass),
+  anything else is a failure. The harness timeout sends `session/cancel` and kills the agent.
+- The model endpoint is unchanged: the agent is configured (files and env, since ACP has no model flag) to use the
+  loopback meter, so tokens and the subscription transport are the same as in native mode.
+- One permission policy answers `session/request_permission` for every harness: allow, unless the tool call is a
+  network fetch or names a path (from `locations` or common path fields of `rawInput`) outside `/work` and the
+  scratch home. Commands inside an allowed `execute` call are not inspected; the container is the boundary. Only
+  agents that ask are governed by this: an agent that runs in an auto-approve mode never asks.
+- The client advertises no file-system or terminal capabilities, so agents use their own tools.
+- `session/update` notifications are summarised into the run record (`acp` in `runs.jsonl` and `results.json`):
+  update counts, each tool call with kind, status and paths, permission decisions and denials, the last
+  `usage_update`, and the tail of the final message. The summary is capped at 9 KB. A `usage_update` cost in USD
+  appears as `reported`. Token totals still come from the meter.
+- Pi needs the separate `pi-acp` adapter in its image (it starts `pi`), and Hermes needs its ACP extra. The adapters
+  write the model into the agent's config (`pi` settings, Hermes `config.yaml`); the Hermes file format is a guess.
+
 ## Run it
 
 ```sh

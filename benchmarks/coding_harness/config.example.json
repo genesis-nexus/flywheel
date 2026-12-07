@@ -5,7 +5,11 @@
     "pi",
     "opencode",
     "freehand",
-    "goose"
+    "goose",
+    "pi@acp",
+    "opencode@acp",
+    "goose@acp",
+    "hermes@acp"
   ],
   "model": "REPLACE-WITH-MODEL-ID",
   "subscription": {

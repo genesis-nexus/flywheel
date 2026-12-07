@@ -62,7 +62,7 @@ class Model(BaseHTTPRequestHandler):
         pass
 
 
-class GuestTests(unittest.TestCase):
+class GuestBase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -88,6 +88,9 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr.decode()[-1500:])
         return run.stdout
 
+
+
+class GuestTests(GuestBase):
     def test_direct_mode_meters_and_forwards_with_the_real_key(self):
         result = harnesses.parse(self.direct(self.spec()))
         self.assertEqual(result["exit_code"], 0)
@@ -249,6 +252,159 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(harnesses.parse(b"FLYWHEEL_HARNESS_RESULT {bad\n"))
 
 
+# A scripted ACP agent: JSON-RPC over stdio. It makes two model calls through the metered endpoint, edits a file,
+# asks permission for one path inside the work directory and one outside it, and reports what the client answered.
+ACP_AGENT = r'''
+import json, os, sys, urllib.request
+def send(m): sys.stdout.write(json.dumps(dict(jsonrpc="2.0", **m)) + "\n"); sys.stdout.flush()
+def read(): return json.loads(sys.stdin.readline())
+answers = []
+def ask(ident, path, kind="edit"):
+    send(dict(id=ident, method="session/request_permission", params=dict(sessionId="s1", toolCall=dict(toolCallId="t%d" % ident, kind=kind, title="touch " + path, locations=[dict(path=path)]),
+         options=[dict(optionId="yes", name="Allow", kind="allow_once"), dict(optionId="no", name="Reject", kind="reject_once")])))
+    while True:
+        m = read()
+        if m.get("id") == ident and "method" not in m:
+            return m["result"]["outcome"].get("optionId")
+while True:
+    line = sys.stdin.readline()
+    if not line: break
+    m = json.loads(line)
+    if m.get("method") == "initialize":
+        sys.stdout.write("starting up...\n")  # stray non-protocol output must be ignored
+        send(dict(id=m["id"], result=dict(protocolVersion=int(os.environ.get("ACP_VERSION", "1")), agentCapabilities={}, authMethods=[])))
+    elif m.get("method") == "session/new":
+        assert m["params"]["cwd"] == os.getcwd() and m["params"]["mcpServers"] == []
+        send(dict(id=m["id"], result=dict(sessionId="s1")))
+    elif m.get("method") == "session/prompt":
+        text = m["params"]["prompt"][0]["text"]
+        if os.environ.get("ACP_HANG"):
+            import time; time.sleep(60)
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="agent_thought_chunk", content=dict(type="text", text="thinking")))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call", toolCallId="t1", title="Edit value", kind="edit", status="pending", locations=[dict(path="value")]))))
+        inside = ask(100, os.path.join(os.getcwd(), "value"))
+        outside = ask(101, "/etc/passwd", "read")
+        fetch = ask(102, "value", "fetch")
+        for _ in range(2):
+            req = urllib.request.Request(os.environ["FAKE_BASE"] + "/chat/completions", json.dumps(dict(model="m-1", messages=[dict(role="user", content=text)])).encode(), {"Content-Type": "application/json"})
+            urllib.request.urlopen(req).read()
+        if inside == "yes":
+            open("value", "w").write("after\n")
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call_update", toolCallId="t1", status="completed"))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="usage_update", used=250, size=1000, cost=dict(amount=0.02, currency="USD")))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="decisions %s/%s/%s task-seen:%s" % (inside, outside, fetch, "hurry" in text))))))
+        send(dict(id=m["id"], result=dict(stopReason=os.environ.get("ACP_STOP", "end_turn"))))
+'''
+
+
+class AcpTests(GuestBase):
+    def spec(self, **extra):
+        (self.root / "acp_agent.py").write_text(ACP_AGENT)
+        spec = super().spec(argv=[sys.executable, str(self.root / "acp_agent.py")], driver="acp")
+        spec.update(extra)
+        return spec
+
+    def test_policy_units(self):
+        from runner.harness_guest import permission_decision
+        roots = ["/work", "/tmp"]
+        opts = [dict(optionId="a", kind="allow_once"), dict(optionId="r", kind="reject_once")]
+        call = lambda **c: dict(toolCall=c, options=opts)
+        self.assertEqual(permission_decision(call(kind="edit", locations=[dict(path="/work/x.py")]), roots, "/work")[:2], ("a", True))
+        self.assertEqual(permission_decision(call(kind="edit", locations=[dict(path="src/x.py")]), roots, "/work")[:2], ("a", True))
+        self.assertEqual(permission_decision(call(kind="edit", locations=[dict(path="/work/../etc/x")]), roots, "/work")[:2], ("r", False))
+        self.assertEqual(permission_decision(call(kind="read", rawInput=dict(file_path="/root/.ssh/id")), roots, "/work")[:2], ("r", False))
+        self.assertEqual(permission_decision(call(kind="fetch"), roots, "/work")[:2], ("r", False))
+        self.assertEqual(permission_decision(call(kind="execute", rawInput=dict(command="ls")), roots, "/work")[:2], ("a", True))
+        self.assertEqual(permission_decision(call(kind="fetch")|{"options": [dict(optionId="a", kind="allow_once")]}, roots, "/work")[0], None)
+
+    def test_session_drives_agent_applies_policy_and_records_updates(self):
+        result = harnesses.parse(self.direct(self.spec()))
+        acp = result["acp"]
+        self.assertEqual((result["exit_code"], acp["protocol"], acp["stop_reason"]), (0, 1, "end_turn"))
+        self.assertEqual(harnesses.outcome("opencode", result), "submitted")
+        self.assertEqual((acp["permissions_allowed"], acp["permissions_denied"]), (1, 2))
+        self.assertEqual({d["kind"] for d in acp["denied"]}, {"read", "fetch"})
+        self.assertEqual(acp["tool_calls"], 1)
+        self.assertEqual(acp["calls"][0]["status"], "completed")
+        self.assertEqual(acp["calls"][0]["paths"], ["value"])
+        self.assertEqual(acp["updates"]["usage_update"], 1)
+        self.assertEqual(acp["usage"]["cost"], dict(amount=0.02, currency="USD"))
+        self.assertIn("decisions yes/no/no task-seen:True", acp["final_message"])
+        self.assertEqual(acp["thought_chars"], 8)
+        self.assertEqual(result["meter"]["requests"], 2)  # the loopback meter still counts the model calls
+        self.assertEqual(result["meter"]["prompt_tokens"], 200)
+        self.assertEqual((self.work / "value").read_text(), "after\n")
+        self.assertEqual(harnesses.reported("opencode", result)["cost_usd"], 0.02)
+        self.assertIn("ACP v1: stop end_turn, tool calls 1, permissions allowed 1 / denied 2", harnesses.evidence("opencode", result))
+
+    def test_stop_reasons_version_mismatch_and_timeout(self):
+        for stop, want in (("max_tokens", "incomplete"), ("max_turn_requests", "incomplete"), ("refusal", "failed"), ("cancelled", "failed")):
+            result = harnesses.parse(self.direct(self.spec(), ACP_STOP=stop))
+            self.assertEqual(harnesses.outcome("goose", result), want, stop)
+        bad = harnesses.parse(self.direct(self.spec(), ACP_VERSION="2"))
+        self.assertIn("ACP version 2", bad["error"])
+        self.assertEqual(harnesses.outcome("goose", bad), "failed")
+        slow = harnesses.parse(self.direct(self.spec(timeout=2), ACP_HANG="1"))
+        self.assertTrue(slow["timed_out"])
+        self.assertEqual(harnesses.outcome("goose", slow), "incomplete")
+        missing = harnesses.parse(self.direct(self.spec(argv=["no-such-acp-agent"])))
+        self.assertEqual(harnesses.outcome("goose", missing), "failed")
+
+    def test_summary_stays_bounded(self):
+        from runner.harness_guest import Acp, ACP_SUMMARY_BYTES
+        client = Acp.__new__(Acp)
+        client.calls = {"c%d" % i: dict(kind="edit", status="completed", title="t" * 100, paths=["p" * 120] * 3) for i in range(500)}
+        client.permissions, client.counts, client.usage = [], {}, None
+        client.message_tail, client.thought_chars, client.stop_reason = "", 0, "end_turn"
+        self.assertLessEqual(len(json.dumps(client.summary())), ACP_SUMMARY_BYTES)
+
+
+class AcpAdapterTests(unittest.TestCase):
+    def profile(self, agent, driver, **extra):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return validate_profile({**base_profile(root), "agent": agent, "driver": driver, **extra}, root)
+
+    def test_acp_command_per_harness(self):
+        for name, argv in harnesses.ACP_COMMANDS.items():
+            spec = json.loads(harnesses.command(self.profile(name, "acp"))[1][-1])
+            self.assertEqual((spec["driver"], spec["argv"], spec["stdin"]), ("acp", argv, None), name)
+            self.assertIn("{origin}" if name == "goose" else "{base_url}", json.dumps(spec), name)
+        spec = json.loads(harnesses.command(self.profile("pi", "acp"))[1][-1])
+        self.assertIn("flywheel", spec["files"]["{home}/pi/settings.json"])
+        self.assertTrue(harnesses.uses_guest(self.profile("hermes", "acp")))
+        self.assertNotIn("driver", json.loads(harnesses.command(self.profile("pi", "native"))[1][-1]))
+
+    def test_acp_validation(self):
+        for name in ("mini-swe-agent", "freehand"):
+            with self.assertRaisesRegex(CodingError, "No ACP command"):
+                self.profile(name, "acp")
+        with self.assertRaisesRegex(CodingError, "native or acp"):
+            self.profile("pi", "rest")
+        self.assertEqual(self.profile("pi", "native")["driver"], "native")
+
+    def test_runner_records_acp_summary_and_labels_the_artifact(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        acp = dict(protocol=1, stop_reason="end_turn", updates={}, tool_calls=2, tool_call_statuses={}, permissions_allowed=2,
+                   permissions_denied=1, usage=None, thought_chars=0, final_message="", denied=[], calls=[])
+        out = "FLYWHEEL_HARNESS_RESULT " + json.dumps(dict(exit_code=0, timed_out=False, error="", wall_seconds=4, acp=acp,
+              meter=dict(requests=1, errors=0, prompt_tokens=5, completion_tokens=1, cached_tokens=0, model_seconds=1))) + "\n"
+        bin_dir = root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport sys\na=sys.argv[1:]\nif a[0]!='run': sys.exit(0)\n"
+                                        "stage=a[a.index('--name')+1].rsplit('-',1)[1]\nif stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\n" % (out, PATCH))
+        (bin_dir / "docker").chmod(0o755)
+        profile = validate_profile({**base_profile(root), "agent": "goose", "driver": "acp"}, root)
+        metrics = {}
+        with patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"]):
+            artifact = coding_artifact(profile, dict(instruction="x", brief="", feedback="", previous=None), metrics=metrics)
+        self.assertTrue(artifact["tests_passed"])
+        self.assertIn("goose (ACP) patch", artifact["label"])
+        self.assertEqual(metrics["acp"]["tool_calls"], 2)
+        self.assertIn("permissions allowed 2 / denied 1", artifact["body"])
+
+
 class RunnerTests(unittest.TestCase):
     def run_artifact(self, agent, harness_exit=0, timed_out=False, patch_text=PATCH, **extra):
         root = Path(tempfile.mkdtemp())
@@ -317,6 +473,11 @@ class BenchTests(unittest.TestCase):
     def test_config_validation_and_cost(self):
         ok = dict(model="m", verifier_image="v", subscription=dict(provider="chatgpt", owner="o"))
         self.assertEqual(bench.validate_config(ok), list(harnesses.NAMES))
+        self.assertEqual(bench.validate_config(dict(ok, harnesses=["pi", "pi@acp"])), ["pi", "pi@acp"])
+        with self.assertRaises(ValueError):
+            bench.validate_config(dict(ok, harnesses=["freehand@acp"]))
+        self.assertEqual(bench.build_profile(dict(ok, images={"pi@acp": "img"}), "pi@acp", dict(id="t"), "/c", "r")["hermes_image"], "img")
+        self.assertEqual(bench.build_profile(ok, "pi@acp", dict(id="t"), "/c", "r")["driver"], "acp")
         for bad in (dict(ok, harnesses=["aider"]), dict(ok, base_url="http://x/v1"), dict(ok, repeats=0), dict(ok, extra=1),
                     dict(ok, pricing={"input_per_mtok": -1}), {k: v for k, v in ok.items() if k != "model"}):
             with self.assertRaises(ValueError, msg=bad):

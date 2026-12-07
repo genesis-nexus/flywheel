@@ -95,10 +95,12 @@ def validate_config(config):
     unknown = set(config) - CONFIG_KEYS
     if unknown:
         raise ValueError("Unknown config key: " + ", ".join(sorted(unknown)))
-    from runner.harnesses import NAMES
+    from runner.harnesses import ACP_COMMANDS, NAMES
     harnesses = config.get("harnesses") or list(NAMES)
-    if not harnesses or set(harnesses) - set(NAMES) or len(set(harnesses)) != len(harnesses):
-        raise ValueError("harnesses must be distinct names from: " + ", ".join(NAMES))
+    allowed = set(NAMES) | {name + "@acp" for name in ACP_COMMANDS}
+    if not harnesses or set(harnesses) - allowed or len(set(harnesses)) != len(harnesses):
+        raise ValueError("harnesses must be distinct names from: " + ", ".join(NAMES)
+                         + ", and name@acp to drive hermes, opencode, goose or pi over ACP")
     for key in ("model", "verifier_image"):
         if not isinstance(config.get(key), str) or not config[key]:
             raise ValueError(f"Missing config field: {key}")
@@ -123,9 +125,12 @@ def estimate_cost(meter, pricing):
                   + meter["completion_tokens"] * pricing["output_per_mtok"]) / 1e6, 6)
 
 
-def build_profile(config, harness, task, checkout, revision):
-    profile = dict(agent=harness, repository="bench/" + task["id"], checkout=str(checkout), revision=revision,
-                   hermes_image=(config.get("images") or {}).get(harness, f"flywheel-{harness}:local"),
+def build_profile(config, label, task, checkout, revision):
+    """`label` is a harness name, or name@acp to drive the same harness over the Agent Client Protocol."""
+    harness, _, driver = label.partition("@")
+    images = config.get("images") or {}
+    profile = dict(agent=harness, driver=driver or "native", repository="bench/" + task["id"], checkout=str(checkout), revision=revision,
+                   hermes_image=images.get(label, images.get(harness, f"flywheel-{harness}:local")),
                    verifier_image=config["verifier_image"], network=config.get("network", "flywheel-model"),
                    model=config["model"], base_url=config.get("base_url", ""), check=f"/opt/checks/{task['id']}/run.sh",
                    metered=True, container_engine=config.get("container_engine", "docker"))
@@ -161,7 +166,7 @@ def run_one(config, harness, task, checkout, revision, repeat, run=None):
                 completion_tokens=meter["completion_tokens"], cached_tokens=meter["cached_tokens"],
                 tokens_metered=bool(metrics.get("meter")), est_cost_usd=estimate_cost(meter, config.get("pricing")),
                 reported_cost_usd=reported.get("cost_usd") if isinstance(reported.get("cost_usd"), (int, float)) else None,
-                patch_bytes=metrics.get("patch_bytes"),
+                patch_bytes=metrics.get("patch_bytes"), acp=metrics.get("acp"),
                 subscription=config["subscription"]["provider"] if "subscription" in config else None,
                 finished=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 

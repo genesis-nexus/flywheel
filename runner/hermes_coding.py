@@ -268,6 +268,7 @@ def coding_artifact(profile, job, session=None, metrics=None):
             agent = profile.get("agent", "hermes")
             guest = harnesses.uses_guest(profile)
             agent_name = "Hermes" if agent == "hermes" else agent
+            agent_name += " (ACP)" if profile.get("driver") == "acp" else ""
             if guest:
                 extra = ["--env", "HOME=/tmp"]
                 if agent == "hermes":
@@ -296,7 +297,8 @@ def coding_artifact(profile, job, session=None, metrics=None):
                     harness = harnesses.parse(printed)
                     if harness:
                         metrics.update(harness=agent, exit_code=harness["exit_code"], timed_out=harness["timed_out"],
-                                       meter=harness["meter"], reported=harnesses.reported(agent, harness))
+                                       meter=harness["meter"], reported=harnesses.reported(agent, harness),
+                                       acp=harness.get("acp"))
                     if harness is None or harnesses.outcome(agent, harness) == "failed":
                         reason = None
                         if agent == "mini-swe-agent" and harness:
