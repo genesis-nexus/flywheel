@@ -155,6 +155,7 @@ def coding_artifact(profile, job, session=None, metrics=None):
     token counts and verifier outcome in it, also when the step fails part way."""
     metrics = {} if metrics is None else metrics
     # Each request gets separate storage, even for overlapping attempts on one run.
+    started = time.monotonic()
     engine = profile.get("container_engine","docker")
     name = "flywheel-code-" + uuid.uuid4().hex
     repo = ["git", "-C", profile["checkout"]]
@@ -348,6 +349,11 @@ def coding_artifact(profile, job, session=None, metrics=None):
                                  passed=passed, exit_code=rc, output=output[:2000].decode("utf-8", "replace"))
                 if checking_patch:
                     candidate["verification"] = "patch"
+                else:
+                    candidate["check_name"] = Path(profile["check"]).name
+                # Record the model used by this attempt, not the current launcher profile.
+                candidate["model"] = profile["model"]
+                candidate["wall_seconds"] = round(time.monotonic() - started, 3)
                 proof = session.save(candidate, body)
             result_name = "patch check" if checking_patch else "tests"
             return {"label": f"{agent_name} patch · {result_name} {result}", "body": body, "url": None,
