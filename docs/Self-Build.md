@@ -32,4 +32,4 @@ In **Work intake → Launch history**, find the reviewed brief, its **Captured s
 
 ## Pause or resume intake
 
-The stop switch is manual: open **Work intake → Sources → Connected sources**, find the Flywheel **GitHub issue to draft PR** source, and select **Pause**. Confirm the source shows **Paused**. This disables the intake source, stopping new admissions without deleting history. It does not cancel runs that have already launched. To cancel a run that is still queued, executing, or awaiting review, open it and select **Stop run**. Select **Resume** on the source when you are ready to admit work again.
+The stop switch is manual: open **Work intake → Sources → Connected sources**, find the Flywheel **GitHub issue to draft PR** source, and select **Pause**. Confirm the source shows **Paused**. This disables the intake source, stopping new admissions without deleting history. It does not cancel runs that have already launched. Select **Resume** on the source when you are ready to admit work again.
