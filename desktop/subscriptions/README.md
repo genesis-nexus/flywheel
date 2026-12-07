@@ -31,7 +31,7 @@ Use the headless bridge for benchmark runs on a server without VS Code. Run thes
 
 1. `node desktop/subscriptions/headless.js start a1` prints a sign-in link.
 2. Open it in a private window on any device, sign in to ChatGPT account 1, name the agent and approve plan usage. The page then fails to load (`127.0.0.1` is that device, not the server). Copy the full address-bar URL.
-3. Pass the URL on standard input to `node desktop/subscriptions/headless.js finish a1`, then send EOF (Ctrl+D after pasting and pressing Enter in a terminal). The code is single use and works only with the secret kept in `pending.json` on the server; the pending sign-in expires after 30 minutes.
+3. `printf %s 'THE-URL' | node desktop/subscriptions/headless.js finish a1`. The code is single use and works only with the secret kept in `pending.json` on the server; the pending sign-in expires after 30 minutes.
 
 Repeat with a new private window for each account. Signing in with an identity already stored under another name is refused. This follows OpenAI's [open-source sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and its [self-hosted VM note](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) (finish OAuth where the browser is). Whether the code exchange accepts a pasted redirect for a callback nobody listened on is verified only up to the authorize request; see the pull request.
 
