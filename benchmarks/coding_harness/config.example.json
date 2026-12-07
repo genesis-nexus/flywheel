@@ -14,7 +14,8 @@
   "model": "REPLACE-WITH-MODEL-ID",
   "subscription": {
     "provider": "chatgpt",
-    "owner": "REPLACE_WITH_LOCAL_FLYWHEEL_OWNER"
+    "owner": "REPLACE_WITH_LOCAL_FLYWHEEL_OWNER",
+    "accounts": ["a1", "a2", "a3", "a4"]
   },
   "verifier_image": "flywheel-bench-verifier:local",
   "images": {

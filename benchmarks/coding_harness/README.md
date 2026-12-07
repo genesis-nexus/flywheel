@@ -72,6 +72,17 @@ Config keys: `harnesses`, `model`, exactly one of `subscription` or `base_url` (
 `verifier_image`, `images` (agent image per harness), `pricing`, `repeats`, `tasks`, `harness_timeout_seconds`,
 `container_engine`, `mini`.
 
+## Several ChatGPT accounts
+
+`"subscription": {"provider": "chatgpt", "owner": "...", "accounts": ["a1", "a2", "a3", "a4"]}` spreads runs over
+accounts, each served by its own bridge (see `desktop/subscriptions/README.md`). Each harness gets the accounts evenly.
+A run that hit a plan limit (HTTP 429 from the model endpoint) rests that account for `cooldown_minutes` (default 45)
+and repeats on another account; a 401 or 403 marks the account as needing a new sign-in until `accounts.json` is edited.
+If every account is resting for longer than `max_wait_minutes` (default 120) the run stops and resumes later.
+The account is stored on each row, abandoned attempts go to `attempts.jsonl`, and state to `<out>/accounts.json`.
+An account that runs out mid-run still counts toward that harness's allowance and can bias results: use the same
+accounts for every harness and `repeats` above 1.
+
 ## Add a task
 
 Create `tasks/<id>/` with:

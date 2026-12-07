@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
@@ -96,7 +97,7 @@ class GuestTests(GuestBase):
         self.assertEqual(result["exit_code"], 0)
         self.assertFalse(result["timed_out"])
         self.assertEqual(result["meter"], dict(requests=2, errors=0, prompt_tokens=200, completion_tokens=14, cached_tokens=80,
-                                               model_seconds=result["meter"]["model_seconds"]))
+                                               model_seconds=result["meter"]["model_seconds"], statuses={}))
         self.assertEqual((self.work / "value").read_text(), "after\n")
         self.assertEqual(Model.seen[0][0], "/v1/chat/completions")
         self.assertEqual(Model.seen[0][1], "Bearer sk-real")
@@ -518,6 +519,118 @@ class BenchTests(unittest.TestCase):
             self.assertEqual(len(data["runs"]), 8)
             bench.run_all(config, out, ["paginate", "slugify"], run=fake)  # resume: nothing re-run
             self.assertEqual(len(calls), 8)
+
+
+class AccountPoolTests(unittest.TestCase):
+    SUB = dict(provider="chatgpt", owner="o", accounts=["a1", "a2", "a3"], cooldown_minutes=30, max_wait_minutes=10)
+
+    def pool(self, tmp, clock, sleeps=None, rows=()):
+        sleep = (lambda s: (sleeps.append(s), clock.__setitem__(0, clock[0] + s))) if sleeps is not None else None
+        return bench.AccountPool(self.SUB, Path(tmp) / "accounts.json", rows, clock=lambda: clock[0], sleep=sleep)
+
+    def test_spreads_each_harness_evenly_and_rests_a_limited_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock = [1000.0]
+            pool = self.pool(tmp, clock)
+            order = [pool.acquire("pi") for _ in range(4)] + [pool.acquire("goose")]
+            self.assertEqual(sorted(order[:3]), ["a1", "a2", "a3"])
+            self.assertTrue(pool.report("a1", dict(passed=False, statuses={"429": 2})))
+            self.assertNotIn("a1", pool.available())
+            clock[0] += 31 * 60
+            self.assertIn("a1", pool.available())
+            self.assertFalse(pool.report("a2", dict(passed=True, statuses={"429": 1})))
+            self.assertFalse(pool.report("a2", dict(passed=False, statuses={"500": 1})))
+            # a restart keeps the cooldown
+            pool.report("a3", dict(passed=False, statuses={"429": 1}))
+            again = self.pool(tmp, clock)
+            self.assertNotIn("a3", again.available())
+
+    def test_sign_in_rejection_waits_for_a_person_and_all_resting_raises_or_waits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clock, sleeps = [0.0], []
+            pool = self.pool(tmp, clock, sleeps)
+            pool.report("a1", dict(passed=False, statuses={"401": 1}))
+            self.assertTrue(pool.state["a1"]["needs_login"])
+            pool.report("a2", dict(passed=False, statuses={"429": 1}))
+            self.assertEqual(pool.acquire("pi"), "a3")
+            pool.report("a3", dict(passed=False, statuses={"429": 1}))
+            with self.assertRaises(bench.PoolExhausted):  # rests 30 minutes, the limit is 10
+                pool.acquire("pi")
+            pool.max_wait = 3600
+            self.assertIn(pool.acquire("pi"), ("a2", "a3"))
+            self.assertEqual(len(sleeps), 1)
+            for n in ("a2", "a3"):
+                pool.report(n, dict(passed=False, statuses={"403": 1}))
+            with self.assertRaises(bench.PoolExhausted):
+                pool.acquire("pi")
+
+    def test_run_all_retries_a_limited_run_on_another_account_and_records_the_account(self):
+        config = dict(model="m", verifier_image="v", subscription=self.SUB, harnesses=["pi"], repeats=1)
+        seen = []
+
+        def fake(profile, job, metrics=None):
+            account = profile["subscription"]["account"]
+            seen.append(account)
+            self.assertEqual(set(profile["subscription"]), {"provider", "owner", "account"})
+            limited = account == "a1"
+            metrics.update(meter=dict(requests=1, errors=int(limited), prompt_tokens=1, completion_tokens=1, cached_tokens=0,
+                                      model_seconds=1, statuses={"429": 1} if limited else {}),
+                           passed=not limited, patch_verified=not limited, timed_out=False, agent_seconds=1.0, patch_bytes=1)
+            if limited:
+                raise CodingError("pi subscription run failed")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rows = bench.run_all(config, out, ["paginate", "slugify"], run=fake)
+            self.assertEqual(seen, ["a1", "a2", "a3"])  # a1 limited once, then rested for the second task
+            self.assertEqual([r["account"] for r in rows], ["a2", "a3"])
+            self.assertTrue(all(r["passed"] for r in rows))
+            self.assertEqual(rows[0]["accounts_tried"], ["a1", "a2"])
+            self.assertEqual(len((out / "attempts.jsonl").read_text().splitlines()), 1)
+            self.assertTrue(json.loads((out / "accounts.json").read_text())["a1"]["until"] > 0)
+
+    def test_config_accepts_accounts_and_rejects_bad_ones(self):
+        ok = dict(model="m", verifier_image="v", subscription=self.SUB)
+        bench.validate_config(ok)
+        for bad in (dict(accounts=[]), dict(accounts=["A"]), dict(accounts=["a", "a"]), dict(accounts="a1"), dict(provider="copilot"),
+                    dict(cooldown_minutes=-1), dict(unknown=1)):
+            with self.assertRaises(ValueError, msg=bad):
+                bench.validate_config(dict(ok, subscription={**self.SUB, **bad}))
+        profile = bench.build_profile(ok, "pi", dict(id="t"), "/c", "r", "a2")
+        self.assertEqual(profile["subscription"], dict(provider="chatgpt", owner="o", account="a2"))
+
+    def test_transport_reads_the_account_connection_and_worker_command_selects_it(self):
+        from runner import subscription_transport as transport, subscriptions
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home) / ".flywheel-subscriptions"
+            account = root / "accounts" / "a2"
+            account.mkdir(parents=True, mode=0o700)
+            for d in (root, root / "accounts", account):
+                d.chmod(0o700)
+            record = account / "chatgpt.json"
+            record.write_text(json.dumps(dict(port=4242, token="b" * 64)))
+            record.chmod(0o600)
+            with unittest.mock.patch.dict(os.environ, {"HOME": home}):
+                self.assertEqual(transport.connection("chatgpt", "a2")["port"], 4242)
+                with self.assertRaises(OSError):  # the default account is a different file
+                    transport.connection("chatgpt")
+                for bad in ("../a2", "A2", "", "a" * 40):
+                    with self.assertRaises(ValueError):
+                        transport.connection("chatgpt", bad)
+                record.chmod(0o640)
+                with self.assertRaises(ValueError):
+                    transport.connection("chatgpt", "a2")
+        profile = dict(model="m", subscription=dict(provider="chatgpt", owner="o", account="a2"))
+        command = subscriptions.worker_command(profile, ["docker", "run"])
+        self.assertEqual(command[2:5], ["--account=a2", "chatgpt", "m"])
+        profile["subscription"].pop("account")
+        self.assertEqual(subscriptions.worker_command(profile, ["x"])[2:4], ["chatgpt", "m"])
+        with self.assertRaises(ValueError):
+            subscriptions.configure(dict(subscription=dict(provider="copilot", owner="o", account="a2")))
+        with self.assertRaises(ValueError):
+            subscriptions.configure(dict(subscription=dict(provider="chatgpt", owner="o", account="../x")))
+        ok = dict(subscription=dict(provider="chatgpt", owner="o", account="a2"))
+        subscriptions.configure(ok)
+        self.assertEqual(ok["base_url"], "subscription://chatgpt")
 
 
 if __name__ == "__main__":

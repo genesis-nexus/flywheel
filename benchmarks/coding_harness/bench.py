@@ -13,6 +13,7 @@ import argparse
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import statistics
@@ -106,6 +107,18 @@ def validate_config(config):
             raise ValueError(f"Missing config field: {key}")
     if ("subscription" in config) == ("base_url" in config):
         raise ValueError("Set exactly one of subscription ({provider, owner}) or base_url")
+    accounts = (config.get("subscription") or {}).get("accounts")
+    if accounts is not None and not (isinstance(accounts, list) and accounts and len(set(accounts)) == len(accounts)
+                                     and all(isinstance(a, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", a) for a in accounts)
+                                     and config["subscription"].get("provider") == "chatgpt"):
+        raise ValueError("subscription.accounts is a list of distinct short names and needs provider chatgpt")
+    extra = set(config.get("subscription") or {}) - {"provider", "owner", "accounts", "cooldown_minutes", "max_wait_minutes"}
+    if extra:
+        raise ValueError("Unknown subscription key: " + ", ".join(sorted(extra)))
+    for key in ("cooldown_minutes", "max_wait_minutes"):
+        value = (config.get("subscription") or {}).get(key, 1)
+        if type(value) not in (int, float) or value < 0:
+            raise ValueError(f"subscription.{key} must be a number of minutes")
     pricing = config.get("pricing") or {}
     if set(pricing) - PRICE_KEYS or not all(isinstance(v, (int, float)) and v >= 0 for v in pricing.values()):
         raise ValueError("pricing takes non-negative " + ", ".join(sorted(PRICE_KEYS)))
@@ -125,7 +138,7 @@ def estimate_cost(meter, pricing):
                   + meter["completion_tokens"] * pricing["output_per_mtok"]) / 1e6, 6)
 
 
-def build_profile(config, label, task, checkout, revision):
+def build_profile(config, label, task, checkout, revision, account=None):
     """`label` is a harness name, or name@acp to drive the same harness over the Agent Client Protocol."""
     harness, _, driver = label.partition("@")
     images = config.get("images") or {}
@@ -139,13 +152,15 @@ def build_profile(config, label, task, checkout, revision):
             profile[key] = config[key]
     if "subscription" in config:
         profile = {k: v for k, v in profile.items() if k not in ("network", "base_url", "key_env")}
-        profile["subscription"] = dict(config["subscription"])  # validate_profile adds the offline network
+        profile["subscription"] = {k: v for k, v in config["subscription"].items() if k in ("provider", "owner")}
+        if account:
+            profile["subscription"]["account"] = account  # validate_profile adds the offline network
     return profile
 
 
-def run_one(config, harness, task, checkout, revision, repeat, run=None):
+def run_one(config, harness, task, checkout, revision, repeat, run=None, account=None):
     from runner.hermes_coding import CodingError, coding_artifact, validate_profile
-    profile = validate_profile(build_profile(config, harness, task, checkout, revision), Path("."))
+    profile = validate_profile(build_profile(config, harness, task, checkout, revision, account), Path("."))
     job = dict(lease_id=str(uuid.uuid4()), instruction=task["instruction"], brief="", feedback="", previous=None)
     metrics, error = {}, ""
     started = time.monotonic()
@@ -168,6 +183,7 @@ def run_one(config, harness, task, checkout, revision, repeat, run=None):
                 reported_cost_usd=reported.get("cost_usd") if isinstance(reported.get("cost_usd"), (int, float)) else None,
                 patch_bytes=metrics.get("patch_bytes"), acp=metrics.get("acp"),
                 subscription=config["subscription"]["provider"] if "subscription" in config else None,
+                account=account, statuses=meter.get("statuses") or {},
                 finished=datetime.now(timezone.utc).isoformat(timespec="seconds"))
 
 
@@ -229,12 +245,97 @@ def write_report(out, rows, config):
     (out / "results.md").write_text(markdown(rows, config), encoding="utf-8")
 
 
+class PoolExhausted(RuntimeError):
+    pass
+
+
+class AccountPool:
+    """Spread runs over several ChatGPT accounts and rest an account that hits its plan limit.
+
+    State lives in <out>/accounts.json so an interrupted run resumes with the same cooldowns. Every harness is
+    spread evenly over the accounts (fewest uses by that harness first, then fewest overall). A 429 rests the account
+    for `cooldown_minutes` (default 45); a 401 or 403 marks it as needing a new sign-in until someone clears it.
+    """
+
+    def __init__(self, sub, path, rows=(), clock=time.time, sleep=time.sleep):
+        self.names = list(sub["accounts"])
+        self.cooldown = float(sub.get("cooldown_minutes", 45)) * 60
+        self.max_wait = float(sub.get("max_wait_minutes", 120)) * 60
+        self.path, self.clock, self.sleep = Path(path), clock, sleep
+        saved = json.loads(self.path.read_text()) if self.path.exists() else {}
+        self.state = {n: {**dict(until=0, needs_login=False, reason=""), **saved.get(n, {})} for n in self.names}
+        self.uses = {}
+        for row in rows:
+            if row.get("account") in self.names:
+                key = (row["harness"], row["account"])
+                self.uses[key] = self.uses.get(key, 0) + 1
+
+    def save(self):
+        self.path.write_text(json.dumps(self.state, indent=2) + "\n", encoding="utf-8")
+
+    def available(self):
+        now = self.clock()
+        return [n for n in self.names if not self.state[n]["needs_login"] and self.state[n]["until"] <= now]
+
+    def acquire(self, harness, skip=()):
+        while True:
+            free = [n for n in self.available() if n not in skip]
+            if free:
+                total = lambda n: sum(v for (h, a), v in self.uses.items() if a == n)
+                name = min(free, key=lambda n: (self.uses.get((harness, n), 0), total(n), self.names.index(n)))
+                self.uses[(harness, name)] = self.uses.get((harness, name), 0) + 1
+                return name
+            waiting = [self.state[n]["until"] for n in self.names if not self.state[n]["needs_login"] and n not in skip]
+            if not waiting:
+                raise PoolExhausted("No ChatGPT account is usable: " + ", ".join(
+                    n + (" (needs sign-in)" if self.state[n]["needs_login"] else "") for n in self.names))
+            delay = min(waiting) - self.clock()
+            if delay > self.max_wait:
+                raise PoolExhausted(f"Every account is resting for more than {self.max_wait / 60:.0f} minutes. Resume later.")
+            print(f"All accounts are resting; waiting {max(delay, 1):.0f}s", flush=True)
+            self.sleep(max(delay, 1))
+
+    def report(self, name, row):
+        """Update the account's state from a finished run. Returns True when the run should be retried elsewhere."""
+        statuses = row.get("statuses") or {}
+        if row.get("passed"):
+            return False
+        if statuses.get("429"):
+            self.state[name].update(until=self.clock() + self.cooldown, reason="plan limit (429)")
+        elif statuses.get("401") or statuses.get("403"):
+            self.state[name].update(needs_login=True, reason="sign-in rejected (%s)" % ("401" if statuses.get("401") else "403"))
+        else:
+            return False
+        self.save()
+        return True
+
+
+def run_cell(config, harness, task, checkout, revision, repeat, run, pool, out):
+    """One benchmark cell. With an account pool, a run stopped by a plan limit or rejected sign-in is repeated on
+    another account. The abandoned attempts go to attempts.jsonl, not into the results."""
+    if pool is None:
+        return run_one(config, harness, task, checkout, revision, repeat, run)
+    tried = []
+    while True:
+        account = pool.acquire(harness, skip=tried)
+        row = run_one(config, harness, task, checkout, revision, repeat, run, account)
+        tried.append(account)
+        if not pool.report(account, row) or len(tried) >= len(pool.names):
+            row["accounts_tried"] = tried
+            return row
+        with (out / "attempts.jsonl").open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row) + "\n")
+        print(f"{task['id']:12} {harness:15} #{repeat} account {account} stopped ({pool.state[account]['reason']}), trying another", flush=True)
+
+
 def run_all(config, out, selected=None, resume=True, run=None):
     harnesses = validate_config(config)
     out.mkdir(parents=True, exist_ok=True)
     log = out / "runs.jsonl"
     rows = [json.loads(line) for line in log.read_text().splitlines()] if resume and log.exists() else []
     done = {(r["task"], r["harness"], r["repeat"]) for r in rows}
+    sub = config.get("subscription") or {}
+    pool = AccountPool(sub, out / "accounts.json", rows) if sub.get("accounts") else None
     tasks = load_tasks(selected or config.get("tasks"))
     with tempfile.TemporaryDirectory(prefix="flywheel-bench-") as tmp:
         for task in tasks:
@@ -243,7 +344,7 @@ def run_all(config, out, selected=None, resume=True, run=None):
                 for harness in harnesses:  # interleaved so plan limits and time of day hit every harness alike
                     if (task["id"], harness, repeat) in done:
                         continue
-                    row = run_one(config, harness, task, checkout, revision, repeat, run)
+                    row = run_cell(config, harness, task, checkout, revision, repeat, run, pool, out)
                     rows.append(row)
                     with log.open("a", encoding="utf-8") as handle:
                         handle.write(json.dumps(row) + "\n")

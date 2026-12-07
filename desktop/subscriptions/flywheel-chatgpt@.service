@@ -1,0 +1,19 @@
+# One bridge per ChatGPT account, on a machine without a browser. Copy to ~/.config/systemd/user/, then:
+#   systemctl --user daemon-reload && systemctl --user enable --now flywheel-chatgpt@a1
+# Sign the account in first (headless.js start/finish a1). The instance name is the account name.
+# Only one bridge may serve an account: refresh tokens rotate. `loginctl enable-linger $USER` keeps it running.
+[Unit]
+Description=Flywheel ChatGPT bridge for account %i
+
+[Service]
+Environment=FLYWHEEL_CHATGPT_MODEL=
+ExecStart=/bin/sh -c 'exec node %h/flywheel/desktop/subscriptions/headless.js serve %i $FLYWHEEL_CHATGPT_MODEL'
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=%h/.flywheel-subscriptions
+
+[Install]
+WantedBy=default.target

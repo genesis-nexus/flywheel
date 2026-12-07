@@ -35,7 +35,7 @@ import urllib.request
 RESULT_PREFIX = "FLYWHEEL_HARNESS_RESULT "
 TAIL_BYTES = 18000
 INLINE_TASK_BYTES = 60000
-METER = dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0.0)
+METER = dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0.0, statuses={})
 LOCK = threading.Lock()
 
 
@@ -67,6 +67,8 @@ def count(status, payload, seconds):
     with LOCK:
         METER["requests"] += 1
         METER["errors"] += 0 if 200 <= status < 300 else 1
+        if not 200 <= status < 300:
+            METER["statuses"][str(status)] = METER["statuses"].get(str(status), 0) + 1
         METER["prompt_tokens"] += number(use.get("prompt_tokens", use.get("input_tokens")))
         METER["completion_tokens"] += number(use.get("completion_tokens", use.get("output_tokens")))
         METER["cached_tokens"] += number(details.get("cached_tokens")) if isinstance(details, dict) else 0
