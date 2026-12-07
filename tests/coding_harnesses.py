@@ -9,10 +9,13 @@ import base64
 import json
 import os
 from pathlib import Path
+import queue
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -61,6 +64,18 @@ class Model(BaseHTTPRequestHandler):
 
     def log_message(self, *a):
         pass
+
+
+def read_frame(proc, timeout=30):
+    """Read one transport frame, failing (and killing the process) instead of hanging."""
+    lines = queue.Queue()
+    threading.Thread(target=lambda: lines.put(proc.stdout.readline()), daemon=True).start()
+    try:
+        return json.loads(lines.get(timeout=timeout))
+    except queue.Empty:
+        proc.kill()
+        proc.wait()
+        raise AssertionError("no transport frame within %ss" % timeout)
 
 
 class GuestBase(unittest.TestCase):
@@ -148,7 +163,7 @@ class GuestTests(GuestBase):
         proc.stdin.flush()
         completions = 0
         while True:
-            frame = json.loads(proc.stdout.readline())
+            frame = read_frame(proc)
             data = base64.b64decode(frame["data"])
             if frame["kind"] == "result":
                 break
@@ -162,6 +177,37 @@ class GuestTests(GuestBase):
         self.assertEqual(completions, 2)
         self.assertEqual((result["meter"]["prompt_tokens"], result["meter"]["completion_tokens"]), (20, 4))
         self.assertEqual(Model.seen, [])  # the scripted server was never contacted
+
+    def test_unanswered_transport_still_ends_with_a_timeout_result(self):
+        # The host never answers the first completion. The harness is killed at the limit, and the guest must
+        # still emit its result frame rather than wait on the stuck request.
+        spec = self.spec(timeout=2)
+        spec.pop("upstream")
+        proc = subprocess.Popen([sys.executable, "-I", "-c", GUEST, "subscription", json.dumps(spec)], stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, env=dict(os.environ, HOME=str(self.root)))
+        self.addCleanup(proc.kill)
+        proc.stdin.write(base64.b64encode(CONTEXT) + b"\n")
+        proc.stdin.flush()
+        started = time.monotonic()
+        self.assertEqual(read_frame(proc, 20)["kind"], "completion")
+        frame = read_frame(proc, 20)
+        self.assertEqual(frame["kind"], "result")
+        self.assertLess(time.monotonic() - started, 20)
+        result = harnesses.parse(base64.b64decode(frame["data"]))
+        self.assertTrue(result["timed_out"])
+        self.assertEqual(harnesses.outcome("pi", result), "incomplete")
+
+    def test_chunk_sizes_are_bounded_before_reading(self):
+        import runner.harness_guest as guest
+        server = guest.ThreadingHTTPServer(("127.0.0.1", 0), guest.make_handler("direct", dict(model="m-1", upstream="http://127.0.0.1:9/v1")))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for size in (b"-1", b"ffffffff", b"200001"):
+            with self.subTest(size=size), socket.create_connection(("127.0.0.1", server.server_port), timeout=5) as conn:
+                conn.sendall(b"POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n" + size + b"\r\nabc")
+                # The connection stays open: a handler that tries to read the chunk would wait for more bytes.
+                self.assertIn(b" 400 ", conn.recv(200))
 
     @unittest.skipUnless(HAVE_MINI, "requires mini-swe-agent")
     def test_mini_swe_agent_runs_through_the_guest(self):
@@ -249,6 +295,9 @@ class AdapterTests(unittest.TestCase):
         self.assertIsNone(harnesses.reported("goose", dict(result, tail="plain text")))
         self.assertEqual(harnesses.outcome("goose", dict(result, exit_code=1)), "failed")
         self.assertEqual(harnesses.outcome("goose", dict(result, error="OSError")), "failed")
+        mini = dict(result, tail='FLYWHEEL_MINI_RESULT {"exit_status":"Submitted"}\n')
+        self.assertEqual(harnesses.outcome("mini-swe-agent", mini), "submitted")
+        self.assertEqual(harnesses.outcome("mini-swe-agent", dict(mini, timed_out=True)), "incomplete")
         self.assertIsNone(harnesses.parse(b"nothing\n"))
         self.assertIsNone(harnesses.parse(b"FLYWHEEL_HARNESS_RESULT {bad\n"))
 
@@ -317,6 +366,11 @@ class AcpTests(GuestBase):
         self.assertEqual(permission_decision(call(kind="fetch"), roots, "/work")[:2], ("r", False))
         self.assertEqual(permission_decision(call(kind="execute", rawInput=dict(command="ls")), roots, "/work")[:2], ("a", True))
         self.assertEqual(permission_decision(call(kind="fetch")|{"options": [dict(optionId="a", kind="allow_once")]}, roots, "/work")[0], None)
+        # Only a one-shot approval is ever granted, never a persistent one.
+        always = [dict(optionId="always", kind="allow_always"), dict(optionId="r", kind="reject_once")]
+        self.assertEqual(permission_decision(dict(toolCall=dict(kind="edit", locations=[dict(path="/work/x")]), options=always), roots, "/work")[:2], (None, False))
+        both = [dict(optionId="always", kind="allow_always"), dict(optionId="once", kind="allow_once")]
+        self.assertEqual(permission_decision(dict(toolCall=dict(kind="edit", locations=[dict(path="/work/x")]), options=both), roots, "/work")[:2], ("once", True))
 
     def test_session_drives_agent_applies_policy_and_records_updates(self):
         result = harnesses.parse(self.direct(self.spec()))
@@ -350,6 +404,16 @@ class AcpTests(GuestBase):
         self.assertEqual(harnesses.outcome("goose", slow), "incomplete")
         missing = harnesses.parse(self.direct(self.spec(argv=["no-such-acp-agent"])))
         self.assertEqual(harnesses.outcome("goose", missing), "failed")
+
+    def test_a_silent_agent_cannot_block_the_session_past_its_deadline(self):
+        from runner.harness_guest import Acp
+        child = subprocess.Popen(["sleep", "30"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(child.kill)
+        client = Acp(child, "/work", ["/work"])
+        started = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            client.request("session/prompt", dict(text="x" * 4_000_000), time.monotonic() + 1)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_summary_stays_bounded(self):
         from runner.harness_guest import Acp, ACP_SUMMARY_BYTES
@@ -407,7 +471,7 @@ class AcpAdapterTests(unittest.TestCase):
 
 
 class RunnerTests(unittest.TestCase):
-    def run_artifact(self, agent, harness_exit=0, timed_out=False, patch_text=PATCH, **extra):
+    def run_artifact(self, agent, harness_exit=0, timed_out=False, patch_text=PATCH, agent_rc=0, **extra):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
         out = ('{"type":"result","usage":{"cost_usd":0.2}}\nFLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(
@@ -418,7 +482,7 @@ class RunnerTests(unittest.TestCase):
         calls = root / "calls.jsonl"
         (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport json,sys\na=sys.argv[1:]\nopen(%r,'a').write(json.dumps(a)+'\\n')\n"
                                         "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1]\n"
-                                        "if stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\n" % (str(calls), out, patch_text))
+                                        "if stage=='agent': sys.stdout.write(%r); sys.exit(%d)\nif stage=='diff': sys.stdout.write(%r)\n" % (str(calls), out, agent_rc, patch_text))
         (bin_dir / "docker").chmod(0o755)
         profile = validate_profile({**base_profile(root, **extra), "agent": agent, "metered": True}, root)
         metrics = {}
@@ -453,6 +517,9 @@ class RunnerTests(unittest.TestCase):
         err, metrics, _ = self.run_artifact("goose", harness_exit=1)
         self.assertRegex(str(err), "goose did not complete")
         self.assertEqual(metrics["meter"]["requests"], 3)  # metrics survive a failed step
+        # A valid result line followed by a nonzero container exit is not a pass.
+        err, _, _ = self.run_artifact("pi", agent_rc=137)
+        self.assertRegex(str(err), "pi did not complete")
         err, _, _ = self.run_artifact("pi", patch_text=PATCH + "+" + "x" * 25000 + "\n")
         self.assertRegex(str(err), "larger than the 24,000-byte limit")
         err, _, _ = self.run_artifact("pi", patch_text="")

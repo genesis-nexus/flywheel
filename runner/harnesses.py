@@ -214,7 +214,9 @@ def outcome(agent, result):
         mini = mini_swe_agent.parse(result["tail"].encode())
         if mini is None:
             return "incomplete" if result["timed_out"] else "failed"
-        return mini_swe_agent.outcome(mini)
+        found = mini_swe_agent.outcome(mini)
+        # A run that printed its submission and then hung past the limit did not finish cleanly.
+        return "incomplete" if found == "submitted" and result["timed_out"] else found
     if result["timed_out"]:
         return "incomplete"
     return "submitted" if result["exit_code"] == 0 else "failed"
