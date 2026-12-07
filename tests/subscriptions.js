@@ -333,6 +333,58 @@ test('Claude handoff opens the installed interactive client with only the chosen
   }
 });
 
+test('headless: lock comes before any credential use; stale locks are replaced; no refresh while served', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-lock-'));
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  const headless = require('../desktop/subscriptions/headless');
+  try {
+    const dir = headless.accountDir('a1');
+    await fs.mkdir(dir, {recursive:true, mode:0o700});
+    const lock = path.join(dir, 'serve.lock');
+    // A live holder (this process): serve, status and check all stop at the lock, before looking for a credential.
+    await fs.writeFile(lock, String(process.pid), {mode:0o600});
+    await assert.rejects(headless.serve('a1'), /already served by process/);
+    await assert.rejects(headless.inspect('a1', 'status'), /already served by process/);
+    await assert.rejects(headless.inspect('a1', 'check'), /already served by process/);
+    assert.equal(await fs.readFile(lock, 'utf8'), String(process.pid));
+    // A dead holder is replaced; this account has no credential, so the command then fails on that and releases the lock.
+    const {spawnSync} = require('node:child_process');
+    const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout);
+    await fs.writeFile(lock, String(dead), {mode:0o600});
+    await assert.rejects(headless.serve('a1'), /has no credential/);
+    await assert.rejects(fs.stat(lock));
+    await fs.writeFile(lock, 'garbage', {mode:0o600});
+    await assert.rejects(headless.inspect('a1', 'status'), /has no credential/);
+    await assert.rejects(fs.stat(lock));
+  } finally {
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
+test('headless: FLYWHEEL_SUBSCRIPTIONS_DIR=. terminates and only touches the normalized base', async () => {
+  const cwd = process.cwd();
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-dot-')));
+  const parent = path.dirname(root);
+  const before = (await fs.stat(parent)).mode;
+  process.chdir(root);
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = '.';
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  try {
+    const headless = require('../desktop/subscriptions/headless');
+    assert.equal(headless.base, root);
+    await headless.start('a1');
+    assert.equal((await fs.stat(root)).mode & 0o077, 0);
+    assert.equal((await fs.stat(headless.accountDir('a1'))).mode & 0o077, 0);
+    assert.equal((await fs.stat(parent)).mode, before);
+  } finally {
+    process.chdir(cwd);
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
 test('headless sign-in: link, pasted redirect, account separation, private files', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-'));
   process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;

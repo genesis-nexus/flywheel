@@ -17,7 +17,8 @@ ACCOUNT = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}")
 def connection(provider, account=None):
     if provider not in ("chatgpt", "copilot", "copilot-cli"):
         raise ValueError("Unknown desktop provider")
-    root = Path.home() / ".flywheel-subscriptions"
+    # The same override the bridge reads, so the worker and the bridge agree on one directory.
+    root = Path(os.environ.get("FLYWHEEL_SUBSCRIPTIONS_DIR") or Path.home() / ".flywheel-subscriptions")
     if account is None:
         path = root / (provider + ".json")
         chain = [(path.parent, stat.S_ISDIR), (path, stat.S_ISREG)]

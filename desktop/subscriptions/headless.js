@@ -17,7 +17,7 @@ const path = require('node:path');
 const chatgpt = require('./chatgpt');
 const bridge = require('./bridge');
 
-const base = process.env.FLYWHEEL_SUBSCRIPTIONS_DIR || path.join(os.homedir(), '.flywheel-subscriptions');
+const base = path.resolve(process.env.FLYWHEEL_SUBSCRIPTIONS_DIR || path.join(os.homedir(), '.flywheel-subscriptions'));
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const random = () => crypto.randomBytes(32).toString('base64url');
 const PENDING_SECONDS = 1800;
@@ -29,7 +29,11 @@ function accountDir(account) {
 
 async function privateDir(dir) {
   await fs.mkdir(dir, {recursive:true, mode:0o700});
-  for (let d = dir; d.length >= base.length; d = path.dirname(d)) await fs.chmod(d, 0o700);
+  // Walk from the directory up to base and stop there. Both are absolute and normalized, so this always ends.
+  for (let d = path.resolve(dir); d === base || d.startsWith(base + path.sep); d = path.dirname(d)) {
+    await fs.chmod(d, 0o700);
+    if (d === base) break;
+  }
 }
 
 async function writeJson(file, value) {
@@ -132,24 +136,57 @@ async function open(account) {
   return {ctx, ...await chatgpt.connect(ctx, needsLogin)};
 }
 
-async function serve(account, wanted) {
-  const {ctx, models, complete} = await open(account);
-  const model = wanted || models.find(m => /codex/i.test(m.id))?.id || models[0]?.id;
-  if (!model || (wanted && !models.some(m => m.id === wanted))) throw new Error('Model not available to this account: ' + (wanted || '(none)'));
-  // A lock keeps a second bridge from refreshing (and invalidating) the same refresh token.
-  const lock = path.join(ctx.dir, 'serve.lock');
-  try { await fs.writeFile(lock, String(process.pid), {flag:'wx', mode:0o600}); }
-  catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    const pid = Number(await fs.readFile(lock, 'utf8'));
-    try { process.kill(pid, 0); throw new Error('Account "' + account + '" is already served by process ' + pid); }
-    catch (e) { if (e.code !== 'ESRCH') throw e; await fs.rm(lock, {force:true}); await fs.writeFile(lock, String(process.pid), {flag:'wx', mode:0o600}); }
+// Every command that can refresh the credential takes this lock first: refresh tokens rotate, so two processes
+// refreshing the same account invalidate each other. A lock whose process is gone is stale and is replaced.
+async function lockAccount(account) {
+  const dir = accountDir(account);
+  await privateDir(dir);
+  const lock = path.join(dir, 'serve.lock');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await fs.writeFile(lock, String(process.pid), {flag:'wx', mode:0o600});
+      return () => fs.rm(lock, {force:true});
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const pid = Number(await fs.readFile(lock, 'utf8').catch(() => '0'));
+      if (pid > 0) {
+        try { process.kill(pid, 0); } catch (e) { if (e.code !== 'ESRCH') throw e; await fs.rm(lock, {force:true}); continue; }
+        throw new Error('Account "' + account + '" is already served by process ' + pid);
+      }
+      await fs.rm(lock, {force:true});
+    }
   }
-  const connection = await bridge.listen(ctx.dir, 'chatgpt', model, complete);
-  console.error('ChatGPT account ' + account + ' ready · ' + model);
-  await new Promise(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
-  await connection.stop();
-  await fs.rm(lock, {force:true});
+  throw new Error('Could not lock account "' + account + '"');
+}
+
+async function serve(account, wanted) {
+  const unlock = await lockAccount(account);
+  try {
+    const {ctx, models, complete} = await open(account);
+    const model = wanted || models.find(m => /codex/i.test(m.id))?.id || models[0]?.id;
+    if (!model || (wanted && !models.some(m => m.id === wanted))) throw new Error('Model not available to this account: ' + (wanted || '(none)'));
+    const connection = await bridge.listen(ctx.dir, 'chatgpt', model, complete);
+    console.error('ChatGPT account ' + account + ' ready · ' + model);
+    await new Promise(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
+    await connection.stop();
+  } finally {
+    await unlock();
+  }
+}
+
+async function inspect(account, command, extra) {
+  const unlock = await lockAccount(account);
+  try {
+    const {models, complete} = await open(account);
+    console.log(JSON.stringify({account, models:models.map(m => m.id)}));
+    if (command === 'check') {
+      const model = extra || models.find(m => /codex/i.test(m.id))?.id || models[0].id;
+      const result = await complete({model, messages:[{role:'user', content:'Reply with the single word: ok'}]}, AbortSignal.timeout(120000));
+      console.log(JSON.stringify({model, reply:String(result.content ?? '').slice(0, 80), usage:result.usage}));
+    }
+  } finally {
+    await unlock();
+  }
 }
 
 async function main(argv) {
@@ -163,17 +200,11 @@ async function main(argv) {
   } else if (command === 'serve') {
     await serve(account, extra);
   } else if (command === 'status' || command === 'check') {
-    const {models, complete} = await open(account);
-    console.log(JSON.stringify({account, models:models.map(m => m.id)}));
-    if (command === 'check') {
-      const model = extra || models.find(m => /codex/i.test(m.id))?.id || models[0].id;
-      const result = await complete({model, messages:[{role:'user', content:'Reply with the single word: ok'}]}, AbortSignal.timeout(120000));
-      console.log(JSON.stringify({model, reply:String(result.content ?? '').slice(0, 80), usage:result.usage}));
-    }
+    await inspect(account, command, extra);
   } else {
     throw new Error('Usage: headless.js start|finish|serve|status|check ACCOUNT [MODEL]');
   }
 }
 
-module.exports = {accountDir, start, finish, authorizeUrl, fileContext, base};
+module.exports = {accountDir, start, finish, authorizeUrl, fileContext, lockAccount, serve, inspect, base};
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exitCode = 1; });
