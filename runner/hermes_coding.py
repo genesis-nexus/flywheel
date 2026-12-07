@@ -151,6 +151,54 @@ printf '%s\n' 'The patch applies cleanly and passes Git whitespace and conflict-
 
 
 def coding_artifact(profile, job, session=None, metrics=None):
+    """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
+    another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
+    sub = profile.get("subscription") or {}
+    if "accounts" not in sub:
+        return _coding_artifact(profile, job, session, metrics)
+    from . import account_pool
+    pool = account_pool.for_profile(profile)
+    lease = str(job.get("lease_id") or uuid.uuid4())
+    base = {k: v for k, v in sub.items() if k not in ("accounts", "max_wait_minutes")}  # keeps cooldown_minutes for the transport
+    wait = min(float(sub.get("max_wait_minutes", 8)), 10) * 60
+    tried = []
+    while True:
+        try:
+            account = pool.acquire_wait(lease, skip=tried, max_wait=wait)
+        except account_pool.AccountsUnavailable as exc:
+            raise CodingError(str(exc)) from exc
+        started = time.time()
+        try:
+            result = _coding_artifact(dict(profile, subscription=dict(base, account=account, pooled=True)),
+                                      job, session, metrics)
+            if metrics is not None:
+                metrics.update(account=account, accounts_tried=[*tried, account])
+            return result
+        except CodingError as failure:
+            try:
+                state = pool.get(account)
+            except account_pool.AccountsUnavailable as exc:
+                raise CodingError(str(exc)) from exc
+            tried.append(account)
+            stopped = state["needs_login"] or state["until"] > started
+            if not stopped:
+                raise
+            if len(tried) >= len(pool.names):
+                # Every account has stopped this run: say which and why, not just the last harness error.
+                try:
+                    why = pool.summary()
+                except account_pool.AccountsUnavailable:
+                    why = ""
+                raise CodingError("No ChatGPT account could finish this run" + (": " + why if why else "")
+                                  + ". The run can be started again once one is free.") from failure
+        finally:
+            try:
+                pool.release(account, lease)
+            except account_pool.AccountsUnavailable:
+                pass  # the state is unreadable; the next run will refuse to start and say so
+
+
+def _coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. A caller that passes a dict in `metrics` gets the harness result,
     token counts and verifier outcome in it, also when the step fails part way."""
     metrics = {} if metrics is None else metrics

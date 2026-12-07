@@ -14,7 +14,8 @@ PROVIDERS = {"chatgpt": "ChatGPT plan", "copilot": "GitHub Copilot (VS Code)", "
 
 def configure(profile):
     sub = profile.get("subscription")
-    if not isinstance(sub, dict) or not {"provider", "owner"} <= set(sub) <= {"provider", "owner", "account"}:
+    if not isinstance(sub, dict) or not {"provider", "owner"} <= set(sub) <= {
+            "provider", "owner", "account", "accounts", "cooldown_minutes", "max_wait_minutes"}:
         raise ValueError("A subscription needs a provider and a Flywheel owner")
     if sub["provider"] not in PROVIDERS:
         raise ValueError("Choose chatgpt, copilot or copilot-cli. Use Claude Code interactively for a personal Claude plan.")
@@ -23,6 +24,16 @@ def configure(profile):
     if "account" in sub and not (sub["provider"] == "chatgpt" and isinstance(sub["account"], str)
                                  and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", sub["account"])):
         raise ValueError("A subscription account is a short name (a-z, 0-9, _ -) and is available for chatgpt")
+    if "accounts" in sub:
+        names = sub["accounts"]
+        # Check each element's type before comparing them: an element like {} cannot be hashed.
+        if ("account" in sub or sub["provider"] != "chatgpt" or not isinstance(names, list) or not names
+                or not all(isinstance(n, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,31}", n) for n in names)
+                or len(set(names)) != len(names)):
+            raise ValueError("subscription.accounts is a list of distinct short account names for chatgpt, without account")
+    for key in ("cooldown_minutes", "max_wait_minutes"):
+        if key in sub and (type(sub[key]) not in (int, float) or not 0 <= sub[key] <= 1440 or "accounts" not in sub):
+            raise ValueError(f"subscription.{key} is a number of minutes and needs accounts")
     if any(k in profile for k in ("key_env", "base_url")) or profile.get("network", "none") != "none":
         raise ValueError("A personal subscription uses only its desktop connection and the offline network")
     profile.update(network="none", base_url="subscription://" + sub["provider"])
@@ -69,4 +80,8 @@ def worker_command(profile, command):
         return command
     account = profile["subscription"].get("account")
     return [sys.executable, str(Path(__file__).with_name("subscription_transport.py")),
-            *(["--account=" + account] if account else []), profile["subscription"]["provider"], profile["model"], *command]
+            *(["--account=" + account] if account else []),
+            *(["--pooled"] + (["--cooldown=" + str(profile["subscription"]["cooldown_minutes"])]
+                              if "cooldown_minutes" in profile["subscription"] else [])
+              if profile["subscription"].get("pooled") else []),
+            profile["subscription"]["provider"], profile["model"], *command]
