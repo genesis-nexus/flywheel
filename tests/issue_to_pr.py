@@ -246,6 +246,9 @@ class IssueWorkflow(unittest.TestCase):
                 (rid, 1, "agent", "current", "request", 1, '{"estimate":300}'),
                 (rid, 1, "agent", "current", "response", 2, '{"input":30,"output":5}'),
                 (rid, 1, "agent", "followup", "response", 3, '{"input":10,"output":0}'),
+                (rid, 1, "agent", "bad", "response", 4, "not json"),
+                (rid, 1, "agent", "null", "response", 5, "null"),
+                (rid, 1, "agent", "list", "response", 6, "[1]"),
             ])
             c.execute("""INSERT INTO outcomes(run_id,ordinal,repository,label,workflow,step,attempt,produced_at)
                          VALUES(?,0,?,'patch','Hermes coding','Implement',1,1)""",(rid,REPO))

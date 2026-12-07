@@ -240,7 +240,12 @@ def reported_usage(conn, rid, attempt):
     totals = {}
     for row in conn.execute("SELECT payload FROM hermes_activity WHERE run=? AND attempt=? AND kind='response'",
                             (rid, attempt)):
-        report = json.loads(row[0])
+        try:
+            report = json.loads(row[0])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(report, dict):
+            continue
         for key, _ in USAGE_FIELDS:
             count = report.get(key)
             if type(count) is int and count >= 0:
