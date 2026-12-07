@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 from pathlib import Path
@@ -103,6 +104,19 @@ def publisher_profile(path, coding):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",cfg["base_branch"]):
         raise ValueError("Invalid publication base branch")
     subprocess.run(["git","check-ref-format","refs/heads/"+cfg["base_branch"]],check=True)
+    branch = cfg["base_branch"]
+    revision = coding["revision"]
+    ref = "refs/remotes/origin/" + branch
+    try:
+        tip = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref],
+                             cwd=coding["checkout"], capture_output=True, text=True,
+                             check=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        logging.getLogger(__name__).warning("Publisher preflight skipped: could not resolve %s in the coding checkout", ref)
+    else:
+        if revision != tip:
+            raise ValueError(f"Pinned revision {revision} does not match the tip of base_branch {branch} ({tip}). "
+                             "Re-pin the coding profile to that tip, or change base_branch.")
     return cfg
 
 
