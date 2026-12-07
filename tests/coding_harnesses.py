@@ -214,7 +214,7 @@ class AdapterTests(unittest.TestCase):
             entry, args = harnesses.command(p)
             spec = json.loads(args[-1])
             self.assertEqual((entry, args[:2], args[-2]), ("python3", ["-I", "-c"], "direct"), name)
-            self.assertIn("{origin}" if name == "goose" else "{base_url}", json.dumps(spec), name)
+            self.assertIn("{base_url}", json.dumps(spec), name)
             self.assertEqual(spec["upstream"], "http://models/v1")
             self.assertNotIn("http://models", json.dumps({k: v for k, v in spec.items() if k != "upstream"}), name)
             self.assertLess(spec["timeout"], harnesses.STAGE_SECONDS)
@@ -370,7 +370,7 @@ class AcpAdapterTests(unittest.TestCase):
         for name, argv in harnesses.ACP_COMMANDS.items():
             spec = json.loads(harnesses.command(self.profile(name, "acp"))[1][-1])
             self.assertEqual((spec["driver"], spec["argv"], spec["stdin"]), ("acp", argv, None), name)
-            self.assertIn("{origin}" if name == "goose" else "{base_url}", json.dumps(spec), name)
+            self.assertIn("{base_url}", json.dumps(spec), name)
         spec = json.loads(harnesses.command(self.profile("pi", "acp"))[1][-1])
         self.assertIn("flywheel", spec["files"]["{home}/pi/settings.json"])
         self.assertTrue(harnesses.uses_guest(self.profile("hermes", "acp")))

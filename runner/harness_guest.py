@@ -266,10 +266,39 @@ def make_handler(mode, spec):
             self.send_error(404)
 
         def do_POST(self):
-            size = int(self.headers.get("Content-Length", 0))
-            if not self.path.split("?")[0].endswith("/chat/completions") or not 0 < size <= 2 * 1024 * 1024:
+            limit = 2 * 1024 * 1024
+            if not self.path.split("?")[0].endswith("/chat/completions"):
                 return self.send_error(400)
-            body = self.rfile.read(size)
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                body = b""
+                while True:
+                    try:
+                        n = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    except ValueError:
+                        return self.send_error(400)
+                    if n == 0:
+                        while self.rfile.readline().strip():
+                            pass
+                        break
+                    body += self.rfile.read(n)
+                    self.rfile.readline()
+                    if len(body) > limit:
+                        return self.send_error(400)
+                size = len(body)
+            else:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= limit:
+                    return self.send_error(400)
+                body = self.rfile.read(size)
+            if not 0 < size <= limit:
+                return self.send_error(400)
+            try:
+                req = json.loads(body)
+                if isinstance(req, dict) and req.get("model") != spec["model"]:
+                    req["model"] = spec["model"]
+                    body = json.dumps(req).encode()
+            except ValueError:
+                return self.send_error(400)
             started = time.monotonic()
             if mode == "subscription":
                 send("completion", body)

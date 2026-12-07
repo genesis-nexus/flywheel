@@ -71,9 +71,16 @@ def _freehand(profile):
 
 
 def _goose(profile):
+    # goose 1.61 sends gpt-5/6 style model names to /v1/responses, which the metered shim does not serve. A custom
+    # provider with a neutral model name stays on chat completions; the shim sets the real model upstream.
+    provider = {"name": "flywheel", "engine": "openai", "display_name": "Flywheel", "description": "metered loopback",
+                "api_key_env": "FLYWHEEL_API_KEY", "base_url": "{base_url}/chat/completions",
+                "models": [{"name": "bench-model", "context_limit": 128000}], "supports_streaming": True,
+                "requires_auth": False}
     return dict(argv=["goose", "run", "--no-session", "-i", "-"],
-                env={"GOOSE_PROVIDER": "openai", "GOOSE_MODEL": "{model}", "OPENAI_HOST": "{origin}",
-                     "OPENAI_BASE_PATH": "v1/chat/completions", "GOOSE_MODE": "auto", "GOOSE_DISABLE_KEYRING": "1",
+                files={"{home}/goose/config/goose/custom_providers/flywheel.json": _json(provider)},
+                env={"GOOSE_PROVIDER": "flywheel", "GOOSE_MODEL": "bench-model", "FLYWHEEL_API_KEY": "local-session",
+                     "GOOSE_MODE": "auto", "GOOSE_DISABLE_KEYRING": "1",
                      "XDG_CONFIG_HOME": "{home}/goose/config", "XDG_DATA_HOME": "{home}/goose/data",
                      "XDG_STATE_HOME": "{home}/goose/state"}, stdin="task")
 
