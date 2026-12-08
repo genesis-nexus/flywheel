@@ -5,6 +5,7 @@
 //   node headless.js finish ACCOUNT               read the address-bar URL from stdin and store the credential
 //   node headless.js serve  ACCOUNT [MODEL]       run this account's bridge (writes accounts/ACCOUNT/chatgpt.json)
 //   node headless.js status ACCOUNT               show model catalog; `check` sends a one-line request
+//   node headless.js usage [ACCOUNT]              report local usage from the retained logs, not remaining quota
 //
 // The sign-in page redirects to http://127.0.0.1:<port>/auth/callback, which no one listens on. The browser shows a
 // connection error; the user copies the full address-bar URL and passes it to `finish`. The PKCE verifier, state and
@@ -165,7 +166,7 @@ async function serve(account, wanted) {
     const {ctx, models, complete} = await open(account);
     const model = wanted || models.find(m => /codex/i.test(m.id))?.id || models[0]?.id;
     if (!model || (wanted && !models.some(m => m.id === wanted))) throw new Error('Model not available to this account: ' + (wanted || '(none)'));
-    const connection = await bridge.listen(ctx.dir, 'chatgpt', model, complete);
+    const connection = await bridge.listen(ctx.dir, 'chatgpt', model, complete, account);
     console.error('ChatGPT account ' + account + ' ready · ' + model);
     await new Promise(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
     await connection.stop();
@@ -189,6 +190,72 @@ async function inspect(account, command, extra) {
   }
 }
 
+const TOKEN_FIELDS = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cached_tokens'];
+const emptyUsage = () => ({requests:0, prompt_tokens:0, completion_tokens:0, total_tokens:0, cached_tokens:0,
+  rate_limits:0, last_429:null, unknown_usage:0});
+
+async function readUsageLog(file) {
+  const {O_RDONLY, O_NOFOLLOW, O_NONBLOCK} = fs.constants;
+  let handle;
+  try {
+    handle = await fs.open(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if ((await handle.stat()).isFile()) return await handle.readFile('utf8');
+  } catch (error) {
+    if (!['ENOENT', 'ELOOP'].includes(error.code)) throw error;
+  } finally { await handle?.close(); }
+  return '';
+}
+
+async function summarizeUsage(dir, account, now) {
+  const result = {account, last_24h:emptyUsage(), all_time:emptyUsage()};
+  // Read the backup first so a concurrent rename cannot count the same file twice.
+  for (const name of ['usage.jsonl.1', 'usage.jsonl']) {
+    const log = await readUsageLog(path.join(dir, name));
+    for (const line of log.split('\n')) {
+      if (!line) continue;
+      let row;
+      try { row = JSON.parse(line); } catch { continue; } // An append may be in progress.
+      if (![200, 401, 403, 429, 502].includes(row?.status) || typeof row.ts !== 'string') continue;
+      const ts = Date.parse(row.ts);
+      if (!Number.isFinite(ts)) continue;
+      const counts = TOKEN_FIELDS.map(key => Number.isSafeInteger(row[key]) && row[key] >= 0 ? row[key] : null);
+      const windows = [result.all_time];
+      if (ts >= now - 86400000 && ts <= now) windows.push(result.last_24h);
+      for (const window of windows) {
+        window.requests++;
+        for (const [i, key] of TOKEN_FIELDS.entries()) window[key] += counts[i] ?? 0;
+        if (counts.every(count => count === null)) window.unknown_usage++;
+        if (row.status === 429) {
+          window.rate_limits++;
+          if (window.last_429 === null || ts > Date.parse(window.last_429)) window.last_429 = new Date(ts).toISOString();
+        }
+      }
+    }
+  }
+  return result;
+}
+
+async function usage(account) {
+  // No account lock, credential reads or provider calls: usage is local and read-only.
+  const now = Date.now();
+  if (account !== undefined) {
+    const report = await summarizeUsage(accountDir(account), account, now);
+    console.log(JSON.stringify(report));
+    return;
+  }
+  const root = path.join(base, 'accounts');
+  const entries = await fs.readdir(root, {withFileTypes:true}).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  for (const name of entries.filter(entry => entry.isDirectory() && NAME.test(entry.name)).map(entry => entry.name).sort()) {
+    console.log(JSON.stringify(await summarizeUsage(accountDir(name), name, now)));
+  }
+  // Desktop connections share the base directory and do not name an account.
+  const desktop = await summarizeUsage(base, null, now);
+  if (desktop.all_time.requests) console.log(JSON.stringify(desktop));
+}
+
 async function main(argv) {
   const [command, account, extra] = argv;
   if (command === 'start') {
@@ -201,8 +268,10 @@ async function main(argv) {
     await serve(account, extra);
   } else if (command === 'status' || command === 'check') {
     await inspect(account, command, extra);
+  } else if (command === 'usage') {
+    await usage(account);
   } else {
-    throw new Error('Usage: headless.js start|finish|serve|status|check ACCOUNT [MODEL]');
+    throw new Error('Usage: headless.js start|finish|serve|status|check ACCOUNT [MODEL]; headless.js usage [ACCOUNT]');
   }
 }
 
