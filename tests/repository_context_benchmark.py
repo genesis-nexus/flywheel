@@ -1,13 +1,14 @@
 """Regression cases for the first repository-context benchmark checkpoint."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("FLYWHEEL_TEST_ROOT", Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(ROOT))
 from benchmarks.repository_context.meter import metered_send, score
 
