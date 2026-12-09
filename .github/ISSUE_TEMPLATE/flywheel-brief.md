@@ -14,6 +14,7 @@ Describe the smallest change that solves the problem in one patch.
 ## Acceptance criteria
 
 List the observable outcomes and the test command. Say what should make the test fail.
+Before finishing, measure the final patch with `git diff --cached | wc -c` and trim until it is under 24,000 bytes.
 
 ## Out of scope
 
