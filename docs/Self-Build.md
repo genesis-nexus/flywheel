@@ -16,6 +16,30 @@ The worker prepares a candidate patch against the pinned base revision. The inde
 
 Self-build publishes draft PRs only. A human reviews the draft in GitHub and decides whether to merge it. An agent never merges a PR.
 
+## Run the repository's tests in the verifier
+
+With `"verification": "patch"` the verifier only checks that the patch applies cleanly and has no whitespace errors or conflict markers. A patch that breaks the tests still passes. To run the repository's tests, build the self-build verifier image and point the self-build coding profile at it:
+
+```sh
+docker build -f runner/images/self-build-verifier.Dockerfile -t flywheel-self-build-verifier:<revision> .
+```
+
+Build it from the repository root at the revision whose tests you want to pin. Use `podman build` with the same arguments if your profile uses Podman. Then set these coding profile fields:
+
+```json
+"verification": "custom",
+"verifier_image": "flywheel-self-build-verifier:<revision>",
+"check": "/opt/checks/self-build-check.py"
+```
+
+- `verification`: `custom` runs `check` instead of the built-in patch check. If you leave it out, the profile uses `custom`.
+- `verifier_image`: the image the runner uses to reconstruct the candidate (the base revision plus the submitted patch) and check it. It needs `git`.
+- `check`: an executable path under `/opt/` in `verifier_image`. The runner starts it with no arguments, with the reconstructed candidate as the current directory. Exit 0 means the tests passed. The first 2000 bytes of its output appear as **Independent check** in the run evidence and the PR body.
+
+The image contains a pinned copy of `tests/` under `/opt/checks/tests/` and the check script, both taken from the revision you built. The check copies the candidate tree into a temporary directory and replaces its `tests/` with the pinned copy. It then runs a fixed set of unit test files there with `python3`. Those tests import the candidate's source, but a candidate can't change or skip them. The fixed set needs no network, Rust hub, built Flywheel binary, container engine or browser. `SUITE` in [`runner/images/self-build-check.py`](../runner/images/self-build-check.py) lists the files. The output starts with a one-line result, then the names of any failing test cases, then each test file with its status, then a short failure detail.
+
+Rebuild the image when the tests change, and keep the tag tied to the revision so the run evidence shows which tests were pinned.
+
 ## Patch limits and human-led changes
 
 - **One brief, one patch.** Keep the full patch under 24 KB and cap each execution stage at 600 seconds. If a stage has a shorter configured timeout, use that limit. If the work won’t fit, stop and ask a human to narrow the brief rather than raising the limits.
