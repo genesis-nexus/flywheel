@@ -1,0 +1,475 @@
+"""Run one coding harness inside the agent container and meter its model traffic.
+
+Started as `python3 -I -c <this file> MODE SPEC_JSON`. The step context arrives on stdin.
+
+MODE is "subscription" or "direct".
+- subscription: the container is offline. Completions leave through the transport frames on
+  stdin/stdout (see subscription_transport.py), exactly like subscription_guest.py. The result
+  goes back in a "result" frame.
+- direct: completions are forwarded over HTTP to SPEC["upstream"] with $OPENAI_API_KEY. The result
+  is printed on stdout.
+
+In both modes the harness only ever talks to an OpenAI-compatible Chat Completions server on
+loopback, so every harness is configured the same way and every model call is counted in one
+place. The result is the tail of the harness stdout followed by one FLYWHEEL_HARNESS_RESULT line.
+
+With SPEC["driver"] == "acp" the command is an Agent Client Protocol agent (protocol version 1, JSON-RPC
+over stdio). The guest is then the ACP client: it initializes, opens one session in the work directory,
+sends the task as one prompt, answers permission requests with a fixed policy, records the session/update
+notifications and ends at the prompt's stop reason. The metered loopback endpoint is unchanged.
+"""
+import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import queue
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+
+RESULT_PREFIX = "FLYWHEEL_HARNESS_RESULT "
+TAIL_BYTES = 18000
+INLINE_TASK_BYTES = 60000
+METER = dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0.0, statuses={})
+LOCK = threading.Lock()
+TRANSPORT = threading.Lock()  # one completion frame exchange at a time on stdin/stdout
+DEADLINE = [None]  # monotonic time after which upstream calls stop waiting
+
+
+def send(kind, data, **fields):
+    frame = {"kind": kind, "data": base64.b64encode(data).decode("ascii"), **fields}
+    sys.stdout.buffer.write(json.dumps(frame).encode() + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def usage_of(payload):
+    """Return the usage object of a JSON completion or the last one in an event stream."""
+    found = None
+    try:
+        found = json.loads(payload).get("usage")
+    except (ValueError, AttributeError):
+        for line in payload.decode("utf-8", "replace").splitlines():
+            if line.startswith("data:") and '"usage"' in line:
+                try:
+                    found = json.loads(line[5:].strip()).get("usage") or found
+                except (ValueError, AttributeError):
+                    continue
+    return found if isinstance(found, dict) else {}
+
+
+def count(status, payload, seconds):
+    use = usage_of(payload) if 200 <= status < 300 else {}
+    number = lambda v: v if type(v) in (int, float) and v >= 0 else 0
+    details = use.get("prompt_tokens_details")
+    with LOCK:
+        METER["requests"] += 1
+        METER["errors"] += 0 if 200 <= status < 300 else 1
+        if not 200 <= status < 300:
+            METER["statuses"][str(status)] = METER["statuses"].get(str(status), 0) + 1
+        METER["prompt_tokens"] += number(use.get("prompt_tokens", use.get("input_tokens")))
+        METER["completion_tokens"] += number(use.get("completion_tokens", use.get("output_tokens")))
+        METER["cached_tokens"] += number(details.get("cached_tokens")) if isinstance(details, dict) else 0
+        METER["model_seconds"] += seconds
+
+
+# ---- Agent Client Protocol client -------------------------------------------------------------
+ACP_VERSION = 1
+ACP_SUMMARY_BYTES = 9000
+PATH_KEYS = ("path", "file_path", "filePath", "filepath", "file", "target", "destination")
+
+
+def _paths(call):
+    found = [loc["path"] for loc in call.get("locations") or [] if isinstance(loc, dict) and isinstance(loc.get("path"), str)]
+    raw = call.get("rawInput")
+    if isinstance(raw, dict):
+        found += [raw[k] for k in PATH_KEYS if isinstance(raw.get(k), str)]
+    return found
+
+
+def permission_decision(params, roots, cwd):
+    """The one permission policy for every ACP harness: (option_id or None, allowed, reason).
+
+    Allow a tool call unless it is a network fetch or names a path outside the work directory (or the
+    scratch home). Commands run by an allowed "execute" call are not inspected: the container is the boundary.
+    """
+    call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+    options = [o for o in params.get("options") or [] if isinstance(o, dict) and isinstance(o.get("optionId"), str)]
+    reason = ""
+    if call.get("kind") == "fetch":
+        reason = "network fetch"
+    for path in _paths(call):
+        full = os.path.realpath(path if os.path.isabs(path) else os.path.join(cwd, path))
+        if not any(full == r or full.startswith(r.rstrip("/") + "/") for r in roots):
+            reason = "path outside the work directory"
+            break
+    # Never grant a persistent approval: it would cover later calls without another path check.
+    wanted = ("reject_once", "reject_always") if reason else ("allow_once",)
+    for kind in wanted:
+        for option in options:
+            if option.get("kind") == kind:
+                return option["optionId"], not reason, reason
+    return None, False, reason or "no one-shot approval offered"
+
+
+class Acp:
+    """Minimal ACP v1 client over a child's stdio. Records a bounded summary of the session."""
+
+    def __init__(self, child, cwd, roots):
+        self.child, self.cwd, self.roots = child, cwd, roots
+        self.lines = queue.Queue()
+        self.outgoing = queue.Queue()
+        self.next_id = 0
+        self.calls, self.permissions, self.counts = {}, [], {}
+        self.usage, self.message_tail, self.thought_chars = None, "", 0
+        self.stop_reason = None
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._send_loop, daemon=True).start()
+
+    def _send_loop(self):
+        # An agent that stops reading must not stall the session: only this thread blocks, and the deadline still applies.
+        while True:
+            data = self.outgoing.get()
+            try:
+                self.child.stdin.write(data)
+                self.child.stdin.flush()
+            except (OSError, ValueError):
+                return
+
+    def _read(self):
+        for line in iter(self.child.stdout.readline, b""):
+            self.lines.put(line)
+        self.lines.put(None)
+
+    def _write(self, message):
+        self.outgoing.put((json.dumps(dict(jsonrpc="2.0", **message)) + "\n").encode())
+
+    def request(self, method, params, deadline):
+        self.next_id += 1
+        ident = self.next_id
+        self._write(dict(id=ident, method=method, params=params))
+        while True:
+            message = self._next(deadline)
+            if message is None:
+                raise TimeoutError(method)
+            if message.get("id") == ident and "method" not in message:
+                if "error" in message:
+                    raise RuntimeError(f"{method} failed: {str(message['error'])[:200]}")
+                return message.get("result") or {}
+            self._handle(message)
+
+    def _next(self, deadline):
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            try:
+                line = self.lines.get(timeout=min(left, 1))
+            except queue.Empty:
+                continue
+            if line is None:
+                raise EOFError("agent closed its output")
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue  # stray non-protocol output
+            if isinstance(message, dict):
+                return message
+
+    def _handle(self, message):
+        method, params = message.get("method"), message.get("params")
+        params = params if isinstance(params, dict) else {}
+        if method == "session/update":
+            self._update(params.get("update") if isinstance(params.get("update"), dict) else {})
+        elif method == "session/request_permission" and "id" in message:
+            option, allowed, reason = permission_decision(params, self.roots, self.cwd)
+            call = params.get("toolCall") if isinstance(params.get("toolCall"), dict) else {}
+            self.permissions.append(dict(tool=str(call.get("toolCallId", ""))[:40], kind=call.get("kind"),
+                                         title=str(call.get("title", ""))[:80], allowed=allowed, reason=reason))
+            outcome = dict(outcome="selected", optionId=option) if option else dict(outcome="cancelled")
+            self._write(dict(id=message["id"], result=dict(outcome=outcome)))
+        elif "id" in message and method:
+            self._write(dict(id=message["id"], error=dict(code=-32601, message="not supported by this client")))
+
+    def _update(self, update):
+        kind = str(update.get("sessionUpdate", "unknown"))[:40]
+        self.counts[kind] = self.counts.get(kind, 0) + 1
+        if kind in ("tool_call", "tool_call_update") and isinstance(update.get("toolCallId"), str):
+            entry = self.calls.setdefault(update["toolCallId"][:40], {})
+            for key in ("kind", "status"):
+                if isinstance(update.get(key), str):
+                    entry[key] = update[key][:20]
+            if isinstance(update.get("title"), str):
+                entry["title"] = update["title"][:100]
+            paths = _paths(update)
+            if paths:
+                entry["paths"] = [p[:120] for p in paths[:3]]
+        elif kind == "usage_update":
+            cost = update.get("cost") if isinstance(update.get("cost"), dict) else None
+            self.usage = dict(used=update.get("used"), size=update.get("size"),
+                              cost=dict(amount=cost.get("amount"), currency=cost.get("currency")) if cost else None)
+        elif kind == "agent_message_chunk":
+            content = update.get("content") if isinstance(update.get("content"), dict) else {}
+            if isinstance(content.get("text"), str):
+                self.message_tail = (self.message_tail + content["text"])[-400:]
+        elif kind == "agent_thought_chunk":
+            content = update.get("content") if isinstance(update.get("content"), dict) else {}
+            self.thought_chars += len(content.get("text", "")) if isinstance(content.get("text"), str) else 0
+
+    def run(self, text, deadline):
+        """Returns (stop_reason, timed_out, error)."""
+        try:
+            init = self.request("initialize", dict(protocolVersion=ACP_VERSION,
+                                                   clientCapabilities=dict(fs=dict(readTextFile=False, writeTextFile=False), terminal=False),
+                                                   clientInfo=dict(name="flywheel", title="Flywheel", version="1")), deadline)
+            if init.get("protocolVersion") != ACP_VERSION:
+                return None, False, f"agent speaks ACP version {init.get('protocolVersion')}, not {ACP_VERSION}"
+            session = self.request("session/new", dict(cwd=self.cwd, mcpServers=[]), deadline)
+            sid = session.get("sessionId")
+            if not isinstance(sid, str):
+                return None, False, "agent did not open a session"
+            done = self.request("session/prompt", dict(sessionId=sid, prompt=[dict(type="text", text=text)]), deadline)
+            self.stop_reason = done.get("stopReason") if isinstance(done.get("stopReason"), str) else None
+            return self.stop_reason, False, ""
+        except TimeoutError:
+            if "sid" in locals() and isinstance(sid, str):
+                self._write(dict(method="session/cancel", params=dict(sessionId=sid)))
+            return None, True, ""
+        except (EOFError, RuntimeError) as exc:
+            return None, False, str(exc)[:200]
+
+    def summary(self):
+        calls = [dict(id=k, **v) for k, v in self.calls.items()]
+        data = dict(protocol=ACP_VERSION, stop_reason=self.stop_reason, updates=self.counts, tool_calls=len(calls),
+                    tool_call_statuses={}, permissions_allowed=sum(p["allowed"] for p in self.permissions),
+                    permissions_denied=sum(not p["allowed"] for p in self.permissions), usage=self.usage,
+                    thought_chars=self.thought_chars, final_message=self.message_tail)
+        for call in calls:
+            status = call.get("status", "unknown")
+            data["tool_call_statuses"][status] = data["tool_call_statuses"].get(status, 0) + 1
+        data["denied"] = [p for p in self.permissions if not p["allowed"]][:10]
+        data["calls"] = calls[:60]
+        while len(json.dumps(data)) > ACP_SUMMARY_BYTES and data["calls"]:
+            data["calls"] = data["calls"][:-10]
+        return data
+
+
+def make_handler(mode, spec):
+    class Model(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply(self, status, mime, data):
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path.rstrip("/") in ("/v1/models", "/models"):
+                data = json.dumps({"object": "list", "data": [{"id": spec["model"], "object": "model"}]}).encode()
+                return self.reply(200, "application/json", data)
+            self.send_error(404)
+
+        def do_POST(self):
+            limit = 2 * 1024 * 1024
+            if not self.path.split("?")[0].endswith("/chat/completions"):
+                return self.send_error(400)
+            if "chunked" in self.headers.get("Transfer-Encoding", "").lower():
+                body = b""
+                while True:
+                    try:
+                        n = int(self.rfile.readline().split(b";")[0].strip() or b"0", 16)
+                    except ValueError:
+                        return self.send_error(400)
+                    if n == 0:
+                        while self.rfile.readline().strip():
+                            pass
+                        break
+                    if n < 0 or n > limit - len(body):
+                        return self.send_error(400)
+                    body += self.rfile.read(n)
+                    self.rfile.readline()
+                    if len(body) > limit:
+                        return self.send_error(400)
+                size = len(body)
+            else:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= limit:
+                    return self.send_error(400)
+                body = self.rfile.read(size)
+            if not 0 < size <= limit:
+                return self.send_error(400)
+            try:
+                req = json.loads(body)
+                if isinstance(req, dict) and req.get("model") != spec["model"]:
+                    req["model"] = spec["model"]
+                    body = json.dumps(req).encode()
+            except ValueError:
+                return self.send_error(400)
+            started = time.monotonic()
+            if mode == "subscription":
+                with TRANSPORT:
+                    send("completion", body)
+                    frame = json.loads(sys.stdin.buffer.readline(4 * 1024 * 1024))
+                status, mime, data = frame["status"], frame["mime"], base64.b64decode(frame["data"], validate=True)
+            else:
+                request = urllib.request.Request(
+                    spec["upstream"].rstrip("/") + "/chat/completions", data=body, method="POST",
+                    headers={"Content-Type": "application/json",
+                             "Authorization": "Bearer " + os.environ.get("OPENAI_API_KEY", "none")})
+                left = DEADLINE[0] - time.monotonic() if DEADLINE[0] else 300
+                try:
+                    if left <= 0:
+                        raise OSError("run deadline passed")
+                    with urllib.request.urlopen(request, timeout=min(300, left)) as response:
+                        status, mime = response.status, response.headers.get("Content-Type", "application/json")
+                        data = response.read(8 * 1024 * 1024)
+                except urllib.error.HTTPError as error:
+                    status, mime, data = error.code, error.headers.get("Content-Type", "application/json"), error.read(1 << 20)
+                except (OSError, ValueError):
+                    status, mime, data = 502, "application/json", b'{"error":{"message":"model endpoint unreachable"}}'
+            count(status, data, time.monotonic() - started)
+            self.reply(status, mime, data)
+    return Model
+
+
+def task_text(context):
+    text = lambda v: v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    parts = [text(context.get("instruction") or "")]
+    for key, title in (("brief", "Brief"), ("previous", "Previous attempt"), ("feedback", "Reviewer feedback")):
+        if context.get(key):
+            parts.append(title + ":\n" + text(context[key]))
+    for note in context.get("followups") or []:
+        parts.append("Follow-up from the operator:\n" + text(note))
+    parts.append("Work only inside the current directory, which is the repository checkout. "
+                 "It has no .git directory; do not create one. Leave the files you changed in place. "
+                 "Do not ask questions; finish the task and stop.")
+    return "\n\n".join(parts)
+
+
+def tail(path):
+    with open(path, "rb") as stream:
+        stream.seek(0, 2)
+        size = stream.tell()
+        stream.seek(max(0, size - TAIL_BYTES))
+        data = stream.read()
+    if size > TAIL_BYTES and b"\n" in data:
+        data = data.split(b"\n", 1)[1]
+    return data.decode("utf-8", "replace")
+
+
+def main():
+    mode, spec = sys.argv[1], json.loads(sys.argv[2])
+    raw = sys.stdin.buffer.readline(1024 * 1024).strip() if mode == "subscription" else sys.stdin.buffer.read(512 * 1024 + 1)
+    raw = base64.b64decode(raw, validate=True) if mode == "subscription" else raw
+    context = json.loads(raw)
+    text = task_text(context)
+    # A fresh home: image build steps can leave root-owned directories (like /tmp/opencode) that podman copies into the tmpfs.
+    home = tempfile.mkdtemp(prefix="fw-home-", dir=os.environ.get("HOME", "/tmp"))
+    work = os.path.join(home, "flywheel-task")
+    os.makedirs(work, exist_ok=True)
+    task_file = os.path.join(work, "task.md")
+    with open(task_file, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    inline = text if len(text.encode()) <= INLINE_TASK_BYTES else f"Read the task from {task_file} and complete it."
+    # Threaded with daemon handlers, so a call stuck on the network or the transport cannot block shutdown.
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(mode, spec)) as server, tempfile.NamedTemporaryFile() as output:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = f"http://127.0.0.1:{server.server_port}"
+        values = {"{origin}": origin, "{base_url}": origin + "/v1", "{model}": spec["model"], "{home}": home,
+                  "{task_file}": task_file, "{task}": inline}
+
+        def fill(value):
+            for key, replacement in values.items():
+                value = value.replace(key, replacement)
+            return value
+        for path, content in (spec.get("files") or {}).items():
+            path = fill(path)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(fill(content))
+        env = dict(os.environ, HOME=home, OPENAI_API_KEY="local-session", OPENAI_BASE_URL=origin + "/v1")
+        env.update({k: fill(v) for k, v in (spec.get("env") or {}).items()})
+        stdin = {"context": raw, "task": text.encode()}.get(spec.get("stdin"))
+        started = time.monotonic()
+        DEADLINE[0] = started + spec["timeout"] + 5
+        timed_out = False
+        acp = None
+        driver = spec.get("driver") == "acp"
+        try:
+            child = subprocess.Popen([fill(a) for a in spec["argv"]], cwd=spec.get("cwd", "/work"), env=env,
+                                     stdin=subprocess.PIPE if stdin is not None or driver else subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE if driver else output, start_new_session=True)
+        except OSError as exc:
+            child, code, error = None, 127, type(exc).__name__
+        else:
+            error = ""
+            if driver:
+                cwd = spec.get("cwd", "/work")
+                client = Acp(child, cwd, [os.path.realpath(cwd), os.path.realpath(home)])
+                stop, timed_out, error = client.run(text, time.monotonic() + spec["timeout"])
+                acp = client.summary()
+                try:
+                    child.stdin.close()
+                except OSError:
+                    pass
+                try:
+                    code = child.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    for sig in (signal.SIGTERM, signal.SIGKILL):
+                        try:
+                            os.killpg(child.pid, sig)
+                            child.wait(timeout=5)
+                            break
+                        except (ProcessLookupError, subprocess.TimeoutExpired):
+                            continue
+                    code = 0
+                # Exit code 0 means the protocol turn finished (whatever the stop reason says).
+                code = 0 if stop is not None else (code if code not in (0, None) else 1)
+            else:
+                if stdin is not None:
+                    def feed():
+                        try:
+                            child.stdin.write(stdin)
+                            child.stdin.close()
+                        except OSError:
+                            pass
+                    threading.Thread(target=feed, daemon=True).start()
+                try:
+                    code = child.wait(timeout=spec["timeout"])
+                except subprocess.TimeoutExpired:
+                    timed_out = True
+                    for sig in (signal.SIGTERM, signal.SIGKILL):
+                        try:
+                            os.killpg(child.pid, sig)
+                            code = child.wait(timeout=5)
+                            break
+                        except (ProcessLookupError, subprocess.TimeoutExpired):
+                            continue
+                    else:
+                        code = -9
+        wall = round(time.monotonic() - started, 3)
+        stopper = threading.Thread(target=server.shutdown, daemon=True)
+        stopper.start()
+        stopper.join(5)
+        output.flush()
+        result = dict(exit_code=code, timed_out=timed_out, error=error, wall_seconds=wall,
+                      meter={k: round(v, 3) if isinstance(v, float) else v for k, v in METER.items()})
+        if acp is not None:
+            result["acp"] = acp
+        data = (tail(output.name).rstrip("\n") + "\n" + RESULT_PREFIX + json.dumps(result) + "\n").encode()
+    if mode == "subscription":
+        send("result", data, status=0)
+    else:
+        sys.stdout.buffer.write(data)
+        sys.stdout.buffer.flush()
+
+
+if __name__ == "__main__":
+    main()

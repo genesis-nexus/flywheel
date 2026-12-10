@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flywheel coding harness results</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1c2430;--mute:#6a7686;--line:#e3e7ec;--ok:#1f9d63;--bad:#d64545;--warn:#d69a1f;--native:#3b6fd4;--acp:#8e5bd1}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:16px;padding:16px 28px;background:#fff;border-bottom:1px solid var(--line);flex-wrap:wrap}
+h1{font-size:18px;margin:0}h2{font-size:15px;margin:0 0 12px}
+.pill{font-size:12px;padding:2px 9px;border-radius:99px;background:#eef1f5;color:var(--mute)}
+.live{background:#e5f6ee;color:var(--ok)}.live:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;animation:p 1.2s infinite}
+@keyframes p{50%{opacity:.25}}
+main{padding:20px 28px;max-width:1280px;margin:auto;display:grid;gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;overflow-x:auto}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.kpi b{display:block;font-size:22px}.kpi span{color:var(--mute);font-size:12px}
+table{border-collapse:collapse;width:100%}th,td{padding:7px 10px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child,td.l,th.l{text-align:left}th{font-size:12px;color:var(--mute);font-weight:600;cursor:default}
+tr.row:hover{background:#f3f6fb}
+.tag{font-size:11px;padding:1px 7px;border-radius:5px;color:#fff}.tag.native{background:var(--native)}.tag.acp{background:var(--acp)}
+.bars{display:grid;gap:7px}.bar{display:grid;grid-template-columns:150px 1fr 90px;gap:10px;align-items:center}
+.bar i{display:block;height:16px;border-radius:4px;min-width:2px}.bar .t{background:#eef1f5;border-radius:4px}
+.bar .v{color:var(--mute);font-size:12px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}@media(max-width:900px){.cols{grid-template-columns:1fr}}
+.cell{display:inline-block;min-width:64px;text-align:center;padding:3px 8px;border-radius:6px;color:#fff;font-size:12px;cursor:pointer}
+.cell.pass{background:var(--ok)}.cell.fail{background:var(--bad)}.cell.err{background:var(--warn)}.cell.none{background:#dfe4ea;color:var(--mute);cursor:default}
+dialog{border:1px solid var(--line);border-radius:12px;max-width:760px;width:92%;padding:20px;box-shadow:0 20px 50px #0003}
+dialog::backdrop{background:#0006}pre{background:#f3f5f8;padding:10px;border-radius:8px;overflow:auto;max-height:220px;font-size:12px;white-space:pre-wrap}
+.kv{display:grid;grid-template-columns:170px 1fr;gap:4px 12px}.kv div:nth-child(odd){color:var(--mute)}
+button{font:inherit;padding:5px 12px;border:1px solid var(--line);background:#fff;border-radius:7px;cursor:pointer}
+label{color:var(--mute);font-size:13px}a{color:var(--native)}
+</style></head><body>
+<header><h1>Flywheel coding harness results</h1><span id="model" class="pill"></span><span id="status" class="pill"></span>
+<span style="flex:1"></span><label><input type="checkbox" id="allruns"> include superseded runs</label><a href="/raw/">raw files</a></header>
+<main>
+<section class="card kpis" id="kpis"></section>
+<section class="card"><h2>Comparison by harness and mode</h2><table id="cmp"></table></section>
+<section class="cols"><div class="card"><h2>Mean time per task (s)</h2><div class="bars" id="timeBars"></div></div>
+<div class="card"><h2>Tokens per task (prompt + completion)</h2><div class="bars" id="tokBars"></div></div></section>
+<section class="card"><h2>Per-task results <span class="pill">click a cell for details</span></h2><div id="matrix"></div></section>
+<section class="card"><h2>Accounts</h2><div id="accounts"></div></section>
+</main>
+<dialog id="dlg"><div id="dlgBody"></div><p><button onclick="dlg.close()">Close</button></p></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?"":s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const fmt=n=>n==null?"n/a":Math.round(n).toLocaleString();
+const mean=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:0;
+let DATA=null;
+const mode=h=>h.endsWith("@acp")?"acp":"native";
+const base=h=>h.replace("@acp","");
+function outcome(r){return r.passed?"pass":(r.error&&!r.patch_verified&&!r.requests?"err":"fail")}
+function select(){
+  const all=[];DATA.sets.forEach(s=>s.runs.forEach(r=>all.push({...r,set:s.name})));
+  if($("allruns").checked)return all;
+  const best={};
+  all.forEach(r=>{const k=r.harness+"|"+r.task;if(!best[k]||String(r.finished)>=String(best[k].finished))best[k]=r});
+  return Object.values(best);
+}
+function render(){
+  if(!DATA)return;
+  const runs=select();
+  const newest=Math.max(0,...DATA.sets.map(s=>s.mtime));
+  const live=DATA.now-newest<150;
+  $("status").className="pill"+(live?" live":"");$("status").textContent=live?"run in progress":"idle, updated "+new Date(DATA.now*1000).toLocaleTimeString();
+  const models=[...new Set(runs.map(r=>r.model))];$("model").textContent=models.join(", ")||"no runs";
+  const harnesses=[...new Set(runs.map(r=>r.harness))].sort((a,b)=>base(a).localeCompare(base(b))||mode(a).localeCompare(mode(b)));
+  const stats=harnesses.map(h=>{const rs=runs.filter(r=>r.harness===h);
+    return {h,rs,n:rs.length,pass:rs.filter(r=>r.passed).length,time:mean(rs.map(r=>r.wall_seconds)),
+    prompt:mean(rs.map(r=>r.prompt_tokens||0)),comp:mean(rs.map(r=>r.completion_tokens||0)),calls:mean(rs.map(r=>r.requests||0)),
+    accts:[...new Set(rs.map(r=>r.account).filter(Boolean))].sort().join(", "),errs:rs.filter(r=>outcome(r)==="err").length}});
+  const tot=runs.length,pa=runs.filter(r=>r.passed).length;
+  $("kpis").innerHTML=[["Runs shown",tot],["Passed",pa+" ("+(tot?Math.round(100*pa/tot):0)+"%)"],["Harness modes",harnesses.length],
+   ["Total tokens",fmt(runs.reduce((a,r)=>a+(r.prompt_tokens||0)+(r.completion_tokens||0),0))],["Model calls",fmt(runs.reduce((a,r)=>a+(r.requests||0),0))]]
+   .map(([k,v])=>`<div class="kpi"><b>${esc(v)}</b><span>${k}</span></div>`).join("");
+  $("cmp").innerHTML=`<tr><th class="l">Harness</th><th class="l">Mode</th><th>Passed</th><th>Pass rate</th><th>Mean s</th><th>Prompt tok / task</th><th>Completion tok / task</th><th>Calls / task</th><th>Errors</th><th>Accounts</th></tr>`+
+   stats.map(s=>`<tr class="row"><td class="l"><b>${esc(base(s.h))}</b></td><td class="l"><span class="tag ${mode(s.h)}">${mode(s.h)}</span></td><td>${s.pass}/${s.n}</td><td>${Math.round(100*s.pass/s.n)}%</td><td>${s.time.toFixed(1)}</td><td>${fmt(s.prompt)}</td><td>${fmt(s.comp)}</td><td>${s.calls.toFixed(1)}</td><td>${s.errs}</td><td>${esc(s.accts)}</td></tr>`).join("");
+  const bars=(id,fn,unit)=>{const mx=Math.max(1,...stats.map(fn));
+    $(id).innerHTML=stats.map(s=>`<div class="bar"><span>${esc(base(s.h))} <span class="tag ${mode(s.h)}">${mode(s.h)}</span></span><div class="t"><i style="width:${100*fn(s)/mx}%;background:var(--${mode(s.h)})"></i></div><span class="v">${fmt(fn(s))}${unit}</span></div>`).join("")};
+  bars("timeBars",s=>s.time,"s");bars("tokBars",s=>s.prompt+s.comp,"");
+  const tasks=[...new Set(runs.map(r=>r.task))].sort();
+  $("matrix").innerHTML=`<table><tr><th class="l">Task</th>${stats.map(s=>`<th>${esc(base(s.h))}<br><span class="tag ${mode(s.h)}">${mode(s.h)}</span></th>`).join("")}</tr>`+
+   tasks.map(t=>`<tr><td class="l">${esc(t)}</td>${stats.map(s=>{const rs=s.rs.filter(r=>r.task===t);if(!rs.length)return`<td><span class="cell none">-</span></td>`;
+    const r=rs[rs.length-1],o=outcome(r);return`<td><span class="cell ${o}" data-h="${esc(r.harness)}" data-t="${esc(t)}" data-s="${esc(r.set)}" data-f="${esc(r.finished)}">${o==="pass"?"pass":o==="err"?"error":"fail"} ${Math.round(r.wall_seconds)}s</span></td>`}).join("")}</tr>`).join("")+`</table>`;
+  document.querySelectorAll(".cell[data-h]").forEach(e=>e.onclick=()=>detail(e.dataset));
+  const acc=[];DATA.sets.forEach(s=>{if(s.accounts&&typeof s.accounts==="object")acc.push(`<p><b>${esc(s.name)}</b></p><pre>${esc(JSON.stringify(s.accounts,null,1))}</pre>`)});
+  const used={};runs.forEach(r=>{if(r.account){used[r.account]=(used[r.account]||0)+1}});
+  const rate=runs.filter(r=>r.statuses&&Object.keys(r.statuses).some(k=>k!=="200")).length;
+  $("accounts").innerHTML=`<p>Runs per account: ${Object.entries(used).sort().map(([a,n])=>`<b>${esc(a)}</b> ${n}`).join(" &middot; ")||"none"}. Runs with a non-200 model response: ${rate}.</p>`+(acc.join("")||`<p class="pill">No cooldown state recorded (no 429 or login failures so far).</p>`);
+}
+function detail(d){
+  const s=DATA.sets.find(x=>x.name===d.s);const r=s.runs.find(x=>x.harness===d.h&&x.task===d.t&&String(x.finished)===d.f);if(!r)return;
+  const rows=[["Task",r.task],["Harness",r.harness],["Result",r.passed?"passed (verifier accepted the patch)":"not passed"],["Patch verified",r.patch_verified],["Timed out",r.timed_out],
+   ["Wall / agent / model seconds",[r.wall_seconds,r.agent_seconds,r.model_seconds].map(x=>x==null?"-":x).join(" / ")],["Prompt / completion / cached tokens",[r.prompt_tokens,r.completion_tokens,r.cached_tokens].map(fmt).join(" / ")],
+   ["Model calls (failed)",`${r.requests} (${r.failed_requests||0})`],["HTTP statuses",JSON.stringify(r.statuses||{})],["Account",r.account||"-"],["Accounts tried",(r.accounts_tried||[]).join(", ")||"-"],
+   ["Patch bytes",fmt(r.patch_bytes)],["Reported cost (USD)",r.reported_cost_usd??"n/a"],["Finished",r.finished],["Result set",r.set],["Model",r.model]];
+  let h=`<h2>${esc(r.harness)} on ${esc(r.task)}</h2><div class="kv">${rows.map(([k,v])=>`<div>${k}</div><div>${esc(v)}</div>`).join("")}</div>`;
+  if(r.error)h+=`<h2 style="margin-top:14px">Error</h2><pre>${esc(r.error)}</pre>`;
+  if(r.acp)h+=`<h2 style="margin-top:14px">ACP</h2><div class="kv"><div>Stop reason</div><div>${esc(r.acp.stop_reason)}</div><div>Tool calls</div><div>${esc(r.acp.tool_calls)} ${esc(JSON.stringify(r.acp.tool_call_statuses||{}))}</div><div>Permissions allowed / denied</div><div>${esc(r.acp.permissions_allowed)} / ${esc(r.acp.permissions_denied)}</div></div>${r.acp.final_message?`<pre>${esc(r.acp.final_message)}</pre>`:""}`;
+  const at=(s.attempts||[]).filter(a=>a.task===r.task&&a.harness===r.harness);
+  if(at.length)h+=`<h2 style="margin-top:14px">Attempts</h2><pre>${esc(at.map(a=>JSON.stringify(a)).join("\n"))}</pre>`;
+  h+=`<p><a href="/raw/${encodeURIComponent(r.set)}/">raw files for this set</a></p>`;
+  $("dlgBody").innerHTML=h;$("dlg").showModal();
+}
+async function load(){try{const res=await fetch("/api/data",{cache:"no-store"});DATA=await res.json();render()}catch(e){$("status").textContent="disconnected"}}
+$("allruns").onchange=render;load();setInterval(()=>{if(!$("dlg").open)load()},8000);
+</script></body></html>
