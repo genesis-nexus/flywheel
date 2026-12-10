@@ -7,7 +7,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="The Flywheel task board, showing a run moving from intake through agent activity to review">
+  <img src="docs/images/hero-light.png" alt="Flywheel wordmark above a flywheel diagram labelled intake, build, verify and publish">
 </picture>
 
 ## What it does
@@ -20,7 +20,10 @@
 
 ## How a run works
 
-![A run moving from brief to worker patch, verifier, reviewer decision and publish](docs/images/how-a-run-works.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-a-run-works-dark.png">
+  <img src="docs/images/how-a-run-works.png" alt="Six steps from a work item to a published change: work item, brief, run, verify, review, publish, with reviewer feedback looping back as a new attempt">
+</picture>
 
 1. **Brief.** Work arrives from whatever intake you connect: a tracker, a ticket queue or a file you upload. Flywheel asks for a build brief that names one change, its acceptance criteria and the files in scope.
 2. **Patch.** A coding agent works in a pinned checkout inside a container and returns one candidate patch.
@@ -87,7 +90,10 @@ Choose **Hermes pull request review → Connect pull requests** and select the r
 
 The repository uses its own loop for small, well-scoped changes to Flywheel itself. A human reviews the brief, an independent verifier checks the patch, and a human decides whether to publish it. [Self-build guide](docs/Self-Build.md)
 
-![The self-build loop: work item, reviewed brief, worker patch, verifier, published change, human merge](docs/images/self-build-loop.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/self-build-loop-dark.png">
+  <img src="docs/images/self-build-loop.png" alt="The self-build loop: a labelled work item becomes a Flywheel run, a verified patch, a publish step, and a human review and merge decision">
+</picture>
 
 ## Go further
 
