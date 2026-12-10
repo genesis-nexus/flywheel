@@ -15,7 +15,7 @@
 - **One brief, one patch, one verifier.** A run takes a scoped brief, the worker produces a candidate patch, and an independent check decides whether it passes. A patch that hits its time or step limit still gets checked; it never counts as a pass.
 - **A named reviewer decides.** The reviewer reads the candidate diff and the verification output, then approves or asks for changes. The next attempt keeps the earlier evidence, so a revision can be compared with what it replaced.
 - **Local and central consoles share one run history.** Follow a run on your machine, review it from the central console, and keep both after a restart.
-- **It runs your own machine and your own accounts.** The hub, the worker and the consoles are self-hosted, and the coding agent can use a model connection you already pay for. See [model subscriptions](desktop/subscriptions/README.md).
+- **It runs on your own machine, with your own accounts.** The hub, the worker and the consoles are self-hosted, and the coding agent can use a model connection you already pay for. See [model subscriptions](desktop/subscriptions/README.md).
 - **It can build itself.** With the self-build loop, a work item labelled `flywheel-ready` becomes a reviewed brief, a verified patch and a published change. See [the self-build guide](docs/Self-Build.md).
 
 ## How a run works
