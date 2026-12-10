@@ -1,13 +1,13 @@
 # Flywheel
 
-**Agent workflows you can audit.** Flywheel runs a coding agent against a scoped brief, records the evidence the run produced, and gives a named reviewer the final say. Publishing stops at a draft pull request; merging stays with the reviewer.
+**Agent workflows you can audit.** Flywheel runs a coding agent against a scoped brief, records the evidence the run produced, and gives a named reviewer the final say. Publishing is the last step and you decide what it does: today it stops at a draft pull request and the merge stays with the reviewer.
 
 [![Check](https://github.com/genesis-nexus/flywheel/actions/workflows/check.yml/badge.svg?branch=release/2)](https://github.com/genesis-nexus/flywheel/actions/workflows/check.yml)
 [![Release](https://img.shields.io/github/v/release/genesis-nexus/flywheel)](https://github.com/genesis-nexus/flywheel/releases/latest)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
-  <img src="docs/images/hero-light.png" alt="Flywheel wordmark above a flywheel diagram labelled intake, build, verify and draft PR">
+  <img src="docs/images/hero-light.png" alt="The Flywheel task board, showing a run moving from intake through agent activity to review">
 </picture>
 
 ## What it does
@@ -16,17 +16,17 @@
 - **A named reviewer decides.** The reviewer reads the candidate diff and the verification output, then approves or asks for changes. The next attempt keeps the earlier evidence, so a revision can be compared with what it replaced.
 - **Local and central consoles share one run history.** Follow a run on your machine, review it from the central console, and keep both after a restart.
 - **It runs your own machine and your own accounts.** The hub, the worker and the consoles are self-hosted, and the coding agent can use a model connection you already pay for. See [model subscriptions](desktop/subscriptions/README.md).
-- **It can build itself.** With the self-build loop, an issue labelled `flywheel-ready` becomes a reviewed brief, a verified patch and a draft pull request. See [the self-build guide](docs/Self-Build.md).
+- **It can build itself.** With the self-build loop, a work item labelled `flywheel-ready` becomes a reviewed brief, a verified patch and a published change. See [the self-build guide](docs/Self-Build.md).
 
 ## How a run works
 
-![Six steps from issue to draft PR: issue, brief, run, verify, review, draft PR, with reviewer feedback looping back as a new attempt](docs/images/how-a-run-works.png)
+![A run moving from brief to worker patch, verifier, reviewer decision and publish](docs/images/how-a-run-works.png)
 
-1. **Brief.** Work arrives from a GitHub issue, a Jira ticket or a file you upload. Flywheel asks for a build brief that names one change, its acceptance criteria and the files in scope.
+1. **Brief.** Work arrives from whatever intake you connect: a tracker, a ticket queue or a file you upload. Flywheel asks for a build brief that names one change, its acceptance criteria and the files in scope.
 2. **Patch.** A coding agent works in a pinned checkout inside a container and returns one candidate patch.
 3. **Verify.** An independent check runs against the reconstructed patch, outside the agent's container.
 4. **Review.** The assigned reviewer sees the diff and the check result, then approves or requests changes.
-5. **Publish.** An approved candidate is published as a draft pull request. Merging is the reviewer's job, in GitHub.
+5. **Publish.** An approved candidate leaves the run however your publish step is set. Today that is a draft pull request, and the merge is the reviewer's job.
 
 ## Start Flywheel
 
@@ -87,7 +87,7 @@ Choose **Hermes pull request review → Connect pull requests** and select the r
 
 The repository uses its own loop for small, well-scoped changes to Flywheel itself. A human reviews the brief, an independent verifier checks the patch, and a human decides whether to publish it. [Self-build guide](docs/Self-Build.md)
 
-![The self-build loop: a labelled issue becomes a Flywheel run, a verified patch, a draft PR and a human merge decision](docs/images/self-build-loop.png)
+![The self-build loop: work item, reviewed brief, worker patch, verifier, published change, human merge](docs/images/self-build-loop.png)
 
 ## Go further
 
@@ -96,8 +96,8 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
 | Track work from Jira, GitHub or uploaded files by workflow or repository | [Work intake board and sources](docs/Work-Intake-Setup.md) |
-| Run or pause Flywheel's own issue-to-draft-PR loop | [Self-build guide](docs/Self-Build.md) |
-| Take a corporate Jira defect through to a reviewed draft PR | [Corporate pilot](examples/corporate-build/README.md) |
+| Run or pause Flywheel's own self-build loop | [Self-build guide](docs/Self-Build.md) |
+| Take a corporate Jira defect through to a reviewed change | [Corporate pilot](examples/corporate-build/README.md) |
 | Configure federated sign-in, repository policy and independent approvals for Hermes | [Private organization setup](docs/Integrations.md#corporate-pilot-on-a-private-worker) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
 | Give an agent scoped file search and optional SQLite relationship lookup at a pinned commit | [Repository tools and SQLite lookup](runtime/native-build/README.md#adaptive-repository-tools-for-a-private-patch-broker) |
@@ -106,7 +106,7 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 
 ## Status
 
-Flywheel is at its first public release. The core loop is stable: intake, brief, worker patch, independent verifier, reviewer decision, draft pull request. Two parts are off by default and documented as such: [workflow memory](docs/Workflow-Memory.md) needs a Postgres with pgvector and an embeddings provider, and [ACP](docs/Integrations.md) is opt-in behind the native coding path. Work in progress is tracked in the issue list.
+Flywheel is at its first public release. The core loop is stable: intake, brief, worker patch, independent verifier, reviewer decision, publish. Two parts are off by default and documented as such: [workflow memory](docs/Workflow-Memory.md) needs a Postgres with pgvector and an embeddings provider, and [ACP](docs/Integrations.md) is opt-in behind the native coding path. Work in progress is tracked in the issue list.
 
 ## Security
 
