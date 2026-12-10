@@ -325,6 +325,115 @@ class CodingTests(unittest.TestCase):
         self.assertIn(b"trailing whitespace", result.stdout)
         self.assertEqual((self.repo / "value").read_text(), "before\n")
 
+    def fake_engine_run(self, hang):
+        """Drive coding_artifact through a fake container engine. Each stage is named by the
+        container name; the agent prints more than the cap, then either exits or hangs."""
+        engine = self.root / "engine"
+        marker = self.root / "agent-hanging"
+        (self.root / "fixture.patch").write_text(
+            "diff --git a/value b/value\n--- a/value\n+++ b/value\n@@ -1 +1 @@\n-before\n+after\n")
+        (self.root / "fixture-rubric.json").write_text(json.dumps({"items": [
+            {"id": "scope", "passed": True, "reason": "all paths in scope"},
+            {"id": "citations", "passed": True, "reason": "no unknown numbers"},
+            {"id": "size", "passed": True, "reason": "within limit"}], "passed": True}))
+        engine.write_text('#!/bin/sh\ncase "$1" in volume|rm) exit 0;; esac\nprev=\n'
+                          'for a in "$@"; do [ "$prev" = --name ] && stage="${a##*-}"; prev="$a"; done\n'
+                          'case "$stage" in\n'
+                          ' agent) cat >/dev/null; i=0\n'
+                          '  while [ $i -lt 300 ]; do printf "working line %03d\\n" $i; i=$((i+1)); done\n'
+                          '  printf "OPENAI_API_KEY=sk-fixturesecretvalue123456\\nlast words before the hang\\n"\n'
+                          '  if [ -n "$FIXTURE_HANG" ]; then touch "$FIXTURE_MARKER"; exec sleep 30; fi;;\n'
+                          ' diff) cat "$FIXTURE_PATCH";;\n verify) echo checked;;\n rubric) cat "$FIXTURE_RUBRIC";;\nesac\n')
+        engine.chmod(0o755)
+        profile = dict(load_profile(self.path), container_engine=str(engine))
+
+        class Session:
+            saved = failed = None
+            def check(self): pass
+            def turn(self): return [], 0
+            def freeze(self, through): return True
+            def save(self, candidate, body):
+                self.saved = candidate
+                return "proof"
+            def fail(self, reason, record): self.failed = (reason, record)
+
+        # Once the agent hangs, each monotonic reading jumps 400 s so the real 600 s limit fires in seconds.
+        from runner import hermes_coding
+        import time as real
+        jump = [0.0]
+        def monotonic():
+            if marker.exists():
+                jump[0] += 400
+            return real.monotonic() + jump[0]
+        clock = type("Clock", (), dict(time=staticmethod(real.time), sleep=staticmethod(real.sleep),
+                                       monotonic=staticmethod(monotonic)))
+        session, metrics, key = Session(), {}, str(uuid.uuid4())
+        job = dict(self.job, lease_id=key)
+        jobs = CodingJobs(self.root / "jobs.sqlite")
+        env = dict(FIXTURE_MARKER=str(marker), FIXTURE_PATCH=str(self.root / "fixture.patch"),
+                   FIXTURE_RUBRIC=str(self.root / "fixture-rubric.json"),
+                   FIXTURE_HANG="1" if hang else "")
+        with patch.dict(os.environ, env), patch.object(hermes_coding, "time", clock):
+            try:
+                result = jobs.execute(key, job, lambda: coding_artifact(profile, job, session, metrics))
+            except CodingError as exc:
+                result = exc
+        return result, session, metrics, jobs, key, job
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_hanging_agent_leaves_its_open_phase_and_capped_last_output(self):
+        error, session, metrics, jobs, key, job = self.fake_engine_run(hang=True)
+        self.assertIsInstance(error, CodingError)
+        self.assertEqual(str(error), "agent timed out")
+        phases = metrics["phases"]
+        self.assertEqual([p["phase"] for p in phases], ["admit", "setup", "agent"])
+        self.assertTrue(all(p["ended"] >= p["started"] for p in phases[:2]))
+        self.assertIn("started", phases[-1])
+        self.assertNotIn("ended", phases[-1])
+        last = metrics["last_output"]
+        self.assertEqual(len(last), 2000)
+        self.assertTrue(last.endswith("last words before the hang\n"))
+        self.assertIn("working line 299", last)
+        self.assertNotIn("sk-fixturesecret", last)
+        self.assertIn("OPENAI_API_KEY=[redacted]", last)
+        # The run record reaches the session and the lease's receipt error field.
+        reason, record = session.failed
+        self.assertEqual((reason, record), ("agent timed out", dict(phases=phases, last_output=last)))
+        self.assertIsNone(session.saved)
+        import sqlite3
+        with sqlite3.connect(self.root / "jobs.sqlite") as c:
+            stored = c.execute("SELECT error FROM coding_jobs WHERE lease=?", (key,)).fetchone()[0]
+        reason, _, record = stored.partition("\n\nRun record: ")
+        self.assertEqual((reason, json.loads(record)), ("agent timed out", dict(phases=phases, last_output=last)))
+        with self.assertRaisesRegex(CodingError, r"^agent timed out$"):
+            jobs.execute(key, job, lambda: self.fail("a replay must not run again"))
+
+        # The real session writes one phase event, which the run activity timeline already shows.
+        from runner.sessions import WorkerSession, initialize
+        hub = self.root / "hub.sqlite"
+        initialize(hub)
+        worker = WorkerSession.__new__(WorkerSession)
+        worker.path, worker.rid, worker.attempt = hub, "run-1", 1
+        worker.fail("agent timed out", dict(phases=phases, last_output=last))
+        with db(hub) as c:
+            rows = c.execute("SELECT kind,message FROM coding_events WHERE run='run-1' AND attempt=1").fetchall()
+        self.assertEqual([r[0] for r in rows], ["phase"])
+        self.assertTrue(rows[0][1].startswith("Stopped during agent: agent timed out\nLast output:\n"))
+        self.assertTrue(rows[0][1].endswith(last))
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_passing_run_records_every_phase_with_start_and_end(self):
+        artifact, session, metrics, *_ = self.fake_engine_run(hang=False)
+        self.assertTrue(artifact["tests_passed"], artifact)
+        names = ["admit", "setup", "agent", "patch", "verify", "publish"]
+        self.assertEqual([p["phase"] for p in metrics["phases"]], names)
+        for p in metrics["phases"]:
+            self.assertGreaterEqual(p["ended"], p["started"])
+        self.assertEqual(session.saved["phases"], metrics["phases"])
+        self.assertNotIn("last_output", session.saved)
+        self.assertNotIn("last_output", metrics)
+        self.assertIsNone(session.failed)
+
     @unittest.skipUnless(os.getenv("FLYWHEEL_TEST_CODING_DOCKER"), "requires a Linux Docker daemon")
     def test_docker_receipts(self):
         # The CLI fixture substitutes only the model-driven edit. Docker, checkout,

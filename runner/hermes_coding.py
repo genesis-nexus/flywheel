@@ -22,6 +22,9 @@ class StageTimeout(CodingError):
     pass
 
 
+RECORD = "\n\nRun record: "  # separates a failed lease's reason from its run record in coding_jobs.error
+
+
 class CodingJobs:
     """Claim one model invocation per lease, including after a shim restart."""
     def __init__(self, database):
@@ -53,14 +56,17 @@ class CodingJobs:
                     if receipt is not None:
                         return json.loads(receipt)
                     if error is not None or time.time() - started >= 1080:
-                        raise CodingError(error or "Previous execution is unresolved; inspect the run")
+                        # Replays report the reason alone; the run record (timing, last output) follows it.
+                        raise CodingError((error or "").split(RECORD, 1)[0] or "Previous execution is unresolved; inspect the run")
                     time.sleep(1)
             try:
                 artifact = run()
             except Exception as exc:
                 reason = str(exc) if isinstance(exc, CodingError) else "Coding worker failed"
+                record = getattr(exc, "record", None) or getattr(exc.__cause__, "record", None)
                 with db:
-                    db.execute("UPDATE coding_jobs SET error=? WHERE lease=?", (reason, lease))
+                    db.execute("UPDATE coding_jobs SET error=? WHERE lease=?",
+                               (reason + (RECORD + json.dumps(record) if record else ""), lease))
                 raise CodingError(reason) from exc
             with db:
                 db.execute("UPDATE coding_jobs SET receipt=? WHERE lease=?", (json.dumps(artifact), lease))
@@ -273,12 +279,56 @@ def _latest_activity(session, run):
             return row[0] if row else None
     except sqlite3.Error:
         return None
+OUTPUT_CAP = 2000  # characters of agent output kept for a failed run, the same cap as the evidence output
+TAIL_BYTES = 8192  # rolling agent stdout kept in memory: room for OUTPUT_CAP multi-byte characters plus redaction
+SECRET = re.compile(r"(?i)(bearer\s+|authorization:\s*\S+\s+|(?:api[_-]?key|token|secret|password)[\"']?\s*[:=]\s*[\"']?)[^\s\"']+"
+                    r"|sk-[A-Za-z0-9_-]{16,}")
+
+
+def _last_output(tail, profile):
+    text = bytes(tail).decode("utf-8", "replace")
+    key = profile.get("key_env")
+    if key and os.environ.get(key):
+        text = text.replace(os.environ[key], "[redacted]")
+    return SECRET.sub(lambda m: (m.group(1) or "") + "[redacted]", text)[-OUTPUT_CAP:]
 
 
 def _coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. A caller that passes a dict in `metrics` gets the harness result,
-    token counts and independent check outcomes in it, also when the step fails part way."""
+    token counts, independent check outcomes and per-phase timing in it, also when the step fails part way.
+    A failed step also keeps the capped tail of the agent's own output."""
     metrics = {} if metrics is None else metrics
+    phases = metrics["phases"] = []
+    tail = bytearray()
+
+    def phase(name=None):
+        # Phases run one after another: opening one ends the previous. A phase that was running
+        # when the step failed keeps `started` with no `ended`.
+        now = round(time.time(), 3)
+        if phases and "ended" not in phases[-1]:
+            phases[-1]["ended"] = now
+        if name:
+            phases.append({"phase": name, "started": now})
+
+    try:
+        return _coding_run(profile, job, session, metrics, phase, tail)
+    except Exception as exc:
+        record = {"phases": [dict(p) for p in phases], "last_output": _last_output(tail, profile)}
+        metrics["last_output"] = record["last_output"]
+        try:
+            exc.record = record
+        except AttributeError:
+            pass
+        if session:
+            try:
+                session.fail(str(exc) if isinstance(exc, CodingError) else "Coding worker failed", record)
+            except Exception:
+                pass  # the run's failure is still reported to the caller and the receipt
+        raise
+
+
+def _coding_run(profile, job, session, metrics, phase, tail):
+    phase("admit")
     # Each request gets separate storage, even for overlapping attempts on one run.
     started = time.monotonic()
     engine = profile.get("container_engine","docker")
@@ -303,6 +353,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
         if not env.get(key):
             raise CodingError("Configured model credential is unavailable")
         env["OPENAI_API_KEY"] = env[key]
+    phase("setup")
     with tempfile.TemporaryDirectory(prefix="flywheel-input-") as tmp:
         inputs = Path(tmp) / "inputs"
         inputs.mkdir()
@@ -343,9 +394,11 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                         stdin.write(prompt)
                         stdin.seek(0)
                     from .activity import telemetry_stream
+                    # The agent's stdout is also read for a rolling tail, kept only if the step fails.
+                    read = bool(output_limit) or stage == "agent"
                     with telemetry_stream(profile if stage=="agent" else {}) as err, subprocess.Popen(
                                           cmd, stdin=stdin, env=env, stderr=err,
-                                          stdout=subprocess.PIPE if output_limit else subprocess.DEVNULL) as proc:
+                                          stdout=subprocess.PIPE if read else subprocess.DEVNULL) as proc:
                         stop_idle, idle = Event(), {}
                         idle_seconds = profile.get("idle_seconds") or 0
                         def watch():
@@ -374,10 +427,13 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                         def drain():
                             with proc.stdout as stream:
                                 for chunk in iter(lambda: stream.read(65536), b""):
-                                    room = output_limit + 1 - len(captured)
+                                    if stage == "agent":
+                                        tail.extend(chunk)
+                                        del tail[:-TAIL_BYTES]
+                                    room = output_limit + 1 - len(captured) if output_limit else 0
                                     if room:
                                         captured.extend(chunk[:room])
-                        reader = Thread(target=drain) if output_limit else None
+                        reader = Thread(target=drain) if read else None
                         if reader:
                             reader.start()
                         try:
@@ -442,6 +498,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
                 context["followups"] = notes
                 started = time.monotonic()
+                phase("agent")
                 rc, printed = container("agent", profile["hermes_image"], entry, args,
                                         work=True, network=profile["network"], extra=extra,
                                         prompt=json.dumps(context,ensure_ascii=False).encode(),
@@ -468,6 +525,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                     raise CodingError("Hermes did not complete the coding step")
                 if not session or session.freeze(through):
                     break
+            phase("patch")
             rc, patch = container("diff", verifier, "sh", ["-c", DIFF, "diff", tree],
                                   work=True, inputs_mount=True, output_limit=24000)
             if rc:
@@ -483,6 +541,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
             # files from the agent must never affect the independent check.
             checking_patch = profile.get("verification") == "patch"
             command = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
+            phase("verify")
             rc, output = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
             # Use the runner's checker in a fresh offline container, not code or files from /work.
@@ -507,6 +566,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
             metrics.update(patch_bytes=len(patch), verifier_exit=rc, patch_verified=rc == 0,
                            rubric=rubric, passed=passed)
             result = "passed" if rc == 0 else f"failed (exit {rc})"
+            phase("publish")
             if incomplete:
                 from . import mini_swe_agent
                 stop = ((mini_swe_agent.parse(harness["tail"].encode()) or {}).get("exit_status")
@@ -551,7 +611,10 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                     acp = harness.get("acp")
                     candidate["harness"] = dict(agent=agent, driver=profile.get("driver", "native"), acp=acp and dict(
                         protocol=acp.get("protocol"), adapter=acp.get("adapter"), agent=acp.get("agent")))
+                phase()
+                candidate["phases"] = [dict(p) for p in metrics["phases"]]
                 proof = session.save(candidate, body)
+            phase()
             result_name = "patch check" if checking_patch else "tests"
             label = f"{result_name} {result}"
             if not rubric["passed"]:
