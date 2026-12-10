@@ -4,6 +4,7 @@
   "publisher": "genesis-nexus",
   "description": "Connect a personal Flywheel worker to an eligible ChatGPT or GitHub Copilot plan.",
   "version": "0.1.0",
+  "license": "Apache-2.0",
   "engines": {
     "vscode": "^1.105.0"
   },

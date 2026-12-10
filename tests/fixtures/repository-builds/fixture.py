@@ -11,6 +11,19 @@ import subprocess
 ROOT = Path(__file__).resolve().parent
 
 
+def docker_skip_reason():
+    """Say why Docker acceptance cannot run on this machine; CI never skips it."""
+    if os.environ.get("CI"):
+        return None
+    from isolation import DOCKER
+    try:
+        subprocess.run(DOCKER + ["info"], check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return "Docker is unavailable here. CI runs this check; set CI=1 to require it locally."
+    return None
+
+
 def jira_profile():
     return json.loads((ROOT / "jira.json").read_text(encoding="utf-8"))
 

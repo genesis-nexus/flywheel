@@ -2,6 +2,8 @@
 name = "flywheel"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
+repository.workspace = true
 default-run = "flywheel"
 
 [dependencies]

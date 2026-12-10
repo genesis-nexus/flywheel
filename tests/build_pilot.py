@@ -21,7 +21,7 @@ from fixture import HostedGit, create_repository, jira_pages, jira_profile
 from worker import Worker, Hub, Supervisor
 from publisher import Service
 from isolation import DOCKER
-from build_backend import IMAGE
+from build_backend import DOCKER_SKIP, IMAGE
 
 class Pilot(unittest.TestCase):
     def setUp(self):
@@ -106,6 +106,7 @@ class Pilot(unittest.TestCase):
         api(self.urls[1],"/api/builds/"+op+"/cancel",self.owner,{})
         self.assertTrue(self.link.jobs()[0]["state"]["cancellation"])
 
+    @unittest.skipIf(DOCKER_SKIP,DOCKER_SKIP)
     def test_end_to_end(self):
         subprocess.run(DOCKER+["pull",IMAGE],check=True,stdout=subprocess.DEVNULL)
         self.cfg["image"]=subprocess.check_output(DOCKER+["image","inspect","--format","{{.Id}}",IMAGE],text=True).strip()

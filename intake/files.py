@@ -81,10 +81,9 @@ def extract(name, data, options, series):
                 raise ValueError("Install antiword for legacy DOC files or save as DOCX") from None
             add("Document",name,result.stdout.decode("utf-8",errors="replace"))
     elif ext==".pdf":
-        import fitz
-        with fitz.open(stream=data,filetype="pdf") as doc:
-            for i,page in enumerate(doc,1):
-                add(f"Page {i}",f"{name} · page {i}",page.get_text().strip())
+        from pypdf import PdfReader
+        for i,page in enumerate(PdfReader(stream).pages,1):
+            add(f"Page {i}",f"{name} · page {i}",(page.extract_text() or "").strip())
     elif ext in (".png",".jpg",".jpeg",".webp",".tif",".tiff"):
         from PIL import Image
         with Image.open(stream) as img:

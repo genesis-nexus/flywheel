@@ -13,7 +13,7 @@ PLATFORMS = {
     "x86_64-pc-windows-msvc": "windows-x64",
 }
 PACKAGE_PATHS = (
-    "README.md", "run.sh", "run.cmd", "scripts/dev.py", "scripts/check_build_setup.py",
+    "README.md", "LICENSE", "NOTICE", "run.sh", "run.cmd", "scripts/dev.py", "scripts/check_build_setup.py",
     "scripts/preview.py", "examples", "templates", "db", "desktop", "docs", "enterprise",
     "infra", "intake", "memory", "runner", "runtime", "ui", "contracts", "benchmarks",
     "apps/flywheel/src/identity/README.md", "apps/flywheel/src/pr_checks",

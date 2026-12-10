@@ -1,0 +1,25 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: pip
+    directories:
+      - /enterprise
+      - /intake
+      - /memory
+      - /benchmarks/repository_context
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /desktop/copilot-cli
+    schedule:
+      interval: weekly

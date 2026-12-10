@@ -11,13 +11,16 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"runtime/build-validation"),str(ROOT/"tests/fixtures/repository-builds")]
-from fixture import create_repository
+from fixture import create_repository, docker_skip_reason
 from validator import Validator
 from isolation import DOCKER, canonical, digest
 
 IMAGE="python@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6"
 
+DOCKER_SKIP=docker_skip_reason()
 
+
+@unittest.skipIf(DOCKER_SKIP,DOCKER_SKIP)
 class Validation(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

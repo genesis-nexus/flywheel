@@ -1,0 +1,18 @@
+Flywheel
+Copyright 2026 The Flywheel Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product bundles the following third-party assets, each under its own
+license:
+
+  * Inter typeface (ui/assets/interface.woff2)
+    Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
+    SIL Open Font License, Version 1.1 -- see ui/assets/Inter-LICENSE.txt
+
+  * Hairline (ui/assets)
+    Copyright (c) 2026 Lucas Marques
+    MIT License -- see ui/assets/Hairline-LICENSE.txt
+
+Optional Python and Node.js dependencies are installed separately by the
+operator from their own distributions and are not included in this product.

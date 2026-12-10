@@ -17,11 +17,12 @@ ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "runtime/native-build"
 FIXTURES = ROOT / "tests/fixtures/repository-builds"
 sys.path[:0] = [str(NATIVE), str(FIXTURES)]
-from fixture import create_repository
+from fixture import create_repository, docker_skip_reason
 from isolation import DOCKER, Docker, canonical, digest
 from supervisor import Supervisor
 
 IMAGE = "python@sha256:5f0cc9bc924d72614831d2b1575de5d7c4114609a0d42ca60dfc2f0abca10dd6"
+DOCKER_SKIP = docker_skip_reason()
 
 
 class FakeDocker:
@@ -187,6 +188,7 @@ class ProtocolTests(Fixture):
         self.assertEqual(docker.creates, 0)
 
 
+@unittest.skipIf(DOCKER_SKIP, DOCKER_SKIP)
 class NativeContainerTests(Fixture):
     @classmethod
     def setUpClass(cls):

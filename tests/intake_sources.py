@@ -16,6 +16,26 @@ from intake.service import Intake
 from intake.store import db
 
 
+def text_pdf(text):
+    """Build a one-page PDF that draws text with a standard font."""
+    stream = f"BT /F1 12 Tf 40 760 Td ({text}) Tj ET".encode()
+    objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
+               b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+               b"/Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+               b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+               b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream"]
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + body + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+    return bytes(out)
+
+
 class Sources(unittest.TestCase):
     def test_github_repository_discovery_and_rotation(self):
         from runner.publisher import RemoteError
@@ -184,7 +204,6 @@ class Sources(unittest.TestCase):
     def test_office_pdf_image(self):
         import openpyxl
         from docx import Document
-        import fitz
         from PIL import Image
         for ext in ("xlsx","docx","pdf","png"):
             b=io.BytesIO()
@@ -199,9 +218,7 @@ class Sources(unittest.TestCase):
                 d.add_paragraph("Verify tax")
                 d.save(b)
             elif ext=="pdf":
-                with fitz.open() as d:
-                    d.new_page().insert_text((40,40),"Verify tax")
-                    b.write(d.tobytes())
+                b.write(text_pdf("Verify tax"))
             else:
                 Image.new("RGB",(60,40),"white").save(b,format="PNG")
             h,rows=extract("requirements."+ext,b.getvalue(),{},"series")
