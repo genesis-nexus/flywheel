@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 import time
+import unicodedata
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -291,10 +292,30 @@ def draft_pr_body(record):
     return "\n\n".join(sections)
 
 
+def branch_slug(title):
+    """Lowercase ASCII words joined by single hyphens, at most 40 characters."""
+    text = unicodedata.normalize("NFKD", str(title or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:40].rstrip("-")
+
+
+def issue_title(c, rid):
+    # The admitted snapshot is fixed for the run, so later issue edits do not move its branch.
+    row = c.execute("SELECT json_extract(snapshot,'$.title') FROM intake_dispatch WHERE run=? AND template='hermes-coding'",
+                    (rid,)).fetchone()
+    return row[0] if row else None
+
+
+def publication_branch(rid, digest, issue=None, title=None):
+    if issue is None:
+        return "flywheel/"+str(uuid.UUID(rid))+"-"+digest[:12]
+    slug = branch_slug(title)
+    return f"flywheel/{int(issue)}-{slug}" if slug else f"flywheel/{int(issue)}"
+
+
 def open_draft(api, cfg, checkout, candidate, rid, created, record):
     repo = cfg["repository"]
     root = "/repos/"+repo
-    branch = "flywheel/"+str(uuid.UUID(rid))+"-"+candidate["digest"][:12]
+    branch = publication_branch(rid, candidate["digest"], record.get("issue"), record.get("issue_title"))
     base_branch, base = cfg["base_branch"],candidate["base"]
     def get(path):
         return api.request("GET",root+path)
@@ -408,7 +429,8 @@ class Publisher:
                 raise Conflict("A different candidate already has a publication receipt")
             if intent["number"]:
                 return dict(number=intent["number"],url=intent["url"])
-            record = dict(id=rid, issue=issue_for_run(c,rid,self.cfg["repository"]),
+            issue = issue_for_run(c,rid,self.cfg["repository"])
+            record = dict(id=rid, issue=issue, issue_title=issue_title(c,rid) if issue is not None else None,
                           digest=candidate["digest"], tests_passed=artifact["tests_passed"],
                           verification=candidate.get("verification"), check_name=candidate.get("check_name"),
                           model=candidate.get("model"), wall_seconds=candidate.get("wall_seconds"),
@@ -464,7 +486,11 @@ class Publisher:
             return {"accepted":queued}
         with db(self.path) as c:
             row=c.execute("SELECT run,digest FROM coding_publications WHERE number=? AND repository=?",(pr["number"],self.cfg["repository"].lower())).fetchone()
-            if not row or pr["head"]["ref"]!="flywheel/"+row["run"]+"-"+row["digest"][:12]:
+            if not row:
+                return {"accepted":queued}
+            issue = issue_for_run(c,row["run"],self.cfg["repository"])
+            branch = publication_branch(row["run"],row["digest"],issue,issue_title(c,row["run"]) if issue is not None else None)
+            if pr["head"]["ref"]!=branch:
                 return {"accepted":queued}
             c.execute("INSERT OR IGNORE INTO coding_deliveries(id,run,action,head,at) VALUES(?,?,?,?,?)",
                       (key,row["run"],payload["action"],pr["head"]["sha"],int(time.time())))
