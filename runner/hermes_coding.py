@@ -216,11 +216,12 @@ def coding_artifact(profile, job, session=None, metrics=None):
     base = {k: v for k, v in sub.items() if k not in ("accounts", "max_wait_minutes")}  # keeps cooldown_minutes for the transport
     wait = min(float(sub.get("max_wait_minutes", 8)), 10) * 60
     tried = []
+    last_failure = None
     while True:
         try:
             account = pool.acquire_wait(lease, skip=tried, max_wait=wait)
         except account_pool.AccountsUnavailable as exc:
-            raise CodingError(str(exc)) from exc
+            raise CodingError(str(exc) + (f" Last attempt: {last_failure}" if last_failure else "")) from exc
         started = time.time()
         try:
             result = _coding_artifact(dict(profile, subscription=dict(base, account=account, pooled=True)),
@@ -232,7 +233,8 @@ def coding_artifact(profile, job, session=None, metrics=None):
             try:
                 state = pool.get(account)
             except account_pool.AccountsUnavailable as exc:
-                raise CodingError(str(exc)) from exc
+                raise CodingError(f"{exc} Last attempt: {failure}") from exc
+            last_failure = failure
             tried.append(account)
             stopped = state["needs_login"] or state["until"] > started
             if not stopped:
@@ -244,7 +246,7 @@ def coding_artifact(profile, job, session=None, metrics=None):
                 except account_pool.AccountsUnavailable:
                     why = ""
                 raise CodingError("No ChatGPT account could finish this run" + (": " + why if why else "")
-                                  + ". The run can be started again once one is free.") from failure
+                                  + f". The run can be started again once one is free. Last attempt: {failure}") from failure
         finally:
             try:
                 pool.release(account, lease)
@@ -358,7 +360,21 @@ def _coding_run(profile, job, session, metrics, phase, tail):
         inputs = Path(tmp) / "inputs"
         inputs.mkdir()
         inputs.chmod(0o755)
-        # Only the offline helper sees this directory. Paths never come from the brief.
+        subscription = profile.get("subscription")
+        # Keep the host bridge's status out of the container's mounts and telemetry output.
+        status_file = Path(tmp) / "subscription-status"
+
+        def subscription_detail():
+            try:
+                with status_file.open("rb") as stream:
+                    status = stream.read(4)
+            except OSError:
+                status = b""
+            last_status = status.decode("ascii") if re.fullmatch(rb"[1-9][0-9]{2}", status) else "none"
+            account = subscription.get("account") or "unpooled"
+            return f" (account: {account}, last HTTP status: {last_status})"
+
+        # Only the offline helper sees the inputs directory. Paths never come from the brief.
         with (inputs / "base.pack").open("wb") as pack:
             subprocess.run([*repo, "pack-objects", "--revs", "--stdout"],
                            input=(tree + "\n").encode(), stdout=pack, check=True, timeout=60)
@@ -387,6 +403,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 cmd += [*extra, "--entrypoint", entry, image, *args]
                 if stage == "agent":
                     cmd = worker_command(profile, cmd)
+                    if subscription:
+                        # The subscription wrapper takes its options before provider and model.
+                        cmd.insert(2, "--status-file=" + str(status_file))
                 # Stream only bounded evidence into memory. Agent stdout is not evidence.
                 captured = bytearray()
                 with tempfile.TemporaryFile() as stdin:
@@ -460,9 +479,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                                 reader.join()
                         if idle.get("reason"):
                             raise CodingError(idle["reason"])
-                if rc and stage == "agent" and profile.get("subscription"):
+                if rc and stage == "agent" and subscription:
                     subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
-                    raise CodingError(f"{agent_name} subscription run failed. Check the desktop connection, model and allowance.")
+                    raise CodingError(f"{agent_name} subscription run failed{subscription_detail()}. Check the desktop connection, model and allowance.")
                 return rc, bytes(captured)
 
             verifier = profile["verifier_image"]
@@ -623,5 +642,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 label = f"rubric failed ({failure})"
             return {"label": f"{agent_name} patch · {label}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
+        except CodingError as exc:
+            if subscription:
+                raise CodingError(str(exc) + subscription_detail()) from exc
+            raise
         finally:
             subprocess.run([engine, "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)

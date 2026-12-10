@@ -41,12 +41,20 @@ def connection(provider, account=None):
     return record
 
 
-def desktop(record, method, path, data=None):
+def desktop(record, method, path, data=None, *, status_file=None):
     # Never follow redirects, proxy settings, or worker-supplied addresses.
     conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else 155)
     try:
         conn.request(method, path, data, {"Content-Type": "application/json", "Authorization": "Bearer " + record["token"]})
         response = conn.getresponse()
+        if status_file is not None:
+            # Capture the status even if reading the response body later fails.
+            try:
+                pending = status_file.with_suffix(".tmp")
+                pending.write_bytes(str(response.status).encode("ascii"))
+                pending.replace(status_file)
+            except OSError:
+                pass  # Failure diagnostics should not interrupt a completion.
         payload = response.read(2 * 1024 * 1024 + 1)
         if len(payload) > 2 * 1024 * 1024:
             raise ValueError("Model response exceeded limit")
@@ -69,7 +77,7 @@ def check_connection(provider, model, account=None):
         raise ValueError("Connect the model selected in the coding profile")
 
 
-def run(provider, model, command, account=None, pooled=False, cooldown=None):
+def run(provider, model, command, account=None, pooled=False, cooldown=None, *, status_file=None):
     record = connection(provider, account)
     prompt = sys.stdin.buffer.read(512 * 1024 + 1)
     if len(prompt) > 512 * 1024:
@@ -92,6 +100,8 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None):
                     return 0 if frame["status"] == 0 else 1
                 if frame["kind"] != "completion" or len(data) > 2 * 1024 * 1024 or json.loads(data).get("model") != model:
                     raise ValueError("Unexpected subscription request or model")
+                status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data,
+                                                status_file=status_file)
                 status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data)
                 failures = 0 if 200 <= status < 300 else failures + 1
                 if pooled and (status in (401, 403, 429) or failures >= 3):
@@ -124,10 +134,12 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None):
 if __name__ == "__main__":
     try:
         args = sys.argv[1:]
-        account, pooled, cooldown = None, False, None
+        account, pooled, cooldown, status_file = None, False, None, None
         while args and args[0].startswith("--"):
             if args[0].startswith("--account="):
                 account = args[0].split("=", 1)[1]
+            elif args[0].startswith("--status-file="):
+                status_file = Path(args[0].split("=", 1)[1])
             elif args[0] == "--pooled":
                 pooled = True
             elif args[0].startswith("--cooldown="):
@@ -137,6 +149,6 @@ if __name__ == "__main__":
             else:
                 raise ValueError("Unknown option")
             args = args[1:]
-        sys.exit(run(args[0], args[1], args[2:], account, pooled, cooldown))
+        sys.exit(run(args[0], args[1], args[2:], account, pooled, cooldown, status_file=status_file))
     except (OSError, ValueError, KeyError, http.client.HTTPException):
         sys.exit("Subscription unavailable. Check the desktop connection, model and plan allowance.")
