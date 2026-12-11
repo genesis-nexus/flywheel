@@ -30,6 +30,17 @@ answer = json.loads(sys.stdin.readline())
 sys.stdout.write(json.dumps({"kind": "result", "status": 0 if answer["status"] == 200 else 1,
                              "data": base64.b64encode(str(answer["status"]).encode()).decode()}) + "\n")
 '''
+# The same, asking for several completions in one run and reporting every status it saw.
+CHILD_MANY = r'''
+import base64, json, sys
+sys.stdin.readline()
+seen = []
+for _ in range(int(sys.argv[1])):
+    sys.stdout.write(json.dumps({"kind": "completion", "data": base64.b64encode(json.dumps({"model": "m"}).encode()).decode()}) + "\n")
+    sys.stdout.flush()
+    seen.append(json.loads(sys.stdin.readline())["status"])
+sys.stdout.write(json.dumps({"kind": "result", "status": 0, "data": base64.b64encode(json.dumps(seen).encode()).decode()}) + "\n")
+'''
 
 
 class Clock:
@@ -49,13 +60,14 @@ class Bridge:
     """A fake per-account bridge whose answer status can be changed."""
     def __init__(self, home, account):
         self.status = 200
+        self.statuses = []  # answered first, in order, before falling back to status
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
                 self.rfile.read(int(self.headers["Content-Length"]))
                 assert self.headers["Authorization"] == "Bearer " + "c" * 64
-                self.send_response(bridge.status)
+                self.send_response(bridge.statuses.pop(0) if bridge.statuses else bridge.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
                 self.wfile.write(b"{}")
@@ -247,6 +259,48 @@ class Production(unittest.TestCase):
         command = subscriptions.worker_command(profile, [sys.executable, "-c", CHILD])
         done = subprocess.run(command, input=b"{}", capture_output=True, env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=30)
         return done.returncode, done.stdout
+
+    def transport_many(self, account, statuses):
+        """One pooled transport run on account whose bridge answers statuses in order; returns (statuses seen, events)."""
+        self.bridges[account].statuses = list(statuses)
+        profile = dict(self.profile, subscription=dict(provider="chatgpt", owner="o", account=account, pooled=True))
+        command = subscriptions.worker_command(profile, [sys.executable, "-c", CHILD_MANY, str(len(statuses))])
+        done = subprocess.run(command, input=b"{}", capture_output=True, env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=30)
+        events = [json.loads(line[9:]) for line in done.stderr.splitlines() if line.startswith(b"FW_EVENT ")]
+        return json.loads(done.stdout), events
+
+    def test_three_consecutive_errors_rest_the_account_naming_the_status(self):
+        seen, _ = self.transport_many("a1", [502, 502, 502])
+        self.assertEqual(seen, [502, 502, 502])
+        entry = account_pool.for_profile(self.profile).get("a1")
+        self.assertGreater(entry["until"], 0)
+        self.assertEqual(entry["reason"], "repeated 502")
+        self.assertFalse(entry["needs_login"])
+
+    def test_two_consecutive_errors_do_not_rest_the_account(self):
+        self.transport_many("a1", [502, 502, 200])
+        self.assertEqual(account_pool.for_profile(self.profile).get("a1")["until"], 0)
+
+    def test_a_success_between_errors_resets_the_count(self):
+        self.transport_many("a1", [502, 502, 200, 502, 502])
+        self.assertEqual(account_pool.for_profile(self.profile).get("a1")["until"], 0)
+        self.transport_many("a2", [500, 502, 200, 503, 500, 502])  # the count is per run, so a1's errors do not carry over
+        self.assertEqual(account_pool.for_profile(self.profile).get("a2")["reason"], "repeated 502")
+
+    def test_the_subscription_event_names_the_account(self):
+        _, events = self.transport_many("a2", [200, 502])
+        self.assertEqual([(e["kind"], e["name"], e["account"], e["status"], e["http_status"]) for e in events],
+                         [("subscription", "chatgpt", "a2", "ok", 200), ("subscription", "chatgpt", "a2", "error", 502)])
+        self.assertEqual(set(events[0]), {"id", "kind", "name", "account", "status", "http_status"})
+        # A run without an account (a single unpooled bridge) reports null for it.
+        root = Path(self.home) / ".flywheel-subscriptions"
+        (root / "chatgpt.json").write_text((root / "accounts" / "a3" / "chatgpt.json").read_text())
+        (root / "chatgpt.json").chmod(0o600)
+        profile = dict(self.profile, subscription=dict(provider="chatgpt", owner="o"))
+        command = subscriptions.worker_command(profile, [sys.executable, "-c", CHILD])
+        done = subprocess.run(command, input=b"{}", capture_output=True, env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=30)
+        events = [json.loads(line[9:]) for line in done.stderr.splitlines() if line.startswith(b"FW_EVENT ")]
+        self.assertEqual([(e["account"], e["http_status"]) for e in events], [(None, 200)])
 
     def fake_run(self, seen):
         def run(profile, job, session=None, metrics=None):

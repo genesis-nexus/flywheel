@@ -151,11 +151,11 @@ class Pool:
                 entry["lease"] = None
 
     def rest(self, name, status):
-        """Record a model response status: 429 rests the account, 401 and 403 flag a rejected sign-in."""
+        """Record a model response status: 401 and 403 flag a rejected sign-in, any other status rests the account."""
         with self._state() as state:
             entry = self._entry(state, name)
-            if status == 429:
-                entry.update(until=self.clock() + self.cooldown, reason="plan limit (429)")
+            if status not in (401, 403):
+                entry.update(until=self.clock() + self.cooldown, reason="plan limit (429)" if status == 429 else f"repeated {status}")
             elif status in (401, 403):
                 entry.update(needs_login=True, reason=f"sign-in rejected ({status})")
 

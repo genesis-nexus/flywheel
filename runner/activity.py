@@ -117,6 +117,8 @@ def record(path,job,source,msg,*,acp=False):
             data["status"] = msg["status"]
         if kind == "subscription" and type(msg.get("http_status")) is int and 100 <= msg["http_status"] <= 599:
             data["http_status"] = msg["http_status"]
+        if kind == "subscription" and isinstance(msg.get("account"),str) and TOKEN.fullmatch(msg["account"]):
+            data["account"] = msg["account"]
         for k in {"request":("estimate","messages","tools_offered","request_chars",*HOME_SIZES),"response":METRICS,"tool_end":("duration",)}.get(kind,()):
             if type(msg.get(k)) is int and 0<=msg[k]<10**12:
                 data[k] = msg[k]

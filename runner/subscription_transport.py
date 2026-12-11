@@ -74,6 +74,7 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None):
     prompt = sys.stdin.buffer.read(512 * 1024 + 1)
     if len(prompt) > 512 * 1024:
         raise ValueError("Run prompt exceeded limit")
+    failures = 0  # consecutive non-2xx responses on this account in this run
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
         try:
             child.stdin.write(base64.b64encode(prompt) + b"\n")
@@ -92,7 +93,9 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None):
                 if frame["kind"] != "completion" or len(data) > 2 * 1024 * 1024 or json.loads(data).get("model") != model:
                     raise ValueError("Unexpected subscription request or model")
                 status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data)
-                if pooled and status in (401, 403, 429):
+                failures = 0 if 200 <= status < 300 else failures + 1
+                if pooled and (status in (401, 403, 429) or failures >= 3):
+                    failures = 0  # rested now: three more failures in a row are needed to rest it again
                     try:
                         from .account_pool import Pool, AccountsUnavailable
                     except ImportError:  # run as a script by the worker command
@@ -103,7 +106,7 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None):
                     except AccountsUnavailable:
                         pass  # a broken pool state stops later runs from starting; this reply still goes back
                 print("FW_EVENT " + json.dumps({
-                    "id": uuid.uuid4().hex, "kind": "subscription", "name": provider,
+                    "id": uuid.uuid4().hex, "kind": "subscription", "name": provider, "account": account,
                     "status": "ok" if 200 <= status < 300 else "error", "http_status": status,
                 }), file=sys.stderr, flush=True)
                 answer = {"status":status, "mime":mime, "data":base64.b64encode(payload).decode("ascii")}
