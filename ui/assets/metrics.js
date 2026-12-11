@@ -16,9 +16,9 @@ const operation = o => ({lookup: "Context lookup", context_map: "Source map", le
 
 const states = new Map([
   ["completed", ["Completed", "var(--green)"]], ["review", ["Needs review", "var(--amber)"]],
-  ["running", ["Running", "var(--blue)"]], ["queued", ["Queued", "#a9a1da"]],
-  ["failed", ["Failed", "var(--red)"]], ["rejected", ["Rejected", "#e091ba"]],
-  ["budget_blocked", ["Budget blocked", "#dc9a72"]], ["cancelled", ["Cancelled", "var(--soft)"]]
+  ["running", ["Running", "var(--blue)"]], ["queued", ["Queued", "var(--violet)"]],
+  ["failed", ["Failed", "var(--red)"]], ["rejected", ["Rejected", "var(--pink)"]],
+  ["budget_blocked", ["Budget blocked", "var(--orange)"]], ["cancelled", ["Cancelled", "var(--soft)"]]
 ]);
 
 export function mountMetrics(root, {api, esc, icon = () => "", mountActivity}) {
