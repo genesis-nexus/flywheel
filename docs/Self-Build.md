@@ -2,6 +2,30 @@
 
 Use self-build for small, well-scoped changes to Flywheel itself. A human reviews the brief before launch, an independent verifier checks the worker’s patch, and a human decides whether to publish it as a draft pull request.
 
+## Configure the self-build verifier
+
+Build the verifier from a **trusted** Flywheel checkout, never from an agent's candidate. From the checkout root, run this on the worker (use `podman` instead of `docker` if that is the configured engine):
+
+```sh
+docker build -f runner/images/self-build-verifier.Dockerfile -t localhost/flywheel-self-build-verifier:local .
+```
+
+Set these fields on the coding profile:
+
+```json
+{
+  "verification": "custom",
+  "verifier_image": "localhost/flywheel-self-build-verifier:local",
+  "check": "/opt/checks/self-build-check.py"
+}
+```
+
+In the worker setup UI, select **Project tests** for **Verification mode**, then enter the **Test container image** and **Test command** shown above. The image must already be available on the worker; for a published image, prefer a digest reference. Rebuild from a reviewed revision when updating the bundled tests.
+
+The runner reconstructs the submitted patch in a separate offline container and starts the `/opt` check with that checkout as its initial directory. The check runs the Python suites baked into `/opt/checks/tests`, not test entry points from the candidate. It reports the status of each test file and a short result in the PR evidence. The offline subset covers the issue brief template, build capacity and contracts, coding profile and patch reconstruction, and repository-context usage accounting. It is not full CI and needs no Rust hub, external services, or network. In contrast, `verification: patch` only checks that the patch applies and passes Git's whitespace and conflict-marker checks; it does not run tests.
+
+To test the check itself without building an image, run `python3 tests/self_build_verifier.py` from the checkout root.
+
 ## Set up the `flywheel-ready` trigger
 
 Set up Hermes and draft PR publishing for the Flywheel repository using the [workspace setup guide](Workspace-Setup.md). In **Setup → Set up intake**, choose **GitHub issue to draft PR**, select the source connection and assign a human reviewer. Confirm the ready label is `flywheel-ready`. Under **Advanced settings → When to start**, select **After inbox review** rather than automatic launch. Choose **Preview**, then **Enable source**.

@@ -2,12 +2,13 @@
 
 import hashlib
 import json
+import os
 import re
 import unittest
 from copy import deepcopy
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1] / "contracts/build-v1"
+ROOT = Path(os.environ.get("FLYWHEEL_TEST_ROOT") or Path(__file__).resolve().parents[1]) / "contracts/build-v1"
 EXAMPLES = ROOT / "examples"
 
 

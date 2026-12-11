@@ -1,9 +1,10 @@
 """Pin the required structure of the Flywheel issue brief."""
+import os
 from pathlib import Path
 import re
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("FLYWHEEL_TEST_ROOT") or Path(__file__).resolve().parents[1])
 TEMPLATE = ROOT / ".github/ISSUE_TEMPLATE/flywheel-brief.md"
 REQUIRED_SECTIONS = (
     "Why",

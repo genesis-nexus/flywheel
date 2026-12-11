@@ -10,7 +10,7 @@ import tempfile
 import threading
 import unittest
 
-ROOT=Path(__file__).resolve().parents[1]
+ROOT=Path(os.environ.get("FLYWHEEL_TEST_ROOT") or Path(__file__).resolve().parents[1])
 sys.path.insert(0,str(ROOT/"infra/fargate"))
 from capacity import Capacity
 from dispatch import dispatch, plan
