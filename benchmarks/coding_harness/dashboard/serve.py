@@ -4,7 +4,8 @@
     python3 benchmarks/coding_harness/dashboard/serve.py --results ~/results [--port 8765]
 
 Binds 127.0.0.1 only (reach it with `ssh -L 8765:127.0.0.1:8765`). Serves index.html, /api/data (every
-<results>/<set>/runs.jsonl plus optional accounts.json, attempts.jsonl and results.json config) and /raw/<set>/<file>
+<results>/<set>/runs.jsonl plus optional accounts.json, attempts.jsonl and results.json config,
+with a per-run cache_hit_rate = cached / prompt tokens) and /raw/<set>/<file>
 for .json, .jsonl, .md and .txt files only. It never writes, and never reads outside --results.
 """
 import argparse
@@ -66,6 +67,14 @@ def clip(run):
     return run
 
 
+def cache_hit_rate(run):
+    """Cached share of prompt tokens for one run, or None when the run was not metered or sent no prompt tokens."""
+    prompt, cached = run.get("prompt_tokens"), run.get("cached_tokens")
+    if run.get("tokens_metered") is False or type(prompt) not in (int, float) or type(cached) not in (int, float) or prompt <= 0:
+        return None
+    return round(min(max(cached, 0), prompt) / prompt, 4)
+
+
 def collect(root):
     root = root.resolve()
     sets = []
@@ -81,7 +90,7 @@ def collect(root):
             if isinstance(sub, dict):
                 config["accounts"] = sub.get("accounts")
         sets.append({"name": directory.name, "mtime": runs_file.stat().st_mtime,
-                     "config": config, "runs": [clip(r) for r in read_jsonl(runs_file)],
+                     "config": config, "runs": [dict(clip(r), cache_hit_rate=cache_hit_rate(r)) for r in read_jsonl(runs_file)],
                      "accounts": read_json(directory / "accounts.json") if inside(root, directory / "accounts.json") else None,
                      "attempts": read_jsonl(directory / "attempts.jsonl")[-200:] if inside(root, directory / "attempts.jsonl") else []})
     return {"now": time.time(), "sets": sets}
