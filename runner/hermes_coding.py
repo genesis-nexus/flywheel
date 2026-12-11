@@ -459,8 +459,11 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                         if agent == "mini-swe-agent" and harness:
                             from . import mini_swe_agent
                             reason = (mini_swe_agent.parse(harness["tail"].encode()) or {}).get("exit_status")
-                        raise CodingError(f"{agent_name} did not complete the coding step"
-                                          + (f" ({reason})" if reason and re.fullmatch(r"[A-Za-z0-9_]{1,60}", reason) else ""))
+                        if not (reason and re.fullmatch(r"[A-Za-z0-9_]{1,60}", reason)):
+                            reason = None
+                        if profile.get("driver") == "acp" and harness and harness.get("error"):
+                            reason = re.sub(r"[^ -~]", "?", str(harness["error"]))[:240]  # the guest's bounded message
+                        raise CodingError(f"{agent_name} did not complete the coding step" + (f" ({reason})" if reason else ""))
                 elif rc:
                     raise CodingError("Hermes did not complete the coding step")
                 if not session or session.freeze(through):
@@ -544,6 +547,10 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                 # Record the model used by this attempt, not the current launcher profile.
                 candidate["model"] = profile["model"]
                 candidate["wall_seconds"] = round(time.monotonic() - started, 3)
+                if harness:
+                    acp = harness.get("acp")
+                    candidate["harness"] = dict(agent=agent, driver=profile.get("driver", "native"), acp=acp and dict(
+                        protocol=acp.get("protocol"), adapter=acp.get("adapter"), agent=acp.get("agent")))
                 proof = session.save(candidate, body)
             result_name = "patch check" if checking_patch else "tests"
             label = f"{result_name} {result}"

@@ -323,7 +323,7 @@ while True:
     m = json.loads(line)
     if m.get("method") == "initialize":
         sys.stdout.write("starting up...\n")  # stray non-protocol output must be ignored
-        send(dict(id=m["id"], result=dict(protocolVersion=int(os.environ.get("ACP_VERSION", "1")), agentCapabilities={}, authMethods=[])))
+        send(dict(id=m["id"], result=dict(protocolVersion=int(os.environ.get("ACP_VERSION", "1")), agentCapabilities={}, authMethods=[], agentInfo=dict(name="scripted-acp", version="0.1.0"))))
     elif m.get("method") == "session/new":
         assert m["params"]["cwd"] == os.getcwd() and m["params"]["mcpServers"] == []
         send(dict(id=m["id"], result=dict(sessionId="s1")))
@@ -378,9 +378,10 @@ class AcpTests(GuestBase):
         self.assertEqual(permission_decision(dict(toolCall=dict(kind="edit", locations=[dict(path="/work/x")]), options=both), roots, "/work")[:2], ("once", True))
 
     def test_session_drives_agent_applies_policy_and_records_updates(self):
-        result = harnesses.parse(self.direct(self.spec()))
+        result = harnesses.parse(self.direct(self.spec(), FLYWHEEL_ACP_PROTOCOL="1", FLYWHEEL_ACP_ADAPTER="opencode-ai@1.19.6"))
         acp = result["acp"]
         self.assertEqual((result["exit_code"], acp["protocol"], acp["stop_reason"]), (0, 1, "end_turn"))
+        self.assertEqual((acp["adapter"], acp["agent"]), ("opencode-ai@1.19.6", dict(name="scripted-acp", version="0.1.0")))
         self.assertEqual(harnesses.outcome("opencode", result), "submitted")
         self.assertEqual((acp["permissions_allowed"], acp["permissions_denied"]), (1, 2))
         self.assertEqual({d["kind"] for d in acp["denied"]}, {"read", "fetch"})
@@ -462,6 +463,11 @@ class AcpTests(GuestBase):
         self.assertEqual(harnesses.outcome("goose", slow), "incomplete")
         missing = harnesses.parse(self.direct(self.spec(argv=["no-such-acp-agent"])))
         self.assertEqual(harnesses.outcome("goose", missing), "failed")
+        self.assertIn("ACP agent command 'no-such-acp-agent' is not installed in the image", missing["error"])
+        Model.seen = []
+        pinned = harnesses.parse(self.direct(self.spec(), FLYWHEEL_ACP_PROTOCOL="2"))
+        self.assertIn("the image pins ACP protocol 2", pinned["error"])
+        self.assertEqual((harnesses.outcome("goose", pinned), Model.seen), ("failed", []))
 
     def test_a_silent_agent_cannot_block_the_session_past_its_deadline(self):
         from runner.harness_guest import Acp
@@ -478,7 +484,7 @@ class AcpTests(GuestBase):
         client = Acp.__new__(Acp)
         client.calls = {"c%d" % i: dict(kind="edit", status="completed", title="t" * 100, paths=["p" * 120] * 3) for i in range(500)}
         client.permissions, client.counts, client.usage = [], {}, None
-        client.message_tail, client.thought_chars, client.stop_reason = "", 0, "end_turn"
+        client.message_tail, client.thought_chars, client.stop_reason, client.agent_info = "", 0, "end_turn", None
         self.assertLessEqual(len(json.dumps(client.summary())), ACP_SUMMARY_BYTES)
 
 

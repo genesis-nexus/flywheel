@@ -7,4 +7,7 @@ RUN test -n "$GOOSE_VERSION" && apt-get update && apt-get install -y --no-instal
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL https://github.com/block/goose/releases/download/stable/download_cli.sh \
        | GOOSE_VERSION="$GOOSE_VERSION" GOOSE_BIN_DIR=/usr/local/bin CONFIGURE=false bash
+# ACP pin ("driver": "acp"): `goose acp` ships in the goose binary, so the adapter version is GOOSE_VERSION.
+# The guest records both values in the run record and refuses another protocol version.
+ENV FLYWHEEL_ACP_PROTOCOL=1 FLYWHEEL_ACP_ADAPTER=goose@${GOOSE_VERSION}
 WORKDIR /work

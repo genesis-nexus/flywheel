@@ -390,6 +390,61 @@ class PhaseTwo(unittest.TestCase):
                 future.result(timeout=5)
         self.assertTrue(removed.read_text().endswith("-agent"))
 
+    @unittest.skipIf(os.name=="nt","POSIX executable fixture")
+    def test_acp_profile_reaches_the_guest_and_the_candidate(self):
+        """`driver: acp` through coding_artifact: the fake engine runs the real guest, which drives the scripted ACP agent."""
+        from runner.hermes_coding import CodingError,coding_artifact,validate_profile
+        from tests.coding_harnesses import ACP_AGENT,Model
+        from tests.mini_swe_agent import base_profile
+        from http.server import HTTPServer
+        Model.seen=[]
+        server=HTTPServer(("127.0.0.1",0),Model);Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        tools=self.dir/"bin";tools.mkdir();work=(self.dir/"work").resolve();(self.dir/"acp_agent.py").write_text(ACP_AGENT)
+        profile=validate_profile(dict(base_profile(self.dir,key_env="MODEL_KEY"),agent="goose",driver="acp",
+                                              base_url=f"http://127.0.0.1:{server.server_port}/v1"),self.dir)
+        # The image's ACP agent: `goose acp` is the scripted agent, pointed at the guest's metered endpoint.
+        (tools/"goose").write_text("#!%s\nimport os,sys\nassert sys.argv[1:]==['acp']\nos.environ['FAKE_BASE']=os.environ['OPENAI_BASE_URL']\n"
+                                   "exec(open(%r).read())\n"%(sys.executable,str(self.dir/"acp_agent.py")))
+        # A container engine that runs each stage on the host: /work is `work`, the agent image pins the ACP versions.
+        (tools/"docker").write_text("#!%s\nimport json,os,subprocess,sys\na=sys.argv[1:]\nwork=%r\nrepo=%r\n"
+            "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1];args=a[a.index('--entrypoint')+3:]\n"
+            "git=lambda *x: subprocess.run(['git','-C',work,*x],check=True,capture_output=True).stdout\n"
+            "if stage=='checkout': subprocess.run(['git','clone','-q',repo,work],check=True)\n"
+            "if stage=='agent':\n spec=json.loads(args[-1]);spec['cwd']=work\n"
+            " env=dict(os.environ,FLYWHEEL_ACP_PROTOCOL='1',FLYWHEEL_ACP_ADAPTER='goose@1.61.0')\n"
+            " sys.exit(subprocess.run([sys.executable,*args[:-1],json.dumps(spec)],env=env).returncode)\n"
+            "if stage=='diff': git('add','-A');sys.stdout.buffer.write(git('diff','--cached','--binary','--full-index'))\n"
+            "if stage=='rubric': print(json.dumps({'items':[{'id':'scope','passed':True,'reason':'all paths in scope'},{'id':'citations','passed':True,'reason':'no unknown numbers'},{'id':'size','passed':True,'reason':'within limit'}],'passed':True}));sys.exit(0)\n"
+            "if stage=='verify': print('verifier ok')\n"%(sys.executable,str(work),str(profile["checkout"])))
+        for tool in ("goose","docker"): (tools/tool).chmod(0o755)
+        job=dict(instruction="Fix it",brief="b",feedback="",previous=None);metrics={}
+        with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"],MODEL_KEY="sk-test"):
+            artifact=coding_artifact(profile,job,self.worker,metrics)
+        self.assertTrue(artifact["tests_passed"]);self.assertIn("goose (ACP) patch",artifact["label"])
+        with db(self.path) as c:
+            candidate=json.loads(c.execute("SELECT candidate FROM coding_attempts WHERE run=?",(self.rid,)).fetchone()[0])
+        self.assertIn("-before\n+after\n",candidate["patch"])
+        self.assertEqual(candidate["digest"],hashlib.sha256(candidate["patch"].encode()).hexdigest())
+        self.assertEqual((candidate["passed"],candidate["exit_code"]),(True,0))
+        # #180 appends the rubric scores to the verifier output; the check result still leads it.
+        self.assertTrue(candidate["output"].startswith("verifier ok"),candidate["output"])
+        self.assertIn("- rubric: pass",candidate["output"])
+        self.assertEqual(candidate["harness"],dict(agent="goose",driver="acp",acp=dict(
+            protocol=1,adapter="goose@1.61.0",agent=dict(name="scripted-acp",version="0.1.0"))))
+        acp=metrics["acp"]
+        self.assertEqual((metrics["harness"],metrics["exit_code"],metrics["meter"]["requests"]),("goose",0,2))
+        self.assertEqual((acp["protocol"],acp["stop_reason"],acp["permissions_allowed"],acp["permissions_denied"]),(1,"end_turn",1,2))
+        self.assertTrue(metrics["patch_verified"] and metrics["passed"])
+        self.assertTrue(all(auth=="Bearer sk-test" for _,auth,_ in Model.seen))
+        self.assertIn("ACP v1: stop end_turn, tool calls 1, permissions allowed 1 / denied 2",artifact["body"])
+        self.assertIn("Model calls: 2",artifact["body"])
+        # The image has no ACP binary: the step fails and says so.
+        (tools/"goose").unlink();shutil.rmtree(work)
+        with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"],MODEL_KEY="sk-test"):
+            with self.assertRaisesRegex(CodingError,"goose \\(ACP\\) did not complete.*'goose' is not installed in the image"):
+                coding_artifact(profile,job)
+
     def test_gateway_uses_real_run_permissions(self):
         from intake.gateway import gateway
         from intake.service import Intake

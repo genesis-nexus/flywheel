@@ -16,8 +16,10 @@ place. The result is the tail of the harness stdout followed by one FLYWHEEL_HAR
 With SPEC["driver"] == "acp" the command is an Agent Client Protocol agent (protocol version 1, JSON-RPC
 over stdio). The guest is then the ACP client: it initializes, opens one session in the work directory,
 sends the task as one prompt, answers permission requests with a fixed policy, records the session/update
-notifications and ends at the prompt's stop reason. Bounded tool activity goes to stderr; the summary
-and metered loopback endpoint are unchanged.
+notifications and ends at the prompt's stop reason. Bounded tool activity goes to stderr.
+The image recipes pin the protocol and the adapter in FLYWHEEL_ACP_PROTOCOL and FLYWHEEL_ACP_ADAPTER; the
+summary carries both, with the name and version the agent reports in its initialize response. The metered
+loopback endpoint is unchanged.
 """
 import base64
 import hashlib
@@ -200,7 +202,7 @@ class Acp:
         self.next_id = 0
         self.calls, self.permissions, self.counts = {}, [], {}
         self.usage, self.message_tail, self.thought_chars = None, "", 0
-        self.stop_reason = None
+        self.stop_reason, self.agent_info = None, None
         threading.Thread(target=self._read, daemon=True).start()
         threading.Thread(target=self._send_loop, daemon=True).start()
 
@@ -304,6 +306,8 @@ class Acp:
             init = self.request("initialize", dict(protocolVersion=ACP_VERSION,
                                                    clientCapabilities=dict(fs=dict(readTextFile=False, writeTextFile=False), terminal=False),
                                                    clientInfo=dict(name="flywheel", title="Flywheel", version="1")), deadline)
+            info = init.get("agentInfo") if isinstance(init.get("agentInfo"), dict) else {}
+            self.agent_info = {k: info[k][:80] for k in ("name", "version") if isinstance(info.get(k), str)} or None
             if init.get("protocolVersion") != ACP_VERSION:
                 return None, False, f"agent speaks ACP version {init.get('protocolVersion')}, not {ACP_VERSION}"
             session = self.request("session/new", dict(cwd=self.cwd, mcpServers=[]), deadline)
@@ -322,7 +326,8 @@ class Acp:
 
     def summary(self):
         calls = [dict(id=k, **v) for k, v in self.calls.items()]
-        data = dict(protocol=ACP_VERSION, stop_reason=self.stop_reason, updates=self.counts, tool_calls=len(calls),
+        data = dict(protocol=ACP_VERSION, adapter=os.environ.get("FLYWHEEL_ACP_ADAPTER") or None,
+                    agent=self.agent_info, stop_reason=self.stop_reason, updates=self.counts, tool_calls=len(calls),
                     tool_call_statuses={}, permissions_allowed=sum(p["allowed"] for p in self.permissions),
                     permissions_denied=sum(not p["allowed"] for p in self.permissions), usage=self.usage,
                     thought_chars=self.thought_chars, final_message=self.message_tail)
@@ -498,12 +503,20 @@ def main():
         timed_out = False
         acp = None
         driver = spec.get("driver") == "acp"
+        pinned = os.environ.get("FLYWHEEL_ACP_PROTOCOL")
         try:
+            if driver and pinned not in (None, str(ACP_VERSION)):
+                raise ValueError(f"the image pins ACP protocol {pinned[:20]}, this client speaks {ACP_VERSION}")
             child = subprocess.Popen([fill(a) for a in spec["argv"]], cwd=spec.get("cwd", "/work"), env=env,
                                      stdin=subprocess.PIPE if stdin is not None or driver else subprocess.DEVNULL,
                                      stdout=subprocess.PIPE if driver else output, start_new_session=True)
+        except ValueError as exc:
+            child, code, error = None, 1, str(exc)
         except OSError as exc:
             child, code, error = None, 127, type(exc).__name__
+            if driver and isinstance(exc, FileNotFoundError):
+                error = (f"ACP agent command {spec['argv'][0]!r} is not installed in the image. Rebuild the image from "
+                         "runner/images with its ACP adapter version pinned")
         else:
             error = ""
             if driver:
