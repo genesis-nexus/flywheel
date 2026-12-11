@@ -576,8 +576,12 @@ button:not(.choice),
 #account:hover {
   border-color: var(--blue);
 }
-#theme-toggle[aria-pressed="true"] {
+:root[data-theme="light"] #theme-toggle {
   color: var(--accent);
+}
+:root[data-theme="light"] .theme-icon-moon,
+:root[data-theme="dark"] .theme-icon-sun {
+  display: none;
 }
 #view,
 #notice,
