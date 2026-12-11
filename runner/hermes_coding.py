@@ -9,7 +9,7 @@ from contextlib import closing
 import subprocess
 import tempfile
 import time
-from threading import Thread
+from threading import Event, Thread
 from urllib.parse import urlsplit
 import uuid
 
@@ -115,6 +115,16 @@ def validate_profile(value, base_dir, personal=None):
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
     harnesses.validate(p)
+    def whole(key, default, low, high):
+        value = p.get(key, default)
+        if type(value) is not int or not low <= value <= high:
+            raise CodingError(f"{key} must be a whole number of seconds between {low} and {high}")
+        return value
+    p["agent_seconds"] = whole("agent_seconds", 2700, 60, 6 * 3600)
+    p["idle_seconds"] = whole("idle_seconds", 600, 60, 3600)
+    p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
+    if p["job_seconds"] <= p["agent_seconds"]:
+        raise CodingError("job_seconds must be larger than agent_seconds")
     p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
 
@@ -198,6 +208,35 @@ def coding_artifact(profile, job, session=None, metrics=None):
                 pass  # the state is unreadable; the next run will refuse to start and say so
 
 
+def _work_progress(root):
+    """Cheap fingerprint of the coding volume: newest mtime, file count and total bytes."""
+    newest, count, total = 0, 0, 0
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for filename in filenames:
+            try:
+                st = os.stat(os.path.join(dirpath, filename))
+            except OSError:
+                continue
+            count += 1
+            total += st.st_size
+            if st.st_mtime_ns > newest:
+                newest = st.st_mtime_ns
+    return newest, count, total
+
+
+def _latest_activity(session, run):
+    """Timestamp of the newest persisted activity event for this run, or None."""
+    path = getattr(session, "path", None)
+    if not path:
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)) as conn:
+            row = conn.execute("SELECT max(at) FROM hermes_activity WHERE run=?", (run,)).fetchone()
+            return row[0] if row else None
+    except sqlite3.Error:
+        return None
+
+
 def _coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. A caller that passes a dict in `metrics` gets the harness result,
     token counts and verifier outcome in it, also when the step fails part way."""
@@ -219,7 +258,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
     listing = subprocess.check_output([*repo, "ls-tree", "-r", tree], timeout=30)
     if any(row.startswith(b"160000 ") for row in listing.splitlines()):
         raise CodingError("The coding runner does not yet support submodules")
-    deadline = time.monotonic() + 960
+    deadline = time.monotonic() + profile["job_seconds"]
     env = dict(os.environ)
     key = profile.get("key_env")
     if key:
@@ -269,6 +308,31 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                     with telemetry_stream(profile if stage=="agent" else {}) as err, subprocess.Popen(
                                           cmd, stdin=stdin, env=env, stderr=err,
                                           stdout=subprocess.PIPE if output_limit else subprocess.DEVNULL) as proc:
+                        stop_idle, idle = Event(), {}
+                        idle_seconds = profile.get("idle_seconds") or 0
+                        def watch():
+                            # Progress is either a change on the coding volume or a new activity event,
+                            # so a long model call counts as work while a wedged agent does not.
+                            try:
+                                mount = subprocess.run([engine, "volume", "inspect", name, "--format", "{{.Mountpoint}}"],
+                                                       capture_output=True, text=True, timeout=20).stdout.strip()
+                            except (OSError, subprocess.SubprocessError):
+                                return
+                            if not mount or not os.path.isdir(mount):
+                                return
+                            last, quiet = None, time.monotonic()
+                            while not stop_idle.wait(15):
+                                stamp = (_work_progress(mount), _latest_activity(session, job["run_id"]))
+                                if stamp != last:
+                                    last, quiet = stamp, time.monotonic()
+                                elif time.monotonic() - quiet >= idle_seconds:
+                                    idle["reason"] = (f"{stage} made no progress for {int(idle_seconds)} seconds; "
+                                                      "the container was stopped as idle")
+                                    proc.kill()
+                                    subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
+                                    return
+                        if stage == "agent" and idle_seconds:
+                            Thread(target=watch, daemon=True).start()
                         def drain():
                             with proc.stdout as stream:
                                 for chunk in iter(lambda: stream.read(65536), b""):
@@ -297,8 +361,11 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                                 raise CodingError(str(exc)) from exc
                             raise CodingError(f"{stage} timed out") from exc
                         finally:
+                            stop_idle.set()
                             if reader:
                                 reader.join()
+                        if idle.get("reason"):
+                            raise CodingError(idle["reason"])
                 if rc and stage == "agent" and profile.get("subscription"):
                     subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
                     raise CodingError(f"{agent_name} subscription run failed. Check the desktop connection, model and allowance.")
@@ -339,7 +406,8 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                 started = time.monotonic()
                 rc, printed = container("agent", profile["hermes_image"], entry, args,
                                         work=True, network=profile["network"], extra=extra,
-                                        prompt=json.dumps(context,ensure_ascii=False).encode(), limit=600,
+                                        prompt=json.dumps(context,ensure_ascii=False).encode(),
+                                        limit=profile["agent_seconds"],
                                         output_limit=harnesses.RESULT_BYTES if guest else None)
                 metrics["agent_seconds"] = round(time.monotonic() - started, 3)
                 if guest:
