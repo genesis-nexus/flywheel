@@ -16,9 +16,11 @@ place. The result is the tail of the harness stdout followed by one FLYWHEEL_HAR
 With SPEC["driver"] == "acp" the command is an Agent Client Protocol agent (protocol version 1, JSON-RPC
 over stdio). The guest is then the ACP client: it initializes, opens one session in the work directory,
 sends the task as one prompt, answers permission requests with a fixed policy, records the session/update
-notifications and ends at the prompt's stop reason. The metered loopback endpoint is unchanged.
+notifications and ends at the prompt's stop reason. Bounded tool activity goes to stderr; the summary
+and metered loopback endpoint are unchanged.
 """
 import base64
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -31,6 +33,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 
 RESULT_PREFIX = "FLYWHEEL_HARNESS_RESULT "
 TAIL_BYTES = 18000
@@ -80,6 +83,9 @@ def count(status, payload, seconds):
 # ---- Agent Client Protocol client -------------------------------------------------------------
 ACP_VERSION = 1
 ACP_SUMMARY_BYTES = 9000
+ACP_ACTIVITY_LIMIT = 4096
+ACP_TOOL_KINDS = ("read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other")
+ACP_STATUSES = ("pending", "in_progress", "completed", "failed")
 PATH_KEYS = ("path", "file_path", "filePath", "filepath", "file", "target", "destination")
 
 
@@ -89,6 +95,73 @@ def _paths(call):
     if isinstance(raw, dict):
         found += [raw[k] for k in PATH_KEYS if isinstance(raw.get(k), str)]
     return found
+
+
+class AcpActivity:
+    """Best-effort receipts on stderr, separate from stdout results and model frames."""
+
+    def __init__(self):
+        self.pending = queue.Queue(maxsize=128)
+        self.remaining = ACP_ACTIVITY_LIMIT
+        self.salt = uuid.uuid4().bytes
+        self.writer = threading.Thread(target=self._drain, daemon=True)
+        self.writer.start()
+
+    def _drain(self):
+        try:
+            while (line := self.pending.get()) is not None:
+                # One short write; no buffered stderr lock at interpreter shutdown.
+                os.write(2, line)
+        except OSError:
+            pass
+
+    def close(self):
+        try:
+            self.pending.put_nowait(None)
+        except queue.Full:
+            return
+        self.writer.join(timeout=0.1)
+
+    def emit(self, update, cwd, previous=None, *, permission=None):
+        if not self.remaining:
+            return
+        self.remaining -= 1
+        try:
+            previous = previous or {}
+            name = update.get("kind", previous.get("kind"))
+            status = update.get("status", previous.get("status"))
+            name = name if name in ACP_TOOL_KINDS else "other"
+            status = status if status in ACP_STATUSES else "unknown"
+            kind = "tool_start"
+            if permission or (update.get("sessionUpdate") == "tool_call_update" and status in ("completed", "failed")):
+                kind = "tool_end"
+            msg = dict(acp=True, id=uuid.uuid4().hex, kind=kind, name=name, status=status)
+            # Distinct receipt IDs preserve repeated updates; a session-local hash groups the call.
+            call_id = update.get("toolCallId")
+            if isinstance(call_id, str) and 0 < len(call_id) <= 512:
+                msg["tool"] = hashlib.sha256(self.salt + call_id.encode("utf-8", "surrogatepass")).hexdigest()
+            if permission:
+                msg.update(permission=permission, status="ok" if permission == "allowed" else "blocked")
+
+            # Only ACP's structured locations, never paths inferred from command arguments or raw input.
+            paths = []
+            locations = update.get("locations")
+            for loc in locations[:16] if isinstance(locations, list) else ():
+                path = loc.get("path") if isinstance(loc, dict) else None
+                if not isinstance(path, str) or not (0 < len(path) <= 256 and path.isprintable()):
+                    continue
+                full = os.path.realpath(os.path.join(cwd, path))
+                if (full == "/work" or full.startswith("/work/")) and len(full) <= 256 and full.isprintable() and full not in paths:
+                    paths.append(full)
+                    if len(paths) == 3:
+                        break
+            if paths:
+                msg["paths"] = paths
+            line = b"FW_EVENT " + json.dumps(msg, ensure_ascii=False).encode("utf-8") + b"\n"
+            if len(line) <= 4096:
+                self.pending.put_nowait(line)
+        except (OSError, ValueError, RecursionError, queue.Full):
+            pass
 
 
 def permission_decision(params, roots, cwd):
@@ -119,8 +192,9 @@ def permission_decision(params, roots, cwd):
 class Acp:
     """Minimal ACP v1 client over a child's stdio. Records a bounded summary of the session."""
 
-    def __init__(self, child, cwd, roots):
+    def __init__(self, child, cwd, roots, activity=None):
         self.child, self.cwd, self.roots = child, cwd, roots
+        self.activity = activity
         self.lines = queue.Queue()
         self.outgoing = queue.Queue()
         self.next_id = 0
@@ -192,6 +266,8 @@ class Acp:
                                          title=str(call.get("title", ""))[:80], allowed=allowed, reason=reason))
             outcome = dict(outcome="selected", optionId=option) if option else dict(outcome="cancelled")
             self._write(dict(id=message["id"], result=dict(outcome=outcome)))
+            if self.activity:
+                self.activity.emit(call, self.cwd, permission="allowed" if allowed else "denied")
         elif "id" in message and method:
             self._write(dict(id=message["id"], error=dict(code=-32601, message="not supported by this client")))
 
@@ -208,6 +284,8 @@ class Acp:
             paths = _paths(update)
             if paths:
                 entry["paths"] = [p[:120] for p in paths[:3]]
+            if self.activity:
+                self.activity.emit(update, self.cwd, entry)
         elif kind == "usage_update":
             cost = update.get("cost") if isinstance(update.get("cost"), dict) else None
             self.usage = dict(used=update.get("used"), size=update.get("size"),
@@ -412,8 +490,16 @@ def main():
             error = ""
             if driver:
                 cwd = spec.get("cwd", "/work")
-                client = Acp(child, cwd, [os.path.realpath(cwd), os.path.realpath(home)])
-                stop, timed_out, error = client.run(text, time.monotonic() + spec["timeout"])
+                try:
+                    activity = AcpActivity()
+                except (OSError, RuntimeError):
+                    activity = None
+                client = Acp(child, cwd, [os.path.realpath(cwd), os.path.realpath(home)], activity)
+                try:
+                    stop, timed_out, error = client.run(text, time.monotonic() + spec["timeout"])
+                finally:
+                    if activity:
+                        activity.close()
                 acp = client.summary()
                 try:
                     child.stdin.close()
