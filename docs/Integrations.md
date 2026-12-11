@@ -190,6 +190,9 @@ an environment variable with `key_env` for model authentication. The HTTPS
 identity deployment requires operator profiles. The local launcher can use
 its saved worker profile with `--github-publisher` or `--subscription`.
 
+For the operator-managed Hermes 1.0.0 upgrade, follow the
+[canary and rollback runbook](Hermes-Canary.md) before changing `hermes_image`.
+
 ### Other coding agents (Pi, OpenCode, Freehand, goose, mini-swe-agent)
 
 Set `"agent"` in the worker profile to `mini-swe-agent`, `pi`, `opencode`, `freehand` or `goose` instead of

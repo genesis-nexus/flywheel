@@ -364,6 +364,22 @@ def tail(path):
     return data.decode("utf-8", "replace")
 
 
+def install_hermes_observer(home, bundle="/opt/flywheel-extensions"):
+    # Keep the guest's generated model and ACP tool config; load only the built-in observer.
+    plugin = "flywheel-observer"
+    plugins = os.path.join(home, "plugins")
+    os.makedirs(plugins, exist_ok=True)
+    os.symlink(os.path.join(bundle, "plugins", plugin), os.path.join(plugins, plugin))
+    config_path = os.path.join(home, "config.yaml")
+    config = {}
+    if os.path.isfile(config_path):
+        with open(config_path, encoding="utf-8") as handle:
+            config = json.load(handle)
+    config["plugins"] = {"enabled": [plugin]}
+    with open(config_path, "w", encoding="utf-8") as handle:
+        json.dump(config, handle)
+
+
 def main():
     mode, spec = sys.argv[1], json.loads(sys.argv[2])
     raw = sys.stdin.buffer.readline(1024 * 1024).strip() if mode == "subscription" else sys.stdin.buffer.read(512 * 1024 + 1)
@@ -396,6 +412,8 @@ def main():
                 handle.write(fill(content))
         env = dict(os.environ, HOME=home, OPENAI_API_KEY="local-session", OPENAI_BASE_URL=origin + "/v1")
         env.update({k: fill(v) for k, v in (spec.get("env") or {}).items()})
+        if spec.get("hermes_observer"):
+            install_hermes_observer(env["HERMES_HOME"])
         stdin = {"context": raw, "task": text.encode()}.get(spec.get("stdin"))
         started = time.monotonic()
         DEADLINE[0] = started + spec["timeout"] + 5
