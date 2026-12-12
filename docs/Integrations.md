@@ -193,6 +193,34 @@ its saved worker profile with `--github-publisher` or `--subscription`.
 For the operator-managed Hermes 1.0.0 upgrade, follow the
 [canary and rollback runbook](Hermes-Canary.md) before changing `hermes_image`.
 
+### ChatGPT account pool
+
+In an operator-managed coding profile with `subscription.provider` set to
+`chatgpt`, use `subscription.accounts` to list distinct saved account names
+(for example, `["a1", "a2"]`). Use `subscription.account` to pin one named
+account instead. A profile cannot contain both. See the
+[named-account sign-in instructions](../desktop/subscriptions/README.md#several-chatgpt-accounts-on-a-machine-without-a-browser).
+
+A run leases one account at a time. An HTTP 429 puts that account in cooldown
+for `subscription.cooldown_minutes` (default 45). An HTTP 401 or 403 marks it
+`needs_login` and keeps it out of the pool until cleared. After signing in again,
+run `python3 -m runner.account_pool clear ACCOUNT` as the worker user. If the
+coding attempt fails because its account is cooling down or needs sign-in, the
+runner releases it before trying another account.
+
+`subscription.max_wait_minutes` limits each wait for a free account (default 8,
+capped at 10). The runner can stop waiting early if no eligible account can
+become free in time. Workers sharing the same home directory coordinate leases,
+cooldowns and sign-in status through `~/.flywheel-subscriptions/pool.json`,
+protected by an exclusive lock on `~/.flywheel-subscriptions/pool.json.lock`.
+
+If no account becomes available within the wait budget, the error starts with
+“No ChatGPT account is available:” and reports which accounts are busy, resting
+(with time remaining), or need sign-in. If the run tries every account in the
+pool and each attempt stops due to cooldown or rejected sign-in, the error
+instead starts with “No ChatGPT account could finish this run”. Both errors end
+with “The run can be started again once one is free.”
+
 ### Other coding agents (Pi, OpenCode, Freehand, goose, mini-swe-agent)
 
 Set `"agent"` in the worker profile to `mini-swe-agent`, `pi`, `opencode`, `freehand` or `goose` instead of

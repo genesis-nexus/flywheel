@@ -28,6 +28,8 @@ Start with the [Flywheel brief issue template](../.github/ISSUE_TEMPLATE/flywhee
 
 “Rewrite all setup guides, replace the Rust intake core, and redesign security checks in one patch.” This bundles several changes that are unlikely to fit under the 24 KB patch limit. Split the docs work into smaller briefs and route the Rust core and security paths to a human maintainer; those changes are human-led even if the patch would fit.
 
+If your coding worker uses multiple ChatGPT / Codex accounts, see [ChatGPT account pool](Integrations.md#chatgpt-account-pool) for profile settings and what to do when no account is free.
+
 ## Launch a reviewed brief
 
 Add `flywheel-ready` to the GitHub issue. The label makes the issue eligible; it does not authorize a run. Select **Pull now** on the enabled source to check immediately, then open the issue in **Intake inbox**. Review or edit the **Build brief** so it asks for one change with clear acceptance criteria. Check the limits below before selecting **Launch reviewed brief**.
