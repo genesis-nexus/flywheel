@@ -1,4 +1,5 @@
 """The per-repository lesson library: admission, the index, the tripwires and retrieval."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -7,12 +8,15 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from intake.store import db
 from runner import hermes_coding, lessons
 from runner.hermes_coding import coding_artifact, validate_profile
 from runner.lessons import Library
+from runner.sessions import initialize
 from tests.mini_swe_agent import PATCH, base_profile
 
 
@@ -248,6 +252,116 @@ if stage == 'rubric': print({RUBRIC!r})
         coding_artifact(dict(profile, container_engine=str(engine)), job, None)
         return ([json.loads(line) for line in contexts.read_text().splitlines()],
                 [json.loads(line) for line in argvs.read_text().splitlines()])
+
+
+FAILING = "diff --git a/value b/value\n--- a/value\n+++ b/value\n@@ -1 +1 @@\n-before\n+after\n"
+PASSING = FAILING + ("diff --git a/tests/fixture.py b/tests/fixture.py\n--- /dev/null\n"
+                     "+++ b/tests/fixture.py\n@@ -0,0 +1 @@\n+FIXTURE = 1\n")
+
+
+def rubric(passed):
+    items = [dict(id="scope", passed=True, reason="all paths in scope"),
+             dict(id="citations", passed=True, reason="no citations needed"),
+             dict(id="size", passed=passed, reason="under the limit" if passed else "over the limit")]
+    return json.dumps(dict(items=items, passed=passed))
+
+
+class FakeSession:
+    """The parts of WorkerSession the coding path uses, with a real attempt table behind them."""
+
+    def __init__(self, path, rid, attempt):
+        self.path, self.rid, self.attempt = path, rid, attempt
+
+    def check(self):
+        pass
+
+    def turn(self):
+        return [], 0
+
+    def freeze(self, through):
+        return True
+
+    def save(self, candidate, body):
+        with db(self.path) as c:
+            c.execute("INSERT OR REPLACE INTO coding_attempts(run,attempt,lease,phase,candidate,body_hash) "
+                      "VALUES(?,?,?,?,?,?)",
+                      (self.rid, self.attempt, "claim", "finished", json.dumps(candidate),
+                       hashlib.sha256(body.encode()).hexdigest()))
+        return "evidence"
+
+
+class ProducerTests(unittest.TestCase):
+    """The pipeline's own fail-then-pass is the only thing that admits a lesson."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.profile = validate_profile({**base_profile(self.root), "agent": "hermes"}, self.root)
+        self.hub = self.root / "hub.sqlite"
+        initialize(self.hub)
+
+    def attempt(self, number, patch, rubric_passed):
+        engine = self.root / f"engine{number}"
+        engine.write_text("#!" + sys.executable + f"""
+import json, sys
+from pathlib import Path
+a = sys.argv[1:]
+if a[0] != 'run': sys.exit(0)
+stage = a[a.index('--name')+1].rsplit('-',1)[1]
+if stage == 'agent':
+    sys.stdin.read()
+    Path({str(self.root/'patch')!r}).write_text({patch!r}, encoding='utf-8')
+    print('FLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(exit_code=0, timed_out=False, error='', wall_seconds=1,
+        meter=dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0))))
+if stage in ('diff','measure'): sys.stdout.buffer.write(Path({str(self.root/'patch')!r}).read_bytes())
+if stage == 'rubric':
+    print({rubric(rubric_passed)!r})
+    sys.exit(0 if {rubric_passed!r} else 1)
+""")
+        engine.chmod(0o755)
+        job = dict(run_id="run-1", attempt=number, lease_id="claim", instruction="Do the thing",
+                   brief="b", feedback="", previous=None)
+        return coding_artifact(dict(self.profile, container_engine=str(engine)), job,
+                               FakeSession(self.hub, "run-1", number))
+
+    def test_a_failed_attempt_then_a_passing_one_becomes_a_lesson(self):
+        self.attempt(1, FAILING, rubric_passed=False)
+        self.assertFalse(lessons.home(self.profile).exists())  # nothing to contrast yet
+        self.attempt(2, PASSING, rubric_passed=True)
+        library = Library(lessons.home(self.profile))
+        entry = library.entry_dir("run run-1")
+        body = (entry / lessons.EXPERIENCE).read_text(encoding="utf-8")
+        self.assertIn("run-1#1", body)
+        self.assertIn("run-1#2", body)
+        self.assertIn("failed at the rubric", body)
+        self.assertIn("tests/fixture.py", body)  # the difference between the two attempts
+        self.assertEqual((entry / lessons.CHANGE / "change.diff").read_text(encoding="utf-8"), PASSING)
+        self.assertIn("when a first attempt fails at the rubric on this repository",
+                      library.index.read_text(encoding="utf-8"))
+
+    def test_a_passing_attempt_with_nothing_before_it_records_nothing(self):
+        self.attempt(1, PASSING, rubric_passed=True)
+        self.assertFalse(lessons.home(self.profile).exists())
+
+    def test_a_refused_lesson_never_fails_the_run(self):
+        self.attempt(1, FAILING, rubric_passed=False)
+        with unittest.mock.patch.object(lessons.Library, "add", side_effect=ValueError("refused")):
+            artifact = self.attempt(2, PASSING, rubric_passed=True)
+        self.assertTrue(artifact["tests_passed"])
+        self.assertFalse(lessons.home(self.profile).exists())
+
+    def test_the_failure_class_comes_from_the_recorded_scores(self):
+        failed_tests = dict(passed=False, scores=dict(tests=dict(passed=False)))
+        failed_rubric = dict(passed=False, scores=dict(tests=dict(passed=True)))
+        self.assertEqual(hermes_coding._failed_at(failed_tests), "the independent check")
+        self.assertEqual(hermes_coding._failed_at(failed_rubric), "the rubric")
+        self.assertIsNone(hermes_coding._failed_at(dict(passed=True)))
+        self.assertIsNone(hermes_coding._failed_at(None))
+
+    def test_the_patch_headers_are_read_not_guessed(self):
+        self.assertEqual(hermes_coding._touched(PASSING), {"value", "tests/fixture.py"})
+        self.assertEqual(hermes_coding._touched(""), set())
+
 
 
 RUBRIC = json.dumps({"items": [{"id": "scope", "passed": True, "reason": "all paths in scope"}]})

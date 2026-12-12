@@ -95,10 +95,16 @@ Caps refuse rather than truncate. The library holds 64 entries: the next one is 
 instruction to forget an entry first. `INDEX.md` drops its oldest rows when it would pass 8,192 bytes
 and says how many it left out.
 
-Entries are written by the host, not by a run: `Library.add` is the only writer, and the approval or
-review path that calls it is a follow-up. `choice_prompt` renders candidates under seeded anonymous
-ids, so a comparison cannot tell which harness produced which, and refuses evaluation vocabulary in
-the prompt it builds.
+Entries are written by the host, not by a run. `Library.add` is the only writer, and the pipeline
+is its only source: when an earlier attempt on the same run failed the check and the current attempt
+passed, `_capture_lesson` reads the two attempt records, names the files the passing attempt added or
+dropped, and admits an entry with verdict `adopted`, confidence `medium`, both attempt ids and the
+passing patch under `change/change.diff`. A run with no failed attempt before it records nothing, so
+a week without a fail-then-pass leaves the library empty, which is the honest result. Capture never
+fails a run: a lesson the gate refuses is dropped.
+
+`choice_prompt` renders candidates under seeded anonymous ids, so a comparison cannot tell which
+harness produced which, and refuses evaluation vocabulary in the prompt it builds.
 
 The design follows google-research/harness2 (Apache 2.0); see NOTICE for what is theirs and what is
 Flywheel's.

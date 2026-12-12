@@ -242,6 +242,85 @@ def receipt_reason(reason):
     return reason if len(reason) <= 200 else reason[:197] + "..."
 
 
+LESSON_FAILURES = {
+    "tests": "the independent check",
+    "rubric": "the rubric",
+}
+
+
+def _touched(patch_text):
+    """The paths a unified diff touches, read from its own headers."""
+    paths = set()
+    for line in str(patch_text).splitlines():
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 4 and parts[3].startswith("b/"):
+                paths.add(parts[3][2:])
+    return paths
+
+
+def _failed_at(candidate):
+    """What an attempt failed at, in words a cue can use, or None when it passed."""
+    if not isinstance(candidate, dict) or candidate.get("passed"):
+        return None
+    tests = (candidate.get("scores") or {}).get("tests") or {}
+    return LESSON_FAILURES["tests" if not tests.get("passed") else "rubric"]
+
+
+def _capture_lesson(profile, session, candidate, patch_text):
+    """Record a fail-then-pass attempt pair as a lesson. Never fails a run.
+
+    The pipeline already produces the only evidence the gate admits: an earlier attempt on this run
+    that failed the check, and this attempt that passed. Nothing is inferred and the repository is
+    not read a second time; the lesson is the difference between the two patches."""
+    try:
+        _write_lesson(profile, session, candidate, patch_text)
+    except Exception:  # a lesson is never a reason to fail the coding step
+        return
+
+
+def _write_lesson(profile, session, candidate, patch_text):
+    try:
+        with db(session.path, write=False) as c:
+            rows = c.execute("SELECT attempt, candidate FROM coding_attempts WHERE run=? AND attempt<? "
+                             "ORDER BY attempt", (session.rid, session.attempt)).fetchall()
+    except (sqlite3.Error, OSError):
+        return
+    earlier = []
+    for attempt, body in rows:
+        try:
+            record = json.loads(body) if body else None
+        except ValueError:
+            continue
+        failure = _failed_at(record)
+        if failure:
+            earlier.append((attempt, failure, record))
+    if not earlier:
+        return
+    attempt, failure, record = earlier[-1]
+    before, after = _touched(record.get("patch", "")), _touched(patch_text)
+    added, dropped = sorted(after - before), sorted(before - after)
+    lesson = (f"The attempt that passed changed {len(after)} file(s) after an attempt that failed at "
+              f"{failure}. "
+              + (f"It added {', '.join(added[:5])}. " if added else "")
+              + (f"It dropped {', '.join(dropped[:5])}. " if dropped else "")
+              + "Start from that difference rather than repeating the attempt that failed.")
+    try:
+        lessons.Library(lessons.home(profile)).add(dict(
+            task=f"run {session.rid}",
+            verdict="adopted",
+            confidence="medium",
+            evidence=[dict(run=session.rid, attempt=attempt, outcome="failed", note=f"failed at {failure}"),
+                      dict(run=session.rid, attempt=session.attempt, outcome="passed",
+                           note=f"passed with {len(after)} file(s) changed")],
+            cue=f"when a first attempt fails at {failure} on this repository",
+            lesson=lesson[:lessons.MAX_LESSON_CHARS],
+            change={"change.diff": str(patch_text)},
+        ))
+    except (OSError, ValueError, KeyError):
+        return  # a lesson that cannot be admitted is not a reason to fail the run
+
+
 def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
@@ -795,6 +874,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 phase()
                 candidate["phases"] = [dict(p) for p in metrics["phases"]]
                 proof = session.save(candidate, body)
+                if candidate["passed"]:
+                    _capture_lesson(profile, session, candidate, patch_text)
             phase()
             result_name = "patch check" if checking_patch else "tests"
             label = f"{result_name} {result}"
