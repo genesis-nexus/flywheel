@@ -18,6 +18,10 @@ class CodingError(ValueError):
     pass
 
 
+class StageTimeout(CodingError):
+    pass
+
+
 class CodingJobs:
     """Claim one model invocation per lease, including after a shim restart."""
     def __init__(self, database):
@@ -160,6 +164,40 @@ printf '%s\n' 'The patch applies cleanly and passes Git whitespace and conflict-
 """
 
 
+def rubric_result(rc, output):
+    """Validate the rubric CLI report before using it as publication evidence."""
+    item_ids = {"scope", "citations", "size"}
+    if rc in (0, 1):
+        try:
+            report = json.loads(output)
+            items = report["items"]
+            if (isinstance(items, list) and len(items) == len(item_ids)
+                    and all(isinstance(item, dict) and type(item.get("passed")) is bool
+                            and isinstance(item.get("reason"), str) and item["reason"].strip()
+                            and item["reason"].isascii() and item["reason"].isprintable()
+                            and isinstance(item.get("id"), str) for item in items)
+                    and {item["id"] for item in items} == item_ids
+                    and report.get("passed") is (rc == 0)
+                    and report["passed"] == all(item["passed"] for item in items)):
+                return report
+        except (KeyError, TypeError, ValueError, RecursionError):
+            pass
+    if rc == 124:
+        reason = "The rubric checker timed out."
+    elif rc == 127:
+        reason = "The verifier image could not start python3."
+    else:
+        reason = f"The rubric checker did not return a valid score (exit {rc})."
+    return dict(passed=False, error=reason, items=[
+        dict(id=name, passed=False, reason="No score returned.") for name in sorted(item_ids)
+    ])
+
+
+def receipt_reason(reason):
+    # The rubric can enumerate many paths or citations; keep the receipt bounded.
+    return reason if len(reason) <= 200 else reason[:197] + "..."
+
+
 def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
@@ -239,7 +277,7 @@ def _latest_activity(session, run):
 
 def _coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. A caller that passes a dict in `metrics` gets the harness result,
-    token counts and verifier outcome in it, also when the step fails part way."""
+    token counts and independent check outcomes in it, also when the step fails part way."""
     metrics = {} if metrics is None else metrics
     # Each request gets separate storage, even for overlapping attempts on one run.
     started = time.monotonic()
@@ -359,7 +397,7 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                             subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
                             if isinstance(exc, ValueError):
                                 raise CodingError(str(exc)) from exc
-                            raise CodingError(f"{stage} timed out") from exc
+                            raise StageTimeout(f"{stage} timed out") from exc
                         finally:
                             stop_idle.set()
                             if reader:
@@ -444,10 +482,27 @@ def _coding_artifact(profile, job, session=None, metrics=None):
             command = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
             rc, output = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
+            # Use the runner's checker in a fresh offline container, not code or files from /work.
+            (inputs / "issue.md").write_text(job["brief"], encoding="utf-8")
+            (inputs / "issue.md").chmod(0o644)
+            checker = Path(__file__).with_name("checks") / "rubric.py"
+            (inputs / "rubric.py").write_bytes(checker.read_bytes())
+            (inputs / "rubric.py").chmod(0o644)
+            try:
+                rubric_rc, rubric_output = container(
+                    "rubric", verifier, "sh", ["-c", 'cd /tmp && exec python3 -I /inputs/rubric.py "$@"',
+                                              "rubric", "--patch", "/inputs/candidate.patch",
+                                              "--issue", "/inputs/issue.md"],
+                    inputs_mount=True, limit=30, output_limit=256_000)
+            except StageTimeout:
+                rubric_rc, rubric_output = 124, b""
+            rubric = rubric_result(rubric_rc, rubric_output)
             # A run that stopped on a limit still gets its patch checked, but never reports a pass.
             incomplete = bool(harness) and harnesses.outcome(agent, harness) == "incomplete"
-            passed = rc == 0 and not incomplete
-            metrics.update(patch_bytes=len(patch), verifier_exit=rc, patch_verified=rc == 0, passed=passed)
+            tests_passed = rc == 0 and not incomplete
+            passed = tests_passed and rubric["passed"]
+            metrics.update(patch_bytes=len(patch), verifier_exit=rc, patch_verified=rc == 0,
+                           rubric=rubric, passed=passed)
             result = "passed" if rc == 0 else f"failed (exit {rc})"
             if incomplete:
                 from . import mini_swe_agent
@@ -456,13 +511,32 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                 result += f" (agent stopped: {stop})"
             digest = hashlib.sha256(patch).hexdigest()
             check_name = "Independent patch check" if checking_patch else "Independent check"
-            body = (f"Repository: {profile['repository']}\nBase commit: {base}\nPatch SHA-256: {digest}\n"
-                    f"{check_name}: {result}\n{output[:2000].decode('utf-8', 'replace')}\n\n"
-                    + (harnesses.evidence(agent, harness) + "\n\n" if harness else "") + f"Patch:\n{patch_text}")
+            items = {item["id"]: dict(passed=item["passed"], reason=receipt_reason(item["reason"]))
+                     for item in rubric["items"]}
+            failures = [f"{name}: {item['reason']}" for name, item in items.items() if not item["passed"]]
+            rubric_reason = rubric.get("error") or "; ".join(failures) or "All rubric items passed."
+            scores = dict(tests=dict(passed=tests_passed, reason=f"{check_name} {result}."),
+                          scope=items["scope"], size=items["size"],
+                          rubric=dict(passed=rubric["passed"], reason=rubric_reason))
+            score_lines = "\n".join(f"- {name}: {'pass' if item['passed'] else 'fail'} — {item['reason']}"
+                                    for name, item in scores.items())
+            check_output = output[:2000].decode("utf-8", "replace")
+            header = (f"Repository: {profile['repository']}\nBase commit: {base}\nPatch SHA-256: {digest}\n"
+                      f"{check_name}: {result}\n{check_output}\n\nScores:\n{score_lines}\n\n")
+            patch_section = f"Patch:\n{patch_text}"
+            if harness:
+                # Preserve the scores and full patch under the hub's receipt size limit.
+                room = max(0, 32000 - len(header.encode()) - len(patch_section.encode()) - 2)
+                header += harnesses.evidence(agent, harness).encode()[:room].decode("utf-8", "ignore") + "\n\n"
+            body = header + patch_section
             proof = None
             if session:
+                exit_code = rc or (0 if rubric["passed"] else rubric_rc or 1)
                 candidate = dict(repository=profile["repository"], base=base, digest=digest, patch=patch_text,
-                                 passed=passed, exit_code=rc, output=output[:2000].decode("utf-8", "replace"))
+                                 passed=passed, exit_code=exit_code, rubric=rubric, scores=scores,
+                                 output=f"{check_output}\n\n{score_lines}".strip())
+                if not rubric["passed"]:
+                    candidate["error"] = f"Rubric failed: {rubric_reason}"
                 if checking_patch:
                     candidate["verification"] = "patch"
                 else:
@@ -472,7 +546,12 @@ def _coding_artifact(profile, job, session=None, metrics=None):
                 candidate["wall_seconds"] = round(time.monotonic() - started, 3)
                 proof = session.save(candidate, body)
             result_name = "patch check" if checking_patch else "tests"
-            return {"label": f"{agent_name} patch · {result_name} {result}", "body": body, "url": None,
+            label = f"{result_name} {result}"
+            if not rubric["passed"]:
+                # Lead with the first failure without exceeding the receipt label's byte limit.
+                failure = (rubric.get("error") or failures[0]).encode("utf-8")[:120].decode("utf-8", "ignore")
+                label = f"rubric failed ({failure})"
+            return {"label": f"{agent_name} patch · {label}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
         finally:
             subprocess.run([engine, "volume", "rm", name], stdout=subprocess.DEVNULL, timeout=20)
