@@ -4,7 +4,7 @@ This guide produces one reviewed draft PR in a designated test repository. It us
 
 ## Configure the pilot
 
-From the repository root, build the binary with `cargo build --locked --release -p flywheel` (Rust 1.90+) and copy this directory to an operator-controlled path outside the checkout. The examples below use `CFG=/etc/flywheel/pilot`. Run Python commands from the repository root on Linux with Python 3.9+ and Git with `ls-tree --format`. Use the service manager or secret store for each process's environment.
+From the repository root, build the binary with `cargo build --locked --release -p flywheel` (Rust 1.90+) and copy this directory to an operator-controlled path outside the checkout. The examples below use `CFG=/etc/flywheel/pilot`. Run Python commands from the repository root on Linux with Python 3.12 and Git with `ls-tree --format`. Use the service manager or secret store for each process's environment.
 
 | File | Values to set |
 | --- | --- |

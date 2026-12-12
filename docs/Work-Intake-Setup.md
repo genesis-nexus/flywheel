@@ -1,6 +1,6 @@
 # Work intake setup
 
-The development launcher serves both consoles and starts one scheduler for the hub. Python 3.9+ and the existing Rust toolchain or a compatible Flywheel binary are required. Intake persists in the hub SQLite database. Use one launcher per database.
+The development launcher serves both consoles and starts one scheduler for the hub. Python 3.12 and the existing Rust toolchain or a compatible Flywheel binary are required. Intake persists in the hub SQLite database. Use one launcher per database.
 
 For a first connection, follow the [illustrated Hermes and work intake setup guide](Workspace-Setup.md).
 

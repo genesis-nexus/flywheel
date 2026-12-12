@@ -12,5 +12,5 @@ python "%~dp0scripts\dev.py" %*
 exit /b %errorlevel%
 
 :missing
-echo Install Python 3.9 or newer, then run this command again. 1>&2
+echo Install Python 3.12 or newer, then run this command again. 1>&2
 exit /b 1
