@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import lessons
+from .memory_log import Archive, cover_for
 from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 
 PATCH_LIMIT = 24_000
@@ -370,6 +371,16 @@ def _write_lesson(profile, session, candidate, patch_text):
         return  # a lesson that cannot be admitted is not a reason to fail the run
 
 
+def _archive_memory(profile):
+    """Take what the agent wrote this run into the per-repository archive. Never fails a run."""
+    if "memory" not in str(profile.get("toolsets", "")).split(","):
+        return
+    try:
+        Archive(memory_home(profile)).ingest(memory_home(profile))
+    except (OSError, ValueError):
+        pass
+
+
 def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
@@ -377,11 +388,14 @@ def coding_artifact(profile, job, session=None, metrics=None):
     worker = session if isinstance(session, WorkerSession) else None
     heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
     try:
-        with heartbeat:
-            artifact = _with_account(profile, job, session, metrics)
-        if worker:
-            worker.check()
-        return artifact
+        try:
+            with heartbeat:
+                artifact = _with_account(profile, job, session, metrics)
+            if worker:
+                worker.check()
+            return artifact
+        finally:
+            _archive_memory(profile)  # what the agent learned outlives the run, even a failed one
     except Conflict as exc:
         error = _lease_error(exc, getattr(session, "account", None))
         if hasattr(exc, "record"):
@@ -927,6 +941,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
             extra += lessons.mount(profile)
             harness = None
+            memory = "memory" in str(profile.get("toolsets", "")).split(",")
+            cover = cover_for(memory_home(profile)) if memory else ""
             warned = False
             started = time.monotonic()
             agent_deadline = started + profile["agent_seconds"]
@@ -937,8 +953,10 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 pointer = lessons.pointer(profile)
                 if pointer:
                     context["instruction"] = job["instruction"] + "\n\n" + pointer
-                if "memory" in str(profile.get("toolsets", "")).split(","):
+                if memory:
                     context["instruction"] = context["instruction"] + "\n\n" + MEMORY_INSTRUCTION
+                    if cover:
+                        context["memory"] = cover
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
                 warned = bool(warning)
                 remaining = agent_deadline - time.monotonic()
