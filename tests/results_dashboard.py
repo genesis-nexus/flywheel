@@ -45,6 +45,18 @@ class DashboardTest(unittest.TestCase):
         self.assertEqual(len(data["sets"][0]["runs"]), 1)
         self.assertEqual(self.get("/raw/set1/results.md"), (200, b"# r"))
 
+    def test_cache_hit_rate_per_run(self):
+        rate = serve.cache_hit_rate
+        self.assertEqual(rate({"prompt_tokens": 1000, "cached_tokens": 250}), 0.25)
+        self.assertEqual(rate({"prompt_tokens": 100, "cached_tokens": 500}), 1.0)
+        for run in ({"prompt_tokens": 0, "cached_tokens": 0}, {"prompt_tokens": None, "cached_tokens": None},
+                    {"prompt_tokens": 100, "cached_tokens": 50, "tokens_metered": False}, {"task": "t"}):
+            self.assertIsNone(rate(run), run)
+        with (self.root / "set1" / "runs.jsonl").open("a") as f:
+            f.write(json.dumps({"task": "u", "harness": "pi", "account": "a1", "prompt_tokens": 400, "cached_tokens": 100}) + "\n")
+        runs = json.loads(self.get("/api/data")[1])["sets"][0]["runs"]
+        self.assertEqual([r["cache_hit_rate"] for r in runs], [None, 0.25])
+
     def test_raw_is_confined(self):
         # outside.txt has an allowed suffix, so only the containment check can refuse it.
         self.assertEqual(self.get("/raw/set1/results.md")[0], 200)
