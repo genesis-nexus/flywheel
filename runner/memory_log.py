@@ -52,10 +52,14 @@ class Archive:
             stream.seek(index * RECORD_BYTES)
             return stream.read(RECORD_BYTES).decode("utf-8", "replace").strip()
 
-    def append(self, entries):
-        """Append the entries that are not already archived. Returns how many were new."""
+    def append(self, entries, rejected=()):
+        """Append the entries that are not already archived. Returns how many were new.
+
+        ``rejected`` is the set of entry texts the threat scanner refused. It is applied here, not
+        at render time, so a refused entry never enters the archive at all."""
         known = self._known()
         fresh = []
+        entries = [entry for entry in entries if entry.strip() not in rejected]
         for entry in entries:
             text = entry.strip()
             if text and text not in known and _fit(text) not in known:
@@ -71,14 +75,20 @@ class Archive:
         self._remember(known)
         return len(fresh)
 
-    def ingest(self, memories_dir):
-        """Take what the agent wrote to MEMORY.md through the memory tool since the last run."""
+    def pending(self, memories_dir):
+        """What the agent wrote to MEMORY.md through the memory tool that is not archived yet."""
         buffer = Path(memories_dir) / "MEMORY.md"
         try:
             text = buffer.read_text(encoding="utf-8")
         except OSError:
-            return 0
-        return self.append([entry for entry in text.split(DELIMITER) if entry.strip()])
+            return []
+        known = self._known()
+        return [entry.strip() for entry in text.split(DELIMITER)
+                if entry.strip() and entry.strip() not in known and _fit(entry) not in known]
+
+    def ingest(self, memories_dir, rejected=()):
+        """Take what the agent wrote this run into the archive, minus anything the scanner refused."""
+        return self.append(self.pending(memories_dir), rejected)
 
     def _known(self):
         import json
