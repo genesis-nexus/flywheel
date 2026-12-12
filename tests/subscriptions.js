@@ -48,7 +48,9 @@ test('CLI offers Fusion Standard from enabled Copilot routing tiers', async () =
   assert.equal(await selectModel(models, undefined, auto), 'auto');
 });
 
-test('Fusion requests Standard and validates Hermes tool calls from an unformatted turn', async () => {
+test('Fusion requests Standard and validates Hermes tool calls from an unformatted turn', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-fusion-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
   const {complete} = await import('../desktop/copilot-cli/completion.mjs');
   let content = JSON.stringify({content:'',calls:[call.function]});
   const client = {
@@ -64,7 +66,7 @@ test('Fusion requests Standard and validates Hermes tool calls from an unformatt
     },
     deleteSession:async()=>{}
   };
-  const run = () => complete(client, 'fusion', '/tmp', body, new AbortController().signal);
+  const run = () => complete(client, 'fusion', '/tmp', body, new AbortController().signal, dir);
   assert.deepEqual((await run()).tool_calls[0].function, call.function);
   content = JSON.stringify({content:'done',calls:[]});
   assert.equal((await run()).content, 'done');
@@ -72,7 +74,9 @@ test('Fusion requests Standard and validates Hermes tool calls from an unformatt
   await assert.rejects(run(), /Unknown tool/);
 });
 
-test('CLI completions return tool calls to Hermes with host tools disabled', async () => {
+test('CLI completions return tool calls to Hermes with host tools disabled', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-cli-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
   const {complete} = await import('../desktop/copilot-cli/completion.mjs');
   const closed = [];
   let name = 'read_file';
@@ -82,17 +86,28 @@ test('CLI completions return tool calls to Hermes with host tools disabled', asy
       assert.deepEqual(config.tools.availableTools, []);
       assert.deepEqual(config.policy.allowedModels, ['fixture']);
       assert.match(config.systemMessage.content, /You are Hermes/);
-      return {sessionId:'test', disconnect:async()=>closed.push('disconnect'), async sendAndWait(options) {
-        const prompt = JSON.parse(options.prompt);
-        assert.deepEqual(prompt.messages, body.messages.slice(1));
-        assert.deepEqual(prompt.tools, [tool.function]);
-        return {data:{content:JSON.stringify({content:'',calls:[{name, arguments:'{"path":"x"}'}]})}};
-      }};
+      let listener;
+      return {sessionId:'test', disconnect:async()=>closed.push('disconnect'),
+        on(handler) { listener = handler; return () => { listener = undefined; }; },
+        async sendAndWait(options) {
+          const prompt = JSON.parse(options.prompt);
+          assert.deepEqual(prompt.messages, body.messages.slice(1));
+          assert.deepEqual(prompt.tools, [tool.function]);
+          listener?.({type:'assistant.usage',data:{inputTokens:123, quotaSnapshots:{premium:'private-quota'}}});
+          return {data:{content:JSON.stringify({content:'',calls:[{name, arguments:'{"path":"x"}'}]})}};
+        }};
     },
     deleteSession:async id=>closed.push(id)
   };
-  const run = () => complete(client,'fixture','/tmp',body,new AbortController().signal);
+  const run = () => complete(client,'fixture','/tmp',body,new AbortController().signal,dir);
   assert.deepEqual((await run()).tool_calls[0].function,call.function);
+  if (process.env.FLYWHEEL_PROBE_HEADERS !== '0') {
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'header-names.json'), 'utf8')), {
+      'copilot-cli':{status:null, names:['inputTokens','quotaSnapshots','quotaSnapshots.premium']}
+    });
+  } else {
+    assert.deepEqual(await fs.readdir(dir), []);
+  }
   name = 'shell';
   await assert.rejects(run(),/Unknown tool/);
   assert.deepEqual(closed,['disconnect','test','disconnect','test']);
@@ -110,6 +125,65 @@ test('ChatGPT replays Hermes instructions, function calls, and tool results usin
     {type:'function_call',call_id:call.id,...call.function}]}})+'\r\n\r\n';
   assert.deepEqual((await completed([Buffer.from(frame.slice(0,7)),Buffer.from(frame.slice(7))])).tool_calls,[call]);
   await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
+});
+
+test('ChatGPT probes only response header names and can be disabled', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-header-names-'));
+  const file = path.join(dir, 'header-names.json');
+  const disabledDir = path.join(dir, 'disabled');
+  const native = global.fetch, prior = process.env.FLYWHEEL_PROBE_HEADERS;
+  const secret = 'Bearer synthetic-probe-credential';
+  const ctx = {dir, secrets:{get:async () => JSON.stringify({access:secret.slice(7), expiry:Date.now()+60000})}};
+  const frame = 'data: '+JSON.stringify({type:'response.completed',response:{output:[
+    {type:'message',content:[{type:'output_text',text:'private-response-text'}]}]}})+'\n\n';
+  let limited = false, retryHeaders = true, traceHeader = 'X-Trace';
+  global.fetch = async (url, options) => {
+    assert.equal(options.headers.Authorization, secret);
+    if (url.endsWith('/models')) {
+      const response = new Response('{"models":[]}', {headers:{
+        'X-Z':'header-value-marker', 'X-A':secret, 'Content-Type':'application/json'}});
+      response.headers.keys = function* () { yield* ['X-Z', 'X-A', 'Content-Type']; };
+      return response;
+    }
+    if (limited) return new Response('private-error-text', {status:429, headers:retryHeaders ? {
+      'X-RateLimit-Reset':'123456789', 'Retry-After':'777', 'Content-Type':'text/plain'} : {'Content-Type':'text/plain'}});
+    return new Response(frame, {headers:{[traceHeader]:'header-value-marker', 'Content-Type':'text/event-stream'}});
+  };
+  try {
+    delete process.env.FLYWHEEL_PROBE_HEADERS;
+    const run = connection => connection.complete(body, new AbortController().signal);
+    const connection = await connect(ctx);
+    assert.equal((await run(connection)).content, 'private-response-text');
+    limited = true;
+    await assert.rejects(run(connection), {status:429, message:'OpenAI declined the request (429).'});
+    const recorded = await fs.readFile(file, 'utf8');
+    assert.doesNotMatch(recorded, /header-value-marker|Bearer synthetic-probe-credential|private-(response|error)-text|123456789|777/);
+    assert.deepEqual(JSON.parse(recorded), {
+      '/models':{status:200, names:['content-type','x-a','x-z']},
+      '/responses':{status:200, names:['content-type','x-trace']},
+      '/responses:429':{status:429, names:['content-type','retry-after','x-ratelimit-reset'],
+        retryAfter:true, rateLimit:true, reset:true, limit:true}
+    });
+    retryHeaders = false;
+    await assert.rejects(run(connection), {status:429});
+    limited = false;
+    traceHeader = 'X-Later';
+    await run(connection);
+    assert.equal(await fs.readFile(file, 'utf8'), recorded);
+
+    process.env.FLYWHEEL_PROBE_HEADERS = '0';
+    limited = true;
+    const disabled = await connect({...ctx,dir:disabledDir});
+    await assert.rejects(run(disabled), {status:429});
+    limited = false;
+    assert.equal((await run(disabled)).content, 'private-response-text');
+    await assert.rejects(fs.stat(disabledDir), {code:'ENOENT'});
+  } finally {
+    global.fetch = native;
+    if (prior === undefined) delete process.env.FLYWHEEL_PROBE_HEADERS;
+    else process.env.FLYWHEEL_PROBE_HEADERS = prior;
+    await fs.rm(dir, {recursive:true, force:true});
+  }
 });
 
 test('ChatGPT usage reaches regular and opted-in streaming completions', async () => {
@@ -136,7 +210,9 @@ test('ChatGPT usage reaches regular and opted-in streaming completions', async (
   } finally {await server?.stop();await fs.rm(dir,{recursive:true,force:true});}
 });
 
-test('Copilot passes tool definitions and results through the public language-model API', async () => {
+test('Copilot passes tool definitions and results through the public language-model API', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-vscode-copilot-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
   class Text { constructor(value) { this.value = value; } }
   class Call { constructor(callId,name,input) { Object.assign(this,{callId,name,input}); } }
   class Result { constructor(id,parts) { Object.assign(this,{id,parts}); } }
@@ -147,10 +223,18 @@ test('Copilot passes tool definitions and results through the public language-mo
     assert.equal(messages[2].content[0].name,'read_file');
     assert.equal(messages[3].content[0].id,call.id);
     assert.equal(options.tools[0].name,tool.function.name);
-    return {stream:[new Text('Reading.'),new Call(call.id,call.function.name,{path:'x'})]};
+    return {stream:[new Text('Reading.'),new Call(call.id,call.function.name,{path:'x'})],
+      get text() { throw Error('Do not read the text stream'); }, quota:{remaining:'private-quota'}};
   }};
-  const answer = await copilotComplete(api,model)(body,new AbortController().signal);
+  const answer = await copilotComplete(api,model,dir)(body,new AbortController().signal);
   assert.deepEqual(answer,{role:'assistant',content:'Reading.',tool_calls:[call]});
+  if (process.env.FLYWHEEL_PROBE_HEADERS !== '0') {
+    assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, 'header-names.json'), 'utf8')), {
+      copilot:{status:null,names:['quota']}
+    });
+  } else {
+    assert.deepEqual(await fs.readdir(dir), []);
+  }
 });
 
 test('loopback bridge requires its session token, pins the model, and stops on disconnect', async () => {
@@ -179,12 +263,14 @@ test('loopback bridge requires its session token, pins the model, and stops on d
   } finally { server?.stop(); await fs.rm(dir,{recursive:true,force:true}); }
 });
 
-test('ChatGPT sign-in exercises PKCE, loopback state, signed identity, consent, and account-specific models', async () => {
+test('ChatGPT sign-in exercises PKCE, loopback state, signed identity, consent, and account-specific models', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-sign-in-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
   const native = global.fetch;
   const {privateKey,publicKey} = crypto.generateKeyPairSync('rsa',{modulusLength:2048});
   const key = {...publicKey.export({format:'jwk'}),kid:'test'};
   const store = new Map(), secret = new Map();
-  const ctx = {globalState:{get:k=>store.get(k),update:(k,v)=>store.set(k,v)},
+  const ctx = {dir, globalState:{get:k=>store.get(k),update:(k,v)=>store.set(k,v)},
     secrets:{get:k=>secret.get(k),store:(k,v)=>secret.set(k,v)}};
   let auth, token, claims;
   const open = async url => {

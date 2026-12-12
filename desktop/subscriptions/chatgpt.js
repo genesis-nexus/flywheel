@@ -1,5 +1,8 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const {messageText} = require('./bridge');
 
 const issuer = 'https://auth.openai.com';
@@ -7,8 +10,87 @@ const resource = 'https://api.openai.com/v1';
 const usageScope = 'chatgpt.tokens.use.direct';
 const random = () => crypto.randomBytes(32).toString('base64url');
 
-async function request(url, options = {}) {
+// The desktop connectors share the single-account bridge directory. Headless
+// ChatGPT supplies its own account directory through the file-backed context.
+const desktopProbeDir = () => path.join(os.homedir(), '.flywheel-subscriptions');
+const probeEnabled = () => process.env.FLYWHEEL_PROBE_HEADERS !== '0';
+const probeWrites = new Map();
+const probeSamples = new Map();
+const probeFile = directory => path.resolve(directory, 'header-names.json');
+const probeKeys = ['/models', '/models:429', '/responses', '/responses:429', 'copilot-cli', 'copilot'];
+
+function namesEntry(names, status) {
+  const entry = {status, names};
+  if (status === 429) Object.assign(entry, {
+    retryAfter:names.includes('retry-after'),
+    rateLimit:names.some(name => name.includes('ratelimit')),
+    reset:names.some(name => name.includes('reset')),
+    limit:names.some(name => name.includes('limit'))
+  });
+  return entry;
+}
+
+async function readProbe(file) {
+  try {
+    if (!(await fs.lstat(file)).isFile()) return {};
+    const previous = JSON.parse(await fs.readFile(file, 'utf8'));
+    return Object.fromEntries(probeKeys.flatMap(key => {
+      const {status, names} = previous?.[key] || {};
+      return (status === null || Number.isInteger(status)) && Array.isArray(names) && names.every(name => typeof name === 'string')
+        ? [[key, namesEntry(names, status)]] : [];
+    }));
+  } catch { return {}; }
+}
+
+async function recordNames(directory, key, getNames, status = null) {
+  if (!probeEnabled()) return;
+  const file = probeFile(directory);
+  const sample = file + '\0' + key;
+  if (probeSamples.has(sample)) return;
+  const names = [...new Set(getNames())].sort();
+  probeSamples.set(sample, status);
+  const entry = namesEntry(names, status);
+
+  // Serialize read/merge/replace for concurrent replies in this bridge process.
+  const pending = (probeWrites.get(file) || Promise.resolve()).then(async () => {
+    let tmp;
+    try {
+      await fs.mkdir(path.dirname(file), {recursive:true, mode:0o700});
+      const info = await fs.lstat(path.dirname(file));
+      if (!info.isDirectory() || (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077)))) {
+        probeSamples.delete(sample);
+        return;
+      }
+      // Keep the other endpoint/provider samples while replacing this one.
+      const previous = await readProbe(file);
+      // The first reply after a restart replaces the old sample and its 429 companion.
+      if (key === '/models' || key === '/responses') delete previous[key + ':429'];
+      tmp = file + '.' + crypto.randomUUID() + '.tmp';
+      await fs.writeFile(tmp, JSON.stringify({...previous, [key]:entry}, null, 2) + '\n', {mode:0o600, flag:'wx'});
+      await fs.rename(tmp, file);
+    } catch {
+      probeSamples.delete(sample);
+      if (tmp) await fs.rm(tmp, {force:true}).catch(() => {});
+    }
+  });
+  probeWrites.set(file, pending);
+  await pending;
+  if (probeWrites.get(file) === pending) probeWrites.delete(file);
+}
+
+async function request(url, options = {}, probeDir) {
   const response = await fetch(url, {signal:AbortSignal.timeout(30000), ...options, redirect:'error'});
+  const endpoint = url === resource + '/models' ? '/models' : url === resource + '/responses' ? '/responses' : null;
+  if (probeEnabled() && probeDir && endpoint) {
+    try {
+      // Sample the first reply, plus the first 429 if the first reply wasn't one.
+      const firstStatus = probeSamples.get(probeFile(probeDir) + '\0' + endpoint);
+      if (firstStatus === undefined || (firstStatus !== 429 && response.status === 429)) {
+        const key = firstStatus === undefined ? endpoint : endpoint + ':429';
+        await recordNames(probeDir, key, () => Array.from(response.headers.keys(), name => name.toLowerCase()), response.status);
+      }
+    } catch { /* A probe failure must not change the provider response. */ }
+  }
   if (!response.ok) throw Object.assign(new Error('OpenAI declined the request (' + response.status + ').'), {status:response.status});
   return response;
 }
@@ -166,8 +248,9 @@ async function connect(ctx, openBrowser) {
     return refreshing;
   }
   const headers = async () => ({Authorization:'Bearer ' + await token()});
+  const probeDir = probeEnabled() ? (ctx.dir || desktopProbeDir()) : undefined;
   async function models() {
-    const res = await request(resource + '/models', {headers:await headers()});
+    const res = await request(resource + '/models', {headers:await headers()}, probeDir);
     return (await res.json()).models.filter(m => m.visibility === 'list').map(m => ({label:m.display_name, id:m.slug}));
   }
   let catalog;
@@ -179,8 +262,9 @@ async function connect(ctx, openBrowser) {
   }
   return {models:catalog, complete:async (body,signal) => {
     const res = await request(resource + '/responses', {method:'POST', headers:{...await headers(), 'Content-Type':'application/json'},
-      signal, body:JSON.stringify(responsesInput(body))});
+      signal, body:JSON.stringify(responsesInput(body))}, probeDir);
     return completed(res.body);
   }};
 }
-module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope};
+module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope,
+  desktopProbeDir, probeEnabled, recordNames};
