@@ -33,7 +33,7 @@
 
 ## Start Flywheel
 
-Install Python 3.9 or later. Download a native archive for your platform from [the latest release](https://github.com/genesis-nexus/flywheel/releases/latest), extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler.
+Install Python 3.12. Download a native archive for your platform from [the latest release](https://github.com/genesis-nexus/flywheel/releases/latest), extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler.
 
 | Platform | Start command |
 | --- | --- |

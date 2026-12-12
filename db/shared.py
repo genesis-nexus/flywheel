@@ -1,4 +1,4 @@
-"""PostgreSQL-backed orchestration image. Use with Python 3.9+ and psycopg 3."""
+"""PostgreSQL-backed orchestration image. Use with Python 3.12+ and psycopg 3."""
 import argparse
 from contextlib import contextmanager, closing
 import hashlib

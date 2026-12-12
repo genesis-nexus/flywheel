@@ -1,4 +1,4 @@
-"""Start a persistent development workspace with separate UI and runtime processes. Python 3.9+, standard library."""
+"""Start a persistent development workspace with separate UI and runtime processes. Python 3.12+, standard library."""
 
 import argparse
 import hashlib
