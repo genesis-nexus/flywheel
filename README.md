@@ -12,7 +12,7 @@
 
 ## What it does
 
-- **One brief, one patch, one verifier.** A run takes a scoped brief, the worker produces a candidate patch, and an independent check decides whether it passes. A patch that hits its time or step limit still gets checked; it never counts as a pass.
+- **One brief, one patch, one verifier.** A run takes a scoped brief, the worker produces a candidate patch, and an independent check decides whether it passes. That check includes a rubric over scope, cited numbers and size, and a miss blocks publish rather than warning. A patch that hits its time or step limit still gets checked; it never counts as a pass.
 - **A named reviewer decides.** The reviewer reads the candidate diff and the verification output, then approves or asks for changes. The next attempt keeps the earlier evidence, so a revision can be compared with what it replaced.
 - **Local and central consoles share one run history.** Follow a run on your machine, review it from the central console, and keep both after a restart.
 - **It runs on your own machine, with your own accounts.** The hub, the worker and the consoles are self-hosted, and the coding agent can use a model connection you already pay for. See [model subscriptions](desktop/subscriptions/README.md).
