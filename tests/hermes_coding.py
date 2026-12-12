@@ -44,7 +44,8 @@ class CodingTests(unittest.TestCase):
                             network="none", model="fixture", base_url="http://model/v1", check="/opt/check")
         self.path = self.root / "profile.json"
         self.path.write_text(json.dumps(self.profile))
-        self.job = dict(instruction="Edit value", brief="change it", feedback="", previous=None)
+        self.job = dict(instruction="Edit value", brief="change it\n\n## Files in scope\n\n- value\n",
+                        feedback="", previous=None)
 
     def test_idempotent_lease_survives_retry_and_reopen(self):
         key = str(uuid.uuid4())
@@ -446,7 +447,7 @@ class CodingTests(unittest.TestCase):
             'test ! -e /inputs/base.pack\ncat >/dev/null\nv=$(cat value)\ncase "$v" in old) echo new;; before) echo after;; *) exit 1;; esac > value\n')
         (context/"check").write_text('#!/bin/sh\nset -eu\ntest -z "${OPENAI_API_KEY:-}"\n'
                                     'case "$(cat value)" in after|new) echo checked;; *) exit 1;; esac\n')
-        (context/"Dockerfile").write_text("FROM docker.io/library/alpine:3.22\nRUN apk add --no-cache git\n"
+        (context/"Dockerfile").write_text("FROM docker.io/library/alpine:3.22\nRUN apk add --no-cache git python3\n"
                                           "COPY hermes /usr/local/bin/hermes\nCOPY check /opt/check\n"
                                           "RUN chmod 755 /opt/check /usr/local/bin/hermes\n")
         engine = os.getenv("FLYWHEEL_TEST_ENGINE","docker")
