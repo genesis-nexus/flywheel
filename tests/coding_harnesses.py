@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import queue
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -626,6 +627,7 @@ class RunnerTests(unittest.TestCase):
         self.assertRegex(str(err), "empty Git diff")
 
 
+
 @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
 class PatchBudgetTests(unittest.TestCase):
     def run_scripted(self, first, second, *, warn=False, max_attempts=3, fail_second=False):
@@ -746,6 +748,79 @@ if stage == 'rubric': print({RUBRIC!r})
         self.assertNotIsInstance(result, TrimFailed)
         self.assertIn("did not complete the coding step", str(result))
         self.assertNotIn("byte limit", str(result))
+
+class MemoryTests(unittest.TestCase):
+    """Hermes keeps one memory store per repository, and only that store survives a run."""
+
+    def profile(self, root, **extra):
+        return validate_profile({**base_profile(root), "agent": "hermes", **extra}, root)
+
+    def root(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return root
+
+    def test_a_coding_profile_enables_memory_unless_it_says_otherwise(self):
+        root = self.root()
+        self.assertEqual(self.profile(root)["toolsets"], "file,memory")
+        self.assertEqual(self.profile(root, toolsets="file")["toolsets"], "file")
+        self.assertEqual(self.profile(root, toolsets="file,skills")["toolsets"], "file,skills")
+
+    def test_memory_is_one_directory_per_repository(self):
+        from runner.hermes_coding import memory_home
+        root = self.root()
+        first, second = self.profile(root), self.profile(root)
+        self.assertEqual(memory_home(first), memory_home(second))
+        self.assertNotEqual(memory_home(first), memory_home(self.profile(root, repository="someone/else")))
+        self.assertEqual(stat.S_IMODE(memory_home(first).stat().st_mode), 0o777)
+        self.assertEqual(stat.S_IMODE(memory_home(first).parent.stat().st_mode), 0o700)
+
+    def test_the_agent_mounts_only_its_memory_store_and_keeps_the_write_root(self):
+        from runner.hermes_coding import memory_home, memory_mount
+        root = self.root()
+        profile = self.profile(root)
+        self.assertEqual(memory_mount(profile), ["--volume", str(memory_home(profile)) + ":/tmp/hermes/memories"])
+        self.assertEqual(memory_mount(self.profile(root, toolsets="file")), [])
+
+    def scripted_instruction(self, profile):
+        """Run the coding path far enough to capture what the agent is told."""
+        import subprocess
+        root = self.root()
+        contexts = root / "contexts.jsonl"
+        engine = root / "engine"
+        engine.write_text("#!" + sys.executable + f"""
+import json, sys
+from pathlib import Path
+a = sys.argv[1:]
+if a[0] != 'run': sys.exit(0)
+stage = a[a.index('--name')+1].rsplit('-',1)[1]
+if stage == 'agent':
+    Path({str(contexts)!r}).open('a').write(json.dumps(json.load(sys.stdin))+"\\n")
+    Path({str(root/'workspace.patch')!r}).write_text({PATCH!r}, encoding='utf-8')
+    print('FLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(exit_code=0, timed_out=False, error='', wall_seconds=1,
+        meter=dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0))))
+if stage in ('diff','measure'): sys.stdout.buffer.write(Path({str(root/'workspace.patch')!r}).read_bytes())
+if stage == 'verify': Path({str(root/'verified')!r}).touch()
+if stage == 'rubric': print({RUBRIC!r})
+""")
+        engine.chmod(0o755)
+        job = dict(run_id="run", attempt=1, lease_id="claim", instruction="Do the thing", brief="b",
+                   feedback="", previous=None)
+        coding_artifact(dict(profile, container_engine=str(engine)), job, None)
+        return [json.loads(line)["instruction"] for line in contexts.read_text().splitlines()]
+
+    def test_the_agent_is_told_to_record_durable_facts_when_memory_is_on(self):
+        from runner.hermes_coding import MEMORY_INSTRUCTION
+        told = self.scripted_instruction(self.profile(self.root()))
+        self.assertEqual(len(told), 1)
+        self.assertTrue(told[0].startswith("Do the thing"))
+        self.assertIn(MEMORY_INSTRUCTION, told[0])
+        self.assertIn("durable facts about this repository", told[0])
+
+    def test_a_file_only_profile_is_not_told_about_memory(self):
+        told = self.scripted_instruction(self.profile(self.root(), toolsets="file"))
+        self.assertNotIn("memory", told[0].lower())
+
 
 
 class BenchTests(unittest.TestCase):
