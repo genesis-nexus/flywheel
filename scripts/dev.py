@@ -272,10 +272,12 @@ def launch(args, parser):
             print("Saved Hermes worker setup needs attention. Open Configure worker in the local console.", file=sys.stderr)
             coding_profile = None
     if coding_profile:
+        from runner.hermes_coding import adapter_timeout
         registry["hermes-coding"] = {
             "type": "hermes_coding", "charge_cents": 10,
             "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes-coding",
             "key_env": "FLYWHEEL_SHIM_TOKEN",
+            "timeout_seconds": adapter_timeout(coding_profile),
         }
         registry["hermes-pr-review"] = dict(registry["hermes-coding"],type="http",
             endpoint=f"http://127.0.0.1:{args.adapter_port}/hermes-pr-review")
