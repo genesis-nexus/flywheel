@@ -177,6 +177,10 @@ for _ in range(2):
     callbacks['on_skill_lifecycle'](action='loaded',skill_name='review',session_id='s',use_count=1)
 callbacks['pre_auxiliary_call'](api_request_id='aux',model='model-b',approx_input_tokens=10)
 callbacks['post_auxiliary_call'](api_request_id='aux',model='model-b',usage=None)
+import json
+for account in ('acct-1','bad account;DROP'):
+    sys.stderr.write('FW_EVENT '+json.dumps({'id':'%032x'%len(account),'kind':'subscription','name':'claude',
+        'account':account,'status':'error','http_status':429})+'\\n')
 sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
 """
         with telemetry_stream({"activity":(self.path,self.job)}) as err:
@@ -204,6 +208,10 @@ sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
         self.assertEqual([e["call"] for e in after["timeline"] if e["kind"].startswith("tool_")],[1,1])
         self.assertTrue(all(e["step"]==0 for e in after["timeline"]))
         self.assertNotIn("PRIVATE",json.dumps(after))
+        subs=[e for e in after["timeline"] if e["kind"]=="subscription"]
+        self.assertEqual([(e["name"],e.get("account"),e["http_status"]) for e in subs],
+                         [("claude","acct-1",429),("claude",None,429)])
+        self.assertNotIn("account",subs[1])
         self.assertTrue(after["observed"])
         with self.assertRaises(PermissionError):
             activity(self.path,"run-one",self.admin)
