@@ -10,14 +10,17 @@ Explain the problem and why this change is needed.
 ## What to change
 
 Describe the smallest change that solves the problem in one patch.
+Change only what this section names. Leave nearby text, commands and wording as they are.
 
 ## Acceptance criteria
 
 List the observable outcomes and the test command. Say what should make the test fail.
+Each criterion must be checkable by a command or by reading the diff. Cite an issue or PR number only after confirming its title.
 
 ## Out of scope
 
 List related changes that should not be made.
+Anything not named under What to change, including rewording of existing text.
 
 ## Files in scope
 
