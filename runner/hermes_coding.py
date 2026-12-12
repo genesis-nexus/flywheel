@@ -13,7 +13,12 @@ from threading import Event, Thread
 from urllib.parse import urlsplit
 import uuid
 
-from .sessions import Conflict, LeaseExpired, WorkerSession
+from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
+
+PATCH_LIMIT = 24_000
+PATCH_WARNING = 18_000
+PATCH_POLL_SECONDS = 15
+WARNING_TURN_RESERVE = 60  # an advisory turn is only worth spending when this much agent time is left
 
 
 class CodingError(ValueError):
@@ -22,6 +27,10 @@ class CodingError(ValueError):
 
 class StageTimeout(CodingError):
     pass
+
+
+class TrimFailed(CodingError):
+    """Terminal patch-budget failure; switching accounts must not restart it."""
 
 
 RECORD = "\n\nRun record: "  # separates a failed lease's reason from its run record in coding_jobs.error
@@ -285,6 +294,8 @@ def _with_account(profile, job, session, metrics):
             if metrics is not None:
                 metrics.update(account=account, accounts_tried=[*tried, account])
             return result
+        except TrimFailed:
+            raise
         except CodingError as failure:
             if isinstance(session, WorkerSession):
                 session.check()
@@ -389,10 +400,29 @@ def _coding_artifact(profile, job, session=None, metrics=None):
         raise
 
 
+def _trim_slot(session, message=None):
+    """Charge a trim against the workflow attempt limit without changing its active lease."""
+    if not isinstance(session, WorkerSession):
+        return True
+    with db(session.path, write=message is not None) as c:
+        run = session.active(c)
+        limit = (run.get("workflow") or {}).get("max_attempts")
+        trimmed = c.execute("SELECT 1 FROM coding_events WHERE run=? AND kind='patch_retry' LIMIT 1",
+                            (session.rid,)).fetchone() is not None
+        if message is not None and trimmed:
+            return False
+        if limit is not None and session.attempt + (trimmed or message is not None) > limit:
+            return False
+        if message is not None:
+            event(c, session.rid, session.attempt, "patch_retry", message)
+        return True
+
+
 def _coding_run(profile, job, session, metrics, phase, tail):
     phase("admit")
+    if not _trim_slot(session):
+        raise TrimFailed("Coding attempt limit reached (including the patch trim retry)")
     # Each request gets separate storage, even for overlapping attempts on one run.
-    started = time.monotonic()
     engine = profile.get("container_engine","docker")
     name = "flywheel-code-" + uuid.uuid4().hex
     repo = ["git", "-C", profile["checkout"]]
@@ -441,10 +471,11 @@ def _coding_run(profile, job, session, metrics, phase, tail):
         (inputs / "base.pack").chmod(0o644)
         subprocess.run([engine, "volume", "create", "--label", "io.flywheel.hermes-coding=true", name], stdout=subprocess.DEVNULL,
                        check=True, timeout=20)
+        retry = None
         try:
-            def container(stage, image, entry, args, *, inputs_mount=False, work=False,
+            def container(stage, image, entry, args, *, inputs_mount=False, work=False, readonly_work=False,
                           root=False, network="none", extra=(), prompt=None, limit=60,
-                          output_limit=None):
+                          output_limit=None, monitor=None):
                 if session:
                     session.check()
                 cname = name + "-" + stage
@@ -455,7 +486,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                        "--user", "0:0" if root else "65532:65532",
                        "--env", "HOME=/tmp", "--log-driver=none"]
                 if work:
-                    cmd += ["--volume", name + ":/work", "--workdir", "/work"]
+                    cmd += ["--volume", name + (":/work:ro" if readonly_work else ":/work"), "--workdir", "/work"]
                 if inputs_mount:
                     cmd += ["--volume", str(inputs) + ":/inputs:ro"]
                 if prompt is not None:
@@ -468,6 +499,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                         cmd.insert(2, "--status-file=" + str(status_file))
                 # Stream only bounded evidence into memory. Agent stdout is not evidence.
                 captured = bytearray()
+                output_bytes = 0
                 with tempfile.TemporaryFile() as stdin:
                     if prompt:
                         stdin.write(prompt)
@@ -503,9 +535,15 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                                     return
                         if stage == "agent" and idle_seconds:
                             Thread(target=watch, daemon=True).start()
+                        monitor_stop = Event()
+                        monitor_thread = Thread(target=monitor, args=(monitor_stop,)) if monitor else None
+                        if monitor_thread:
+                            monitor_thread.start()
                         def drain():
+                            nonlocal output_bytes
                             with proc.stdout as stream:
                                 for chunk in iter(lambda: stream.read(65536), b""):
+                                    output_bytes += len(chunk)
                                     if stage == "agent":
                                         tail.extend(chunk)
                                         del tail[:-TAIL_BYTES]
@@ -539,20 +577,52 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                             raise StageTimeout(f"{stage} timed out") from exc
                         finally:
                             stop_idle.set()
+                            monitor_stop.set()
                             if reader:
                                 reader.join()
+                            if monitor_thread:
+                                monitor_thread.join()
                         if idle.get("reason"):
                             raise CodingError(idle["reason"])
                 if rc and stage == "agent" and subscription:
                     subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
                     raise CodingError(f"{agent_name} subscription run failed{subscription_detail()}. Check the desktop connection, model and allowance.")
-                return rc, bytes(captured)
+                return rc, bytes(captured), output_bytes
 
             verifier = profile["verifier_image"]
-            rc, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
+
+            def workspace_diff(stage, output_limit, limit=60):
+                return container(stage, verifier, "sh", ["-c", DIFF, stage, tree],
+                                 work=True, readonly_work=True, inputs_mount=True,
+                                 output_limit=output_limit, limit=limit)
+
+            warning = None
+            def monitor_patch(stop):
+                nonlocal warning
+                while not stop.wait(PATCH_POLL_SECONDS):
+                    try:
+                        rc, _, size = workspace_diff("measure", 1, limit=10)
+                        if stop.is_set():
+                            return
+                        if rc or size < PATCH_WARNING:
+                            continue
+                        note = (f"Patch budget warning: the workspace diff measured {size:,} bytes "
+                                f"against the {PATCH_LIMIT:,}-byte limit. Trim nonessential changes before submitting.")
+                        if isinstance(session, WorkerSession):
+                            with db(session.path) as c:
+                                session.active(c)
+                                event(c, session.rid, session.attempt, "followup", note)
+                        warning = note
+                        return
+                    except Conflict:
+                        return  # the agent's lease check stops the run
+                    except (CodingError, OSError, subprocess.SubprocessError, sqlite3.Error):
+                        continue  # concurrent edits can spoil a sample; the final diff is authoritative
+
+            rc, _, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
             if rc:
                 raise CodingError("Could not initialize the coding volume")
-            rc, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
+            rc, _, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
                               inputs_mount=True, work=True)
             if rc:
                 raise CodingError("Could not check out the pinned revision")
@@ -576,17 +646,24 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
             harness = None
+            warned = False
+            started = time.monotonic()
+            agent_deadline = started + profile["agent_seconds"]
             while True:
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
-                context["followups"] = notes
-                started = time.monotonic()
+                context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
+                warned = bool(warning)
+                remaining = agent_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise StageTimeout("agent timed out")
                 phase("agent")
-                rc, printed = container("agent", profile["hermes_image"], entry, args,
-                                        work=True, network=profile["network"], extra=extra,
-                                        prompt=json.dumps(context,ensure_ascii=False).encode(),
-                                        limit=profile["agent_seconds"],
-                                        output_limit=harnesses.RESULT_BYTES if guest else None)
+                rc, printed, _ = container("agent", profile["hermes_image"], entry, args,
+                                           work=True, network=profile["network"], extra=extra,
+                                           prompt=json.dumps(context,ensure_ascii=False).encode(),
+                                           limit=remaining,
+                                           output_limit=harnesses.RESULT_BYTES if guest else None,
+                                           monitor=monitor_patch if not warned and not retry else None)
                 metrics["agent_seconds"] = round(time.monotonic() - started, 3)
                 if guest:
                     harness = harnesses.parse(printed)
@@ -606,17 +683,32 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                         raise CodingError(f"{agent_name} did not complete the coding step" + (f" ({reason})" if reason else ""))
                 elif rc:
                     raise CodingError("Hermes did not complete the coding step")
+                phase("patch")
+                rc, patch, size = workspace_diff("diff", PATCH_LIMIT)
+                if rc:
+                    raise CodingError(f"Patch collection failed (exit {rc})")
+                if size >= PATCH_LIMIT:  # the independent rubric requires strictly under the limit
+                    relation = "at" if size == PATCH_LIMIT else "larger than"
+                    reason = (f"{agent_name} produced a patch {relation} the {PATCH_LIMIT:,}-byte limit "
+                              f"(measured {size:,} bytes)")
+                    if retry:
+                        raise TrimFailed(reason + " after the trim retry")
+                    retry = reason + ". Trim the existing workspace changes below the limit; this is the only retry."
+                    if not _trim_slot(session, retry):
+                        raise TrimFailed(reason + "; no patch retry available within the attempt limit")
+                    continue
+                # Follow-ups are delivered at turn boundaries. Give a live warning a turn
+                # even if the owner did not send a note, without interrupting the current edit,
+                # but only while there is agent time left to spend on it: an advisory turn must
+                # never be the reason a run that already holds a valid patch times out.
+                if warning and not warned:
+                    if agent_deadline - time.monotonic() > WARNING_TURN_RESERVE:
+                        continue  # deliver the advisory while there is time to act on it
+                    break  # a valid patch is already in hand; never die for an advisory turn
                 if not session or session.freeze(through):
                     break
-            phase("patch")
-            rc, patch = container("diff", verifier, "sh", ["-c", DIFF, "diff", tree],
-                                  work=True, inputs_mount=True, output_limit=24000)
-            if rc:
-                raise CodingError(f"Patch collection failed (exit {rc})")
             if not patch:
                 raise CodingError(f"{agent_name} exited successfully but produced an empty Git diff")
-            if len(patch) > 24000:
-                raise CodingError(f"{agent_name} produced a patch larger than the 24,000-byte limit")
             patch_text = patch.decode("utf-8")
             (inputs / "candidate.patch").write_bytes(patch)
             (inputs / "candidate.patch").chmod(0o644)
@@ -625,7 +717,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             checking_patch = profile.get("verification") == "patch"
             command = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
             phase("verify")
-            rc, output = container("verify", verifier, "sh", command,
+            rc, output, _ = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
             # Use the runner's checker in a fresh offline container, not code or files from /work.
             (inputs / "issue.md").write_text(job["brief"], encoding="utf-8")
@@ -634,7 +726,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             (inputs / "rubric.py").write_bytes(checker.read_bytes())
             (inputs / "rubric.py").chmod(0o644)
             try:
-                rubric_rc, rubric_output = container(
+                rubric_rc, rubric_output, _ = container(
                     "rubric", verifier, "sh", ["-c", 'cd /tmp && exec python3 -I /inputs/rubric.py "$@"',
                                               "rubric", "--patch", "/inputs/candidate.patch",
                                               "--issue", "/inputs/issue.md"],
@@ -707,6 +799,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             return {"label": f"{agent_name} patch · {label}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
         except CodingError as exc:
+            if isinstance(exc, TrimFailed):
+                # A spent patch budget is terminal: another account must not buy a second trim.
+                raise TrimFailed(str(exc) + (subscription_detail() if subscription else "")) from exc
             if subscription:
                 raise CodingError(str(exc) + subscription_detail()) from exc
             raise

@@ -24,8 +24,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from benchmarks.coding_harness import bench
-from runner import harnesses
-from runner.hermes_coding import CodingError, coding_artifact, validate_profile
+from runner import harnesses, hermes_coding, sessions
+from runner.hermes_coding import CodingError, TrimFailed, coding_artifact, validate_profile
 from tests.mini_swe_agent import PATCH, base_profile
 
 # The guest runs `python -I`, which ignores user site packages, so probe the same way.
@@ -624,6 +624,128 @@ class RunnerTests(unittest.TestCase):
         self.assertRegex(str(err), "larger than the 24,000-byte limit")
         err, _, _ = self.run_artifact("pi", patch_text="")
         self.assertRegex(str(err), "empty Git diff")
+
+
+@unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+class PatchBudgetTests(unittest.TestCase):
+    def run_scripted(self, first, second, *, warn=False, max_attempts=3, fail_second=False):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        hub = root / "hub.sqlite"
+        job = dict(run_id="run", attempt=1, lease_id="claim", instruction="edit", brief="b",
+                   feedback="", previous=None)
+        sessions.initialize(hub)
+        with sessions.db(hub) as c:
+            c.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+            c.execute("INSERT INTO runs VALUES (?, ?)", ("run", json.dumps(dict(
+                status="running", attempt=1, workflow=dict(max_attempts=max_attempts),
+                lease=dict(id="claim", expires_at=time.time() + 60)))))
+        worker = sessions.WorkerSession(hub, job, "main")
+        engine = root / "engine"
+        engine.write_text(f"#!{sys.executable}\n" + f"""
+import json, sqlite3, sys, time
+from pathlib import Path
+root = Path({str(root)!r})
+a = sys.argv[1:]
+if a[0] != 'run': sys.exit(0)
+stage = a[a.index('--name')+1].rsplit('-',1)[1]
+contexts = root / 'contexts'
+workspace = root / 'workspace.patch'
+if stage == 'agent':
+    first = not contexts.exists()
+    with contexts.open('a') as stream:
+        stream.write(json.dumps(json.load(sys.stdin)) + '\\n')
+    workspace.write_text({first!r} if first else {second!r}, encoding='utf-8')
+    if not first and {fail_second!r}:
+        sys.exit(1)
+    if first and {warn!r}:
+        # Stay in the first edit until the live warning has been recorded.
+        with sqlite3.connect(root / 'hub.sqlite') as db:
+            until = time.monotonic() + 8
+            while not db.execute("SELECT 1 FROM coding_events WHERE kind='followup' AND message LIKE 'Patch budget warning:%'").fetchone():
+                if time.monotonic() >= until: sys.exit(1)
+                time.sleep(.02)
+    print('FLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(exit_code=0, timed_out=False, error='',
+        wall_seconds=1, meter=dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0,
+                                   cached_tokens=0, model_seconds=0))))
+if stage in ('diff', 'measure') and workspace.exists():
+    sys.stdout.buffer.write(workspace.read_bytes())
+if stage == 'verify':
+    (root / 'verified').touch()
+if stage == 'rubric': print({RUBRIC!r})
+""")
+        engine.chmod(0o755)
+        profile = validate_profile(dict(base_profile(root), agent="pi", metered=True), root)
+        with patch.object(hermes_coding, "PATCH_POLL_SECONDS", .05 if warn else 60):
+            try:
+                result = coding_artifact(dict(profile, container_engine=str(engine)), job, worker)
+            except CodingError as exc:
+                result = exc
+        with sessions.db(hub, write=False) as c:
+            retries = c.execute("SELECT count(*) FROM coding_events WHERE kind='patch_retry'").fetchone()[0]
+        notes = [json.loads(line)["followups"] for line in (root / "contexts").read_text().splitlines()]
+        return result, notes, retries, (root / "verified").exists()
+
+    def test_one_trim_retry_gets_the_exact_oversize_byte_count(self):
+        oversized = PATCH + "+" + "é" * 40_000 + "\n"
+        still_oversized = PATCH + "+" + "x" * 26_000 + "\n"
+        for trimmed in (PATCH, still_oversized):
+            with self.subTest(trimmed=trimmed == PATCH):
+                result, notes, retries, verified = self.run_scripted(oversized, trimmed)
+                self.assertEqual((len(notes), retries), (2, 1))
+                self.assertEqual(notes[0], [])
+                self.assertEqual(len(notes[1]), 1)
+                self.assertIn(f"{len(oversized.encode()):,} bytes", notes[1][0])
+                self.assertIn("24,000-byte limit", notes[1][0])
+                self.assertIn("Trim", notes[1][0])
+                if trimmed == PATCH:
+                    self.assertTrue(verified and result["tests_passed"])
+                else:
+                    self.assertFalse(verified)
+                    self.assertIsInstance(result, CodingError)
+                    self.assertIn(f"{len(trimmed.encode()):,} bytes", str(result))
+                    self.assertIn("after the trim retry", str(result))
+
+    def test_retry_respects_the_workflow_attempt_limit(self):
+        at_limit = PATCH + "x" * (24_000 - len(PATCH))
+        result, notes, retries, verified = self.run_scripted(at_limit, PATCH, max_attempts=1)
+        self.assertIsInstance(result, CodingError)
+        self.assertIn("at the 24,000-byte limit", str(result))
+        self.assertIn("attempt limit", str(result))
+        self.assertEqual((notes, retries, verified), ([[]], 0, False))
+
+    def test_workspace_warning_is_recorded_during_edit_and_delivered_to_guest(self):
+        near = PATCH + "+" + "x" * 19_000 + "\n"
+        result, notes, retries, verified = self.run_scripted(near, PATCH, warn=True)
+        self.assertTrue(verified and result["tests_passed"])
+        self.assertEqual((len(notes), retries), (2, 0))
+        self.assertEqual(notes[0], [])
+        self.assertEqual(len(notes[1]), 1)
+        self.assertRegex(notes[1][0], rf"{len(near):,} bytes.*24,000-byte limit.*Trim")
+
+
+    def test_advisory_turn_is_skipped_when_the_remaining_budget_cannot_afford_it(self):
+        # A run that already holds a valid patch must not spend an advisory turn it cannot afford and
+        # then die of a timeout for a budget it never exceeded. The reserve is what decides that, so a
+        # reserve larger than the whole agent budget stands in for a nearly spent one.
+        near = PATCH + "+" + "x" * 19_000 + "\n"
+        with patch.object(hermes_coding, "WARNING_TURN_RESERVE", 10 ** 6):
+            result, notes, retries, verified = self.run_scripted(near, PATCH, warn=True)
+        self.assertNotIsInstance(result, CodingError)
+        self.assertTrue(verified and result["tests_passed"])
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(retries, 0)
+
+    def test_agent_failure_after_the_trim_retry_is_not_a_patch_budget_failure(self):
+        oversized = PATCH + "+" + "é" * 40_000 + "\n"
+        result, notes, retries, verified = self.run_scripted(oversized, PATCH, fail_second=True)
+        self.assertEqual(retries, 1)
+        self.assertFalse(verified)
+        self.assertIsInstance(result, CodingError)
+        self.assertNotIsInstance(result, TrimFailed)
+        self.assertIn("did not complete the coding step", str(result))
+        self.assertNotIn("byte limit", str(result))
 
 
 class BenchTests(unittest.TestCase):
