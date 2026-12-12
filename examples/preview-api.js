@@ -9,7 +9,9 @@ const clock = () => Math.floor(Date.now()/1000);
 let nextTicket = 0;
 const workspace = {
   user:{id:"preview",role:"editor",has_runner:true,has_cloud:false,budget_cents:5000},
-  reviewers:["preview"],adapters:{demo:0,hermes:0,pi:0,opencode:0},templates:PREVIEW_TEMPLATES,runs:[],
+  reviewers:["preview"],
+  adapters:{demo:0,hermes:0,pi:0,opencode:0,"hermes-coding":0,"hermes-pr-review":0},
+  templates:PREVIEW_TEMPLATES,runs:[],
 };
 const sampleResources = [
   {revision:"prompt-evidence-v1",resource_id:"prompt-evidence",version:1,kind:"prompt",name:"Evidence brief",body:"Describe the objective, deliverable and evidence.",archived:false,author:"Flywheel"},
@@ -23,16 +25,39 @@ function sampleRun(template, brief, target) {
     artifacts:[],grades:[],events:[{actor:"preview",at:clock(),message:"Started sample run"}],
   };
 }
+function sampleArtifact(r, s) {
+  if (s.adapter === "hermes-coding") return {
+    label:`Patch and verification - attempt ${r.attempt}`,
+    body:[
+      "Simulated evidence · example patch; no checkout or tests were run.",
+      `Objective\n${r.brief}`,
+      "Independent check (simulated): passed\nThe preview instructions describe where to find non-PR evidence.",
+      [
+        "Patch:",
+        "diff --git a/docs/Workspace.md b/docs/Workspace.md",
+        "--- a/docs/Workspace.md",
+        "+++ b/docs/Workspace.md",
+        "@@ -26,1 +26,3 @@",
+        "+In the offline preview, choose **All outcomes** to see patch and verification evidence.",
+        "+",
+        " ## Agent runtimes, prompts and skills",
+      ].join("\n"),
+      r.feedback && `Reviewer feedback\n${r.feedback}`,
+    ].filter(Boolean).join("\n\n"),
+    repository:"genesis-nexus/flywheel",url:null,
+  };
+  return {
+    label:`Sample brief · attempt ${r.attempt}`,
+    body:`Objective\n${r.brief}\n\nDeliverable\n${[s.prompt,...(s.skills||[])].filter(Boolean).map(id=>sampleResources.find(v=>v.revision===id)?.body).concat(s.instruction).join("\n\n")}\n\nEvidence\nThe preview records each attempt and its reviewer feedback.\n${r.feedback}`,
+    url:null,
+  };
+}
 function advanceSample(r) {
   while (r.cursor < r.workflow.steps.length) {
     const s=r.workflow.steps[r.cursor];
     if(s.kind==="approval") {r.status="review";r.review_due=clock()+s.nudge_after_seconds;return;}
     if(s.kind==="agent") {
-      r.artifacts.push({step:r.cursor,attempt:r.attempt,artifact:{
-        label:`Sample brief · attempt ${r.attempt}`,
-        body:`Objective\n${r.brief}\n\nDeliverable\n${[s.prompt,...(s.skills||[])].filter(Boolean).map(id=>sampleResources.find(v=>v.revision===id)?.body).concat(s.instruction).join("\n\n")}\n\nEvidence\nThe preview records each attempt and its reviewer feedback.\n${r.feedback}`,
-        url:null,
-      }});
+      r.artifacts.push({step:r.cursor,attempt:r.attempt,artifact:sampleArtifact(r,s)});
     } else {
       const body=r.artifacts.at(-1)?.artifact.body || "";
       const misses=s.terms.filter(t=>!body.toLowerCase().includes(t.toLowerCase())).map(t=>"Missing term: "+t);
@@ -49,18 +74,22 @@ function advanceSample(r) {
   }
   r.status="completed";
 }
-for(const [repo,pr,label] of [
-  ["Tencent/LoopForge",1595,"Budget input and keyboard handling"],
-  ["lucasmarkes/hairline",42,"Sponsor tiers and mobile figures"],
-]) {
-  const r=sampleRun(workspace.templates[0],label,"local/preview");
-  advanceSample(r);
-  Object.assign(r.artifacts[0].artifact,{
-    label,body:"Public pull request linked as sample evidence in the offline preview.",
-    repository:repo.toLowerCase(),url:`https://github.com/${repo}/pull/${pr}`,
-  });
-  workspace.runs.push(r);
+function decideSample(r, decision, note) {
+  r.events.push({actor:"preview",at:clock(),message:decision+(note?" · "+note:"")});
+  r.review_due=null;
+  if(decision==="reject")r.status="rejected";
+  else if(decision==="revise"&&r.attempt>=r.workflow.max_attempts)r.status="failed";
+  else {
+    if(decision==="revise"){r.attempt++;r.cursor=r.workflow.rework_from;r.feedback=note;}
+    else r.cursor++;
+    advanceSample(r);
+  }
 }
+const codingTemplate = workspace.templates.find(t=>t.id==="hermes-coding");
+const codingSample = sampleRun(codingTemplate,"Document where to find non-PR evidence in the offline preview.","local/preview");
+advanceSample(codingSample);
+decideSample(codingSample,"approve","");
+workspace.runs.push(codingSample);
 function sampleOutcomes(params) {
   const groups=new Map(),items=[];
   for(const r of workspace.runs) for(const [ordinal,e] of r.artifacts.entries()) {
@@ -107,14 +136,7 @@ async function fetch(path,options={}) {
   if(!r)return reply({error:"Run unavailable"},404);
   if(parts[3]==="decision"&&data) {
     if(r.status!=="review"||r.attempt!==data.attempt||r.cursor!==data.cursor)return reply({error:"Review already decided"},409);
-    r.events.push({actor:"preview",at:clock(),message:data.decision+(data.note?" · "+data.note:"")});
-    if(data.decision==="reject")r.status="rejected";
-    else if(data.decision==="revise"&&r.attempt>=r.workflow.max_attempts)r.status="failed";
-    else {
-      if(data.decision==="revise"){r.attempt++;r.cursor=r.workflow.rework_from;r.feedback=data.note;}
-      else r.cursor++;
-      r.review_due=null;advanceSample(r);
-    }
+    decideSample(r,data.decision,data.note);
   }
   return reply(r);
 }

@@ -20,7 +20,14 @@ def build(output):
     for font in (UI / "assets").glob("*.woff2"):
         css = css.replace("/assets/" + font.name, data_url(font, "font/woff2"))
 
-    names = {"delivery": "delivery", "research": "research", "browser": "browser", "assisted": "assisted-review"}
+    names = {
+        "delivery": "delivery",
+        "research": "research",
+        "browser": "browser",
+        "assisted": "assisted-review",
+        "hermes-coding": "hermes-coding",
+        "hermes-pr-review": "hermes-pr-review",
+    }
     templates = []
     for key, filename in names.items():
         path = ROOT / "templates" / (filename + ".json")
@@ -36,7 +43,8 @@ def build(output):
     program = "const PREVIEW_TEMPLATES = " + json.dumps(templates) + ";\n" + fixture + "\n" + app
     html = (UI / "index.html").read_text(encoding="utf-8")
     html = html.replace('<link rel="stylesheet" href="/style.css" />', "<style>" + css + "</style>")
-    banner = '<footer class="preview-note">Offline preview. Runs and decisions are simulated. Sample PRs link to public examples.</footer>'
+    banner = ('<footer class="preview-note">Offline preview. Runs and decisions are simulated. '
+              '<a href="#/outcomes?kind=all">Browse sample outcomes</a></footer>')
     html = html.replace('<script type="module" src="/app.js"></script>',
                         banner + '<script type="module">' + program.replace("</script", "<\\/script") + "</script>")
     licenses = "\n".join(p.read_text(encoding="utf-8") for p in sorted((UI / "assets").glob("*LICENSE.txt")))
