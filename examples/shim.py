@@ -148,14 +148,15 @@ if __name__ == "__main__":
         if not args.coding_profile:
             parser.error("--enable hermes-coding requires --coding-profile")
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        from runner.hermes_coding import CodingJobs, load_profile
+        from runner.hermes_coding import CodingJobs, adapter_timeout, load_profile
         state = Path(__file__).resolve().parents[1] / ".flywheel"
         if not args.receipt_db:
             state.mkdir(mode=0o700, exist_ok=True)
         server.publication_base = args.publication_base
         server.session_db = args.session_db
-        server.coding_jobs = CodingJobs(args.receipt_db or state / "hermes-coding.sqlite")
         server.coding_profile = load_profile(args.coding_profile, args.subscription_profile)
+        server.coding_jobs = CodingJobs(args.receipt_db or state / "hermes-coding.sqlite",
+                                        unresolved_after=adapter_timeout(server.coding_profile))
     server.hermes_model = args.hermes_model
     server.token = token
     server.routes = set(args.enable)

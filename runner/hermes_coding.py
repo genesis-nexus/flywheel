@@ -26,11 +26,27 @@ class StageTimeout(CodingError):
 
 RECORD = "\n\nRun record: "  # separates a failed lease's reason from its run record in coding_jobs.error
 
+ADAPTER_TIMEOUT_SECONDS = 1080  # the wall the hub used before it knew the profile
+ADAPTER_SLACK_SECONDS = 120  # the hub must outlive the step it is waiting on, not race it
+ADAPTER_TIMEOUT_BOUNDS = (60, 46800)
+
+
+def adapter_timeout(profile):
+    """The hub's request timeout for one coding call: the step's own budget plus slack.
+
+    The runner stops the step at job_seconds, so a hub that gave up sooner would report a live run as
+    "Adapter connection failed" while the worker was healthy. scripts/dev.py writes this into the
+    hermes-coding registry entry and the replay guard below waits the same length."""
+    budget = profile.get("job_seconds") or int(profile.get("agent_seconds") or 2700) + 600
+    seconds = int(budget) + ADAPTER_SLACK_SECONDS
+    return max(ADAPTER_TIMEOUT_BOUNDS[0], min(ADAPTER_TIMEOUT_BOUNDS[1], seconds))
+
 
 class CodingJobs:
     """Claim one model invocation per lease, including after a shim restart."""
-    def __init__(self, database):
+    def __init__(self, database, unresolved_after=ADAPTER_TIMEOUT_SECONDS):
         self.database = database
+        self.unresolved_after = max(1, int(unresolved_after))
         with closing(sqlite3.connect(database)) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS coding_jobs
                 (lease TEXT PRIMARY KEY, request TEXT NOT NULL, started INTEGER NOT NULL,
@@ -57,7 +73,7 @@ class CodingJobs:
                         raise CodingError("Lease was already used for a different request")
                     if receipt is not None:
                         return json.loads(receipt)
-                    if error is not None or time.time() - started >= 1080:
+                    if error is not None or time.time() - started >= self.unresolved_after:
                         # Replays report the reason alone; the run record (timing, last output) follows it.
                         raise CodingError((error or "").split(RECORD, 1)[0] or "Previous execution is unresolved; inspect the run")
                     time.sleep(1)

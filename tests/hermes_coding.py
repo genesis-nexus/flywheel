@@ -3,12 +3,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Event
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -462,6 +465,45 @@ class CodingTests(unittest.TestCase):
         self.assertFalse(missing["tests_passed"])
         self.assertIn("exit 127",missing["body"])
         self.assertEqual((self.repo/"value").read_text(),"before\n")
+
+
+class AdapterTimeoutTests(unittest.TestCase):
+    """The hub waits longer than the step it is waiting on, or a live run reads as a dead one."""
+
+    def test_the_timeout_follows_the_profile_budget(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 2700, "job_seconds": 3300}), 3420)
+
+    def test_a_small_profile_keeps_a_usable_floor(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 60, "job_seconds": 90}), 210)
+
+    def test_a_missing_job_budget_falls_back_to_the_agent_budget(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 1200}), 1920)
+        self.assertEqual(adapter_timeout({}), 3420)
+
+    def test_an_absurd_budget_is_clamped(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"job_seconds": 10**9}), 46800)
+
+    def test_a_replay_waits_the_configured_length_not_the_old_wall(self):
+        from runner.hermes_coding import CodingJobs, CodingError
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "jobs.sqlite"
+            key = hashlib.sha256(b"lease").hexdigest()
+            job = {"lease_id": key, "instruction": "one"}
+            started = int(time.time()) - 2000
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE coding_jobs (lease TEXT PRIMARY KEY, request TEXT NOT NULL, "
+                           "started INTEGER NOT NULL, receipt TEXT, error TEXT)")
+                db.execute("INSERT INTO coding_jobs (lease,request,started) VALUES (?,?,?)",
+                           (key, hashlib.sha256(json.dumps(job, sort_keys=True).encode()).hexdigest(), started))
+            with self.assertRaises(CodingError):
+                CodingJobs(path).execute(key, job, lambda: {})
+            with patch("runner.hermes_coding.time.sleep", side_effect=AssertionError("still waiting")):
+                with self.assertRaises(AssertionError):
+                    CodingJobs(path, unresolved_after=3600).execute(key, job, lambda: {})
 
 
 if __name__ == "__main__":

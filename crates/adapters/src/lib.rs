@@ -31,6 +31,8 @@ pub enum Adapter {
         endpoint: String,
         key_env: Option<String>,
         charge_cents: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_seconds: Option<u64>,
     },
     Http {
         endpoint: String,
@@ -56,6 +58,39 @@ impl Adapter {
     }
 }
 pub type Registry = BTreeMap<String, Adapter>;
+
+/// The legacy wall for one coding request. A launcher that knows the coding profile configures a
+/// longer one; this stays the fallback so a registry written before the field existed behaves the same.
+pub const CODING_TIMEOUT_SECONDS: u64 = 1080;
+/// A configured coding timeout outside these bounds is a mistake in the profile, not a request.
+pub const CODING_TIMEOUT_BOUNDS: (u64, u64) = (60, 46_800);
+
+/// Apply the adapter's own wall to a request. Kept separate from the request builder so a test can
+/// assert the timeout that actually reaches the wire, not only the number the profile produced.
+pub fn with_adapter_timeout(
+    request: reqwest::RequestBuilder,
+    adapter: &Adapter,
+) -> reqwest::RequestBuilder {
+    match adapter_timeout(adapter) {
+        Some(seconds) => request.timeout(Duration::from_secs(seconds)),
+        None => request,
+    }
+}
+
+/// The request timeout for one adapter call. Only a coding adapter has one of its own: it waits on a
+/// whole step (agent, then verifier) and the runner, not the HTTP client, owns the real budget.
+pub fn adapter_timeout(adapter: &Adapter) -> Option<u64> {
+    match adapter {
+        Adapter::HermesCoding {
+            timeout_seconds, ..
+        } => Some(
+            timeout_seconds
+                .unwrap_or(CODING_TIMEOUT_SECONDS)
+                .clamp(CODING_TIMEOUT_BOUNDS.0, CODING_TIMEOUT_BOUNDS.1),
+        ),
+        _ => None,
+    }
+}
 
 pub fn endpoint(s: &str) -> Result<Url> {
     let url = Url::parse(s)?;
@@ -191,9 +226,7 @@ where
                 .post(url)
                 .header("Idempotency-Key", request_id)
                 .json(&payload);
-            if matches!(adapter, Adapter::HermesCoding { .. }) {
-                request = request.timeout(Duration::from_secs(1080));
-            }
+            request = with_adapter_timeout(request, adapter);
             if let Some(name) = key_env {
                 request = request
                     .bearer_auth(std::env::var(name).context("Adapter credential is missing")?);
@@ -377,5 +410,68 @@ mod repository_tests {
         a.url = Some("https://github.com.example.org/acme/widgets/pull/7".into());
         assert_eq!(artifact_repository(&a), (None, None));
         assert!(!valid_repository("acme/.."));
+    }
+
+    fn coding(timeout_seconds: Option<u64>) -> Adapter {
+        Adapter::HermesCoding {
+            endpoint: "http://127.0.0.1:7410/hermes-coding".into(),
+            key_env: Some("FLYWHEEL_SHIM_TOKEN".into()),
+            charge_cents: 10,
+            timeout_seconds,
+        }
+    }
+
+    #[test]
+    fn the_configured_timeout_reaches_the_request() {
+        let request = with_adapter_timeout(
+            client().expect("client").post("http://127.0.0.1:7410/x"),
+            &coding(Some(3420)),
+        )
+        .build()
+        .expect("request");
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(3420)));
+        let plain = with_adapter_timeout(
+            client().expect("client").post("http://127.0.0.1:7410/x"),
+            &Adapter::Demo,
+        )
+        .build()
+        .expect("request");
+        assert_eq!(plain.timeout(), None);
+    }
+
+    #[test]
+    fn a_configured_coding_timeout_is_the_request_timeout() {
+        assert_eq!(adapter_timeout(&coding(Some(3420))), Some(3420));
+    }
+
+    #[test]
+    fn a_coding_timeout_outside_the_bounds_is_clamped() {
+        assert_eq!(adapter_timeout(&coding(Some(1))), Some(60));
+        assert_eq!(adapter_timeout(&coding(Some(10_000_000))), Some(46_800));
+    }
+
+    #[test]
+    fn an_unconfigured_coding_adapter_keeps_the_legacy_wall() {
+        assert_eq!(adapter_timeout(&coding(None)), Some(1080));
+    }
+
+    #[test]
+    fn other_adapters_keep_the_client_timeout() {
+        assert_eq!(adapter_timeout(&Adapter::Demo), None);
+    }
+
+    #[test]
+    fn the_timeout_survives_a_registry_round_trip_and_an_older_entry_still_loads() {
+        let mut value = json!({"type":"hermes_coding","endpoint":"http://127.0.0.1:7410/hermes-coding",
+            "key_env":"FLYWHEEL_SHIM_TOKEN","charge_cents":10,"timeout_seconds":3420});
+        let adapter: Adapter = serde_json::from_value(value.clone()).expect("registry entry");
+        assert_eq!(adapter_timeout(&adapter), Some(3420));
+        assert_eq!(serde_json::to_value(&adapter).expect("serialize"), value);
+        value
+            .as_object_mut()
+            .expect("object")
+            .remove("timeout_seconds");
+        let adapter: Adapter = serde_json::from_value(value).expect("legacy entry");
+        assert_eq!(adapter_timeout(&adapter), Some(1080));
     }
 }
