@@ -80,6 +80,13 @@ class Extensions(unittest.TestCase):
         with db(self.path) as c:
             c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)",("run-one","dev","rev","central","running",int(time.time()),0,json.dumps(run)))
 
+    def test_file_only_profile_still_loads_observer(self):
+        self.start()
+        with execution_context(self.path, self.job, {"toolsets": "file"}) as profile:
+            self.assertEqual(profile["toolsets"], "file")
+            config = json.loads((Path(profile["bundle"]) / "config.yaml").read_text())
+            self.assertEqual(config["plugins"]["enabled"], ["flywheel-observer"])
+
     def test_three_packages_pin_once_across_edits_and_restarts(self):
         skill=self.select(self.spec)
         self.select(dict(self.spec,kind="mcp",entry="server.py"),self.admin)

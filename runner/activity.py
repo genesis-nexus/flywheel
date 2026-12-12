@@ -44,7 +44,8 @@ def execution_context(path,job,profile):
     with tempfile.TemporaryDirectory(prefix="flywheel-extensions-") as tmp:
         root = Path(tmp)/"bundle"
         plugins = ["flywheel-observer"]
-        tools = ["file","skills"]
+        # Allow a clean canary profile to exercise file tools without the default skills toolset.
+        tools = ["file"] if profile.get("toolsets") == "file" else ["file", "skills"]
         servers = {}
         for folder in ("plugins/flywheel-observer","skills","mcp"):
             (root/folder).mkdir(parents=True)

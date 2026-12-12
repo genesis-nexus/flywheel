@@ -144,8 +144,11 @@ def command(profile):
         spec["argv"] = list(ACP_COMMANDS[profile["agent"]])
         spec.update(driver="acp", stdin=None)
         spec["files"] = {**(spec.get("files") or {}), **ACP_FILES.get(profile["agent"], dict)()}
-        if profile["agent"] == "hermes":
+    if profile["agent"] == HERMES:
+        if profile.get("driver") == "acp" or "bundle" in profile:
             spec["env"] = {**(spec.get("env") or {}), "HERMES_HOME": "{home}/hermes"}
+        if "bundle" in profile:
+            spec["hermes_observer"] = True
     spec.update(model=profile["model"], timeout=profile["harness_timeout_seconds"])
     if "subscription" in profile:
         mode = "subscription"

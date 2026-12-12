@@ -440,6 +440,35 @@ class AcpAdapterTests(unittest.TestCase):
         self.assertTrue(harnesses.uses_guest(self.profile("hermes", "acp")))
         self.assertNotIn("driver", json.loads(harnesses.command(self.profile("pi", "native"))[1][-1]))
 
+    def test_bundled_hermes_guest_enables_observer_without_changing_acp_config(self):
+        from runner.harness_guest import install_hermes_observer
+
+        for driver in ("native", "acp"):
+            with self.subTest(driver=driver), tempfile.TemporaryDirectory() as tmp:
+                profile = self.profile("hermes", driver, metered=True, bundle="/host/bundle", toolsets="file")
+                spec = json.loads(harnesses.command(profile)[1][-1])
+                self.assertTrue(spec["hermes_observer"])
+                self.assertEqual(spec["env"]["HERMES_HOME"], "{home}/hermes")
+                self.assertNotIn("/host/bundle", json.dumps(spec))
+                unbundled = json.loads(harnesses.command(self.profile("hermes", driver, metered=True))[1][-1])
+                self.assertNotIn("hermes_observer", unbundled)
+                root = Path(tmp)
+                home = root / "hermes"
+                bundle = root / "bundle"
+                plugin = bundle / "plugins" / "flywheel-observer"
+                plugin.mkdir(parents=True)
+                config_path = home / "config.yaml"
+                config = {}
+                if driver == "acp":
+                    home.mkdir()
+                    config = json.loads(spec["files"]["{home}/hermes/config.yaml"])
+                    self.assertEqual(config["platform_toolsets"], {"acp": ["file"]})
+                    config_path.write_text(json.dumps(config))
+                install_hermes_observer(home, bundle)
+                self.assertEqual((home / "plugins" / "flywheel-observer").resolve(), plugin)
+                self.assertEqual(json.loads(config_path.read_text()),
+                                 {**config, "plugins": {"enabled": ["flywheel-observer"]}})
+
     def test_acp_validation(self):
         for name in ("mini-swe-agent", "freehand"):
             with self.assertRaisesRegex(CodingError, "No ACP command"):
