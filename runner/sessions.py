@@ -114,6 +114,16 @@ class WorkerSession:
         return evidence_id(candidate)
 
 
+    def fail(self, reason, record):
+        # No lease check: a run that stopped on its lease still records why, for its own attempt only.
+        open_phase = next((p["phase"] for p in reversed(record["phases"]) if "ended" not in p), None)
+        message = f"Stopped{' during ' + open_phase if open_phase else ''}: {reason}"
+        if record["last_output"]:
+            message += "\nLast output:\n" + record["last_output"]
+        with db(self.path) as c:
+            event(c,self.rid,self.attempt,"phase",message)
+
+
 def followup(path, rid, user, attempt, text):
     if not isinstance(text,str) or not text.strip() or len(text.encode()) > 2000:
         raise ValueError("Enter a follow-up of 1 to 2,000 bytes")
