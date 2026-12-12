@@ -77,8 +77,32 @@ pub fn with_adapter_timeout(
     }
 }
 
+/// A configured coding timeout outside the bounds is a configuration error. The clamp in
+/// `adapter_timeout` stays as a last-resort guard, but a registry that asks for an impossible
+/// timeout is refused at startup instead of being silently given a different one.
+pub fn validate_adapter_timeout(adapter: &Adapter) -> Result<()> {
+    if let Adapter::HermesCoding {
+        timeout_seconds: Some(seconds),
+        ..
+    } = adapter
+    {
+        ensure!(
+            (CODING_TIMEOUT_BOUNDS.0..=CODING_TIMEOUT_BOUNDS.1).contains(seconds),
+            "Set the coding timeout between {} and {} seconds",
+            CODING_TIMEOUT_BOUNDS.0,
+            CODING_TIMEOUT_BOUNDS.1
+        );
+    }
+    Ok(())
+}
+
 /// The request timeout for one adapter call. Only a coding adapter has one of its own: it waits on a
 /// whole step (agent, then verifier) and the runner, not the HTTP client, owns the real budget.
+///
+/// The ladder is `agent_seconds` < `job_seconds` < this wall: the lease renews while the worker
+/// beats, the runner stops the step at `job_seconds`, and the hub gives up last. The launcher
+/// derives this from the profile's `job_seconds` for that reason; using `agent_seconds` would put
+/// the hub ahead of the verifier again.
 pub fn adapter_timeout(adapter: &Adapter) -> Option<u64> {
     match adapter {
         Adapter::HermesCoding {
@@ -448,6 +472,16 @@ mod repository_tests {
     fn a_coding_timeout_outside_the_bounds_is_clamped() {
         assert_eq!(adapter_timeout(&coding(Some(1))), Some(60));
         assert_eq!(adapter_timeout(&coding(Some(10_000_000))), Some(46_800));
+    }
+
+    #[test]
+    fn an_impossible_coding_timeout_is_refused_instead_of_clamped() {
+        assert!(validate_adapter_timeout(&coding(Some(3420))).is_ok());
+        assert!(validate_adapter_timeout(&coding(None)).is_ok());
+        assert!(validate_adapter_timeout(&Adapter::Demo).is_ok());
+        assert!(validate_adapter_timeout(&coding(Some(0))).is_err());
+        assert!(validate_adapter_timeout(&coding(Some(59))).is_err());
+        assert!(validate_adapter_timeout(&coding(Some(46_801))).is_err());
     }
 
     #[test]
