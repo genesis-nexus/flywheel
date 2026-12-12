@@ -201,9 +201,28 @@ pub struct Event {
 pub struct Lease {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renew_until: Option<u64>,
+    // The trusted coding worker uses claim time to pin its profile's deadline once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     pub id: String,
     pub expires_at: u64,
     pub reserved_cents: u32,
+}
+impl Lease {
+    fn expiry_reason(&self) -> Option<String> {
+        let seconds = self.agent_seconds?;
+        let limit = if self.renew_until.is_some_and(|end| end <= self.expires_at) {
+            format!("agent_seconds={seconds}")
+        } else {
+            "120-second lease heartbeat".into()
+        };
+        let account = self.account.as_deref().unwrap_or("unpooled");
+        Some(format!("Coding run lease expired (account: {account}, limit: {limit})"))
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
@@ -432,7 +451,12 @@ impl Run {
             ceiling_cents: *ceiling_cents,
         };
         self.lease = Some(Lease {
+            // The coding profile lives on the trusted worker, not the hub. Keep
+            // the legacy ceiling until that worker pins its deadline in the store.
             renew_until: Some(now + 1200),
+            claimed_at: (adapter == "hermes-coding").then_some(now),
+            agent_seconds: None,
+            account: None,
             id: lease_id,
             expires_at: now + 120,
             reserved_cents: *ceiling_cents,
@@ -456,7 +480,12 @@ impl Run {
         if let Some(lease) = self.lease.take() {
             self.spent_cents += lease.reserved_cents;
             self.status = Status::Failed;
-            self.event(now, "runner", reason);
+            let expiry = if now >= lease.expires_at {
+                lease.expiry_reason()
+            } else {
+                None
+            };
+            self.event(now, "runner", expiry.as_deref().unwrap_or(reason));
         }
     }
     pub fn complete(
@@ -563,6 +592,58 @@ impl Run {
             Decision::Reject => self.status = Status::Rejected,
             Decision::Revise => self.revise(now, note),
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coding_lease_keeps_the_worker_deadline_and_reports_its_expiry() -> Result<()> {
+        let mut run = Run::new(
+            Workflow {
+                memory: false,
+                name: "Coding".into(),
+                description: String::new(),
+                steps: vec![Step::Agent {
+                    name: "Edit".into(),
+                    adapter: "hermes-coding".into(),
+                    instruction: "Apply the change".into(),
+                    prompt: None,
+                    skills: vec![],
+                    ceiling_cents: 3,
+                }],
+                rework_from: 0,
+                max_attempts: 1,
+                budget_cents: 3,
+            },
+            "owner".into(),
+            "reviewer".into(),
+            "central".into(),
+            "Fix a problem".into(),
+            10,
+        )?;
+        let job = run.claim(20, 3).unwrap();
+        let lease = run.lease.as_mut().unwrap();
+        // The trusted Python worker pins this metadata in the shared store.
+        lease.renew_until = Some(lease.claimed_at.unwrap() + 2700);
+        lease.agent_seconds = Some(2700);
+        lease.account = Some("a1".into());
+        for now in (50..2720).step_by(30) {
+            run.renew(now, &job.lease_id)?;
+        }
+        assert_eq!(run.lease.as_ref().unwrap().expires_at, 2720);
+        assert!(run.renew(2720, &job.lease_id).is_err());
+        assert!(run.complete(2720, &job.lease_id, Err("late".into())).is_err());
+        run.fail_lease(2720, "Lease expired");
+        assert_eq!(run.status, Status::Failed);
+        assert_eq!(run.spent_cents, 3);
+        assert_eq!(
+            run.events.last().unwrap().message,
+            "Coding run lease expired (account: a1, limit: agent_seconds=2700)"
+        );
         Ok(())
     }
 }
