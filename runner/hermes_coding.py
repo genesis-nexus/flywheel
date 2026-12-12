@@ -13,6 +13,7 @@ from threading import Event, Thread
 from urllib.parse import urlsplit
 import uuid
 
+from . import lessons
 from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 
 PATCH_LIMIT = 24_000
@@ -645,6 +646,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 entry, args = hermes_command(profile, [])
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
+            # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
+            extra += lessons.mount(profile)
             harness = None
             warned = False
             started = time.monotonic()
@@ -652,6 +655,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             while True:
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
+                pointer = lessons.pointer(profile)
+                if pointer:
+                    context["instruction"] = job["instruction"] + "\n\n" + pointer
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
                 warned = bool(warning)
                 remaining = agent_deadline - time.monotonic()

@@ -66,6 +66,43 @@ Subscriptions validates the object; the runner uses it for single-account or poo
 | `subscription.cooldown_minutes` | Number | `45` with a pool | Subscriptions rejects values outside 0–1440 inclusive or use without `accounts`. The account pool and subscription transport use it when resting a rate-limited account. |
 | `subscription.max_wait_minutes` | Number | `8` with a pool | Subscriptions rejects values outside 0–1440 inclusive or use without `accounts`. The runner caps the actual wait at 10 minutes and fails the run if no account becomes available in time. |
 
+## Per-repository lessons
+
+A repository can carry lessons from earlier runs: what was adopted or rejected, the attempts that
+show it, and the change itself. A run reads them; nothing a run does can write them.
+
+The library lives under the same per-repository state directory the memory store uses:
+
+| Path | What it is |
+| --- | --- |
+| `.hermes-memory/<owner>__<name>/lessons/INDEX.md` | The map: one row per entry, newest first, inside an 8,192-byte cap |
+| `.../lessons/entries/<task>/EXPERIENCE.md` | Verdict, confidence, cue, lesson, and the attempts behind it |
+| `.../lessons/entries/<task>/change/` | The adopted change, file by file |
+
+When the library has entries, the runner mounts it read-only at `/opt/flywheel-lessons` and adds one
+line to the step instruction pointing at `INDEX.md`. Retrieval is directory scoping plus an agent
+opening what looks relevant: there is no vector store, no embedding call and no API cost.
+
+Admission is structural, not prose. `runner/lessons.py` refuses an entry unless:
+
+- `verdict` is `adopted` or `rejected`, and `confidence` is `low`, `medium` or `high`;
+- `evidence` names at least two attempts as `<run>#<attempt>`, and at least one passed while another failed — a lesson is a behavioural contrast, not one trajectory read by a model that already knows the answer;
+- the cue names a situation in at least two words, and the lesson is one paragraph of at most 600 characters;
+- the change holds at most 32 files and 65,536 bytes, with no path outside the entry;
+- the entry carries no verifier output (`verifier_exit`, `patch_verified`, `pass_rate` and similar) in its name or its text, and no answer-key path when the caller declares one.
+
+Caps refuse rather than truncate. The library holds 64 entries: the next one is refused with the
+instruction to forget an entry first. `INDEX.md` drops its oldest rows when it would pass 8,192 bytes
+and says how many it left out.
+
+Entries are written by the host, not by a run: `Library.add` is the only writer, and the approval or
+review path that calls it is a follow-up. `choice_prompt` renders candidates under seeded anonymous
+ids, so a comparison cannot tell which harness produced which, and refuses evaluation vocabulary in
+the prompt it builds.
+
+The design follows google-research/harness2 (Apache 2.0); see NOTICE for what is theirs and what is
+Flywheel's.
+
 ## GitHub publisher file
 
 The separate `--github-publisher PROFILE` JSON file configures draft PR publication. [`runner/publisher.py`](../runner/publisher.py) loads it and always takes `repository` from the coding profile, overriding any `repository` in the publisher file. The launcher passes `base_branch` to the worker so it can be recorded in the verified candidate. See [operator-managed publisher setup](Integrations.md#operator-managed-publisher-profiles) for GitHub permissions and webhook setup.
