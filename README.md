@@ -1,10 +1,39 @@
 # Flywheel
 
-Run an agent workflow, inspect the evidence it produced, and give a named reviewer the final say. Flywheel’s local and central consoles share one run history, so a reviewer can request a change and see exactly what happened on the next attempt.
+**Agent workflows you can audit.** Flywheel runs a coding agent against a scoped brief, records the evidence the run produced, and gives a named reviewer the final say. Publishing is the last step and you decide what it does: today it stops at a draft pull request and the merge stays with the reviewer.
+
+[![Check](https://github.com/genesis-nexus/flywheel/actions/workflows/check.yml/badge.svg?branch=release/2)](https://github.com/genesis-nexus/flywheel/actions/workflows/check.yml)
+[![Release](https://img.shields.io/github/v/release/genesis-nexus/flywheel)](https://github.com/genesis-nexus/flywheel/releases/latest)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
+  <img src="docs/images/hero-light.png" alt="Flywheel wordmark above a flywheel diagram labelled intake, build, verify and publish">
+</picture>
+
+## What it does
+
+- **One brief, one patch, one verifier.** A run takes a scoped brief, the worker produces a candidate patch, and an independent check decides whether it passes. That check includes a rubric over scope, cited numbers and size, and a miss blocks publish rather than warning. A patch that hits its time or step limit still gets checked; it never counts as a pass.
+- **A named reviewer decides.** The reviewer reads the candidate diff and the verification output, then approves or asks for changes. The next attempt keeps the earlier evidence, so a revision can be compared with what it replaced.
+- **Local and central consoles share one run history.** Follow a run on your machine, review it from the central console, and keep both after a restart.
+- **It runs on your own machine, with your own accounts.** The hub, the worker and the consoles are self-hosted, and the coding agent can use a model connection you already pay for. See [model subscriptions](desktop/subscriptions/README.md).
+- **It can build itself.** With the self-build loop, a work item labelled `flywheel-ready` becomes a reviewed brief, a verified patch and a published change. See [the self-build guide](docs/Self-Build.md).
+
+## How a run works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/how-a-run-works-dark.png">
+  <img src="docs/images/how-a-run-works.png" alt="Six steps from a work item to a published change: work item, brief, run, verify, review, publish, with reviewer feedback looping back as a new attempt">
+</picture>
+
+1. **Brief.** Work arrives from whatever intake you connect: a tracker, a ticket queue or a file you upload. Flywheel asks for a build brief that names one change, its acceptance criteria and the files in scope.
+2. **Patch.** A coding agent works in a pinned checkout inside a container and returns one candidate patch.
+3. **Verify.** An independent check runs against the reconstructed patch, outside the agent's container.
+4. **Review.** The assigned reviewer sees the diff and the check result, then approves or requests changes.
+5. **Publish.** An approved candidate leaves the run however your publish step is set. Today that is a draft pull request, and the merge is the reviewer's job.
 
 ## Start Flywheel
 
-Install Python 3.9 or later. Download a native archive for your platform if one is listed, extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler. [Download Flywheel 0.1.0](https://github.com/genesis-nexus/flywheel/releases/tag/v0.1.0)
+Install Python 3.9 or later. Download a native archive for your platform from [the latest release](https://github.com/genesis-nexus/flywheel/releases/latest), extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler.
 
 | Platform | Start command |
 | --- | --- |
@@ -57,6 +86,15 @@ Press **Ctrl+C** to stop. Restart from the same folder to resume with your crede
 
 Choose **Hermes pull request review → Connect pull requests** and select the repository, ready label and reviewer. Each review is tied to the captured PR revision. [Pull request review setup](docs/Integrations.md#review-an-incoming-pull-request)
 
+## Run Flywheel on Flywheel
+
+The repository uses its own loop for small, well-scoped changes to Flywheel itself. A human reviews the brief, an independent verifier checks the patch, and a human decides whether to publish it. [Self-build guide](docs/Self-Build.md)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/self-build-loop-dark.png">
+  <img src="docs/images/self-build-loop.png" alt="The self-build loop: a labelled work item becomes a Flywheel run, a verified patch, a publish step, and a human review and merge decision">
+</picture>
+
 ## Go further
 
 | I want to… | Guide |
@@ -64,9 +102,26 @@ Choose **Hermes pull request review → Connect pull requests** and select the r
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
 | Track work from Jira, GitHub or uploaded files by workflow or repository | [Work intake board and sources](docs/Work-Intake-Setup.md) |
-| Run or pause Flywheel’s own issue-to-draft-PR loop | [Self-build guide](docs/Self-Build.md) |
-| Take a corporate Jira defect through to a reviewed draft PR | [Corporate pilot](examples/corporate-build/README.md) |
+| Run or pause Flywheel's own self-build loop | [Self-build guide](docs/Self-Build.md) |
+| Take a corporate Jira defect through to a reviewed change | [Corporate pilot](examples/corporate-build/README.md) |
 | Configure federated sign-in, repository policy and independent approvals for Hermes | [Private organization setup](docs/Integrations.md#corporate-pilot-on-a-private-worker) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
 | Give an agent scoped file search and optional SQLite relationship lookup at a pinned commit | [Repository tools and SQLite lookup](runtime/native-build/README.md#adaptive-repository-tools-for-a-private-patch-broker) |
 | Set Fargate task limits and reconcile reported usage | [Capacity and accounting](infra/fargate/Capacity.md) |
+| Build a release archive for your platform | [Building a release](docs/Release.md) |
+
+## Status
+
+Flywheel is at its first public release. The core loop is stable: intake, brief, worker patch, independent verifier, reviewer decision, publish. Two parts are off by default and documented as such: [workflow memory](docs/Workflow-Memory.md) needs a Postgres with pgvector and an embeddings provider, and [ACP](docs/Integrations.md) is opt-in behind the native coding path. Work in progress is tracked in the issue list.
+
+## Security
+
+Please do not open a public issue for a vulnerability. [SECURITY.md](SECURITY.md) explains how to report one privately.
+
+## Contributing
+
+Issues and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers the development setup, the test commands and what a good patch looks like.
+
+## License
+
+[LICENSE](LICENSE)
