@@ -1,0 +1,5 @@
+{
+  "id": "publisher-usage-rows",
+  "title": "Don't let one bad telemetry row block publishing a draft PR",
+  "instruction": "When a reviewer approves a verified patch, runner/publisher.py opens the draft PR. Its body reports the model's token usage, read from the response rows that the hermes_activity telemetry table holds for the approved attempt. That telemetry is best-effort. A row's payload can be truncated or otherwise not valid JSON, or it can be valid JSON that is not an object (null, a list, a number). Any such row currently makes publishing fail with an exception, so one bad telemetry row stops the approved PR from being opened.\n\nAcceptance criteria:\n- Response rows whose payload is not a JSON object are ignored when usage is gathered, and publishing goes ahead.\n- Valid rows are counted exactly as today: same fields, same rules for which counts are accepted, and still only the approved attempt's response rows.\n- Nothing else about publishing changes. Standard library only."
+}
