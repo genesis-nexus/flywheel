@@ -4,6 +4,38 @@ const path = require('node:path');
 const {randomUUID, randomBytes, timingSafeEqual} = require('node:crypto');
 
 const LIMIT = 2 * 1024 * 1024;
+const USAGE_LIMIT = 1024 * 1024;
+const USAGE_FILE = 'usage.jsonl';
+const usageWrites = new Map();
+const tokenCount = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
+
+function recordUsage(file, provider, account, model, status, usage) {
+  // Only these fields go to disk, never the reply, error, request or headers.
+  const line = JSON.stringify({ts:new Date().toISOString(), provider, account, model, status,
+    prompt_tokens:tokenCount(usage?.prompt_tokens), completion_tokens:tokenCount(usage?.completion_tokens),
+    total_tokens:tokenCount(usage?.total_tokens), cached_tokens:tokenCount(usage?.prompt_tokens_details?.cached_tokens)}) + '\n';
+  const bytes = Buffer.byteLength(line);
+  if (bytes > USAGE_LIMIT) return;
+  const {O_APPEND, O_CREAT, O_WRONLY, O_NOFOLLOW, O_NONBLOCK} = fs.constants;
+  const flags = O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK;
+  // Multiple in-flight requests (or connections in this process) share the rotation check.
+  const write = (usageWrites.get(file) || Promise.resolve()).then(async () => {
+    const handle = await fs.open(file, flags, 0o600);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile()) return;
+      if (process.platform !== 'win32' && (info.mode & 0o777) !== 0o600) await handle.chmod(0o600);
+      if (info.size + bytes <= USAGE_LIMIT) {
+        await handle.appendFile(line);
+        return;
+      }
+    } finally { await handle.close(); }
+    await fs.rename(file, file + '.1');
+    await fs.appendFile(file, line, {mode:0o600, flag:flags});
+  }).catch(() => { /* Metering must not change the result of a subscription request. */ });
+  usageWrites.set(file, write);
+  return write.finally(() => { if (usageWrites.get(file) === write) usageWrites.delete(file); });
+}
 
 function messageText(value) {
   if (value == null) return '';
@@ -48,7 +80,7 @@ function respond(res, model, stream, {usage, ...message}, includeUsage) {
   res.end('data: [DONE]\n\n');
 }
 
-async function listen(directory, provider, model, complete) {
+async function listen(directory, provider, model, complete, account = null) {
   await fs.mkdir(directory, {recursive:true,mode:0o700});
   const info = await fs.lstat(directory);
   if (!info.isDirectory() || (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077))))
@@ -56,23 +88,34 @@ async function listen(directory, provider, model, complete) {
   const token = randomBytes(32).toString('hex');
   const auth = Buffer.from('Bearer ' + token);
   const active = new Set();
+  const usageFile = path.resolve(directory, USAGE_FILE);
   let finishClosing;
   const server = http.createServer(async (req, res) => {
+    const completionRoute = req.method === 'POST' && req.url === '/' + provider + '/v1/chat/completions';
+    let logged = false;
+    const meter = async (status, usage) => {
+      if (!completionRoute || logged) return;
+      logged = true;
+      await recordUsage(usageFile, provider, account, model, status, usage);
+    };
     const reply = (status, message) => {
       if (res.destroyed) return;
       res.writeHead(status, {'Content-Type':'application/json'});
       res.end(JSON.stringify({error:{message}}));
     };
+    const meteredReply = async (status, message) => {
+      await meter(status);
+      reply(status, message);
+    };
     const supplied = Buffer.from(req.headers.authorization || '');
     if (req.headers.origin || supplied.length !== auth.length || !timingSafeEqual(supplied,auth))
-      return reply(401,'The desktop connection is private');
+      return meteredReply(401,'The desktop connection is private');
     if (req.method === 'GET' && req.url === '/' + provider + '/status') {
       res.writeHead(200, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
       return res.end(JSON.stringify({model}));
     }
-    if (req.method !== 'POST' || req.url !== '/' + provider + '/v1/chat/completions')
-      return reply(404, 'Unknown subscription route');
-    if (active.size >= 4) return reply(429, 'This desktop connection is busy');
+    if (!completionRoute) return reply(404, 'Unknown subscription route');
+    if (active.size >= 4) return meteredReply(429, 'This desktop connection is busy');
     const controller = new AbortController();
     active.add(controller);
     const timer = setTimeout(() => controller.abort(), 150000);
@@ -91,13 +134,14 @@ async function listen(directory, provider, model, complete) {
         validate(body, model);
       } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
       const message = await complete(body, controller.signal);
+      await meter(200, message.usage);
       if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true);
     } catch (err) {
       // Pass the provider's real HTTP status through; 502 only when the error carries none.
       const status = err?.status ?? err?.response?.status;
       const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
       const kind = [err?.code, err?.name].filter(v => typeof v === 'string' && v).join('/') || 'Error';
-      reply(code, 'Subscription request failed (provider ' + (code === status ? 'status ' + status : 'error, no status') +
+      await meteredReply(code, 'Subscription request failed (provider ' + (code === status ? 'status ' + status : 'error, no status') +
         ', ' + kind + '). Check sign-in, selected model and plan allowance.');
     } finally {
       clearTimeout(timer);

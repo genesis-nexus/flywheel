@@ -210,6 +210,105 @@ test('ChatGPT usage reaches regular and opted-in streaming completions', async (
   } finally {await server?.stop();await fs.rm(dir,{recursive:true,force:true});}
 });
 
+test('subscription usage logs and reports only metering fields, with one private rotation', async () => {
+  const {execFileSync} = require('node:child_process');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-meter-'));
+  const report = (...args) => execFileSync(process.execPath, [require.resolve('../desktop/subscriptions/headless'), 'usage', ...args],
+    {env:{...process.env, FLYWHEEL_SUBSCRIPTIONS_DIR:root}, encoding:'utf8'});
+  const dir = path.join(root, 'accounts', 'a1');
+  const file = path.join(dir, 'usage.jsonl');
+  const fake = 'fake-credential-never-in-usage';
+  let server;
+  async function postTo(directory, provider, extra) {
+    const {token, port} = JSON.parse(await fs.readFile(path.join(directory, provider + '.json')));
+    return fetch('http://127.0.0.1:' + port + '/' + provider + '/v1/chat/completions', {method:'POST',
+      headers:{Authorization:'Bearer ' + token, 'X-Fixture':fake},
+      body:JSON.stringify({...body, messages:[{role:'user',content:fake}], ...extra})});
+  }
+  try {
+    assert.equal(report(), '');
+    assert.equal(JSON.parse(report('a1')).all_time.requests, 0);
+    await fs.mkdir(dir, {recursive:true, mode:0o700});
+    // An invalid credential file and a live lock would break any sign-in/refresh path.
+    await fs.writeFile(path.join(dir, 'credential.json'), fake, {mode:0o600});
+    await fs.writeFile(path.join(dir, 'serve.lock'), String(process.pid), {mode:0o600});
+    const empty = report();
+    assert.ok(!empty.includes(fake), 'credential leaked with no usage logs');
+    assert.equal(JSON.parse(empty).all_time.requests, 0);
+    const counts = {prompt_tokens:12, completion_tokens:3, total_tokens:15, cached_tokens:4};
+    const unknown = Object.fromEntries(Object.keys(counts).map(key => [key, null]));
+    let status;
+    server = await listen(dir, 'chatgpt', 'fixture', async () => {
+      if (status) throw Object.assign(new Error(fake), {status});
+      return {role:'assistant', content:fake, usage:{...counts, prompt_tokens_details:{cached_tokens:4}, credential:fake}};
+    }, 'a1');
+    assert.match(await (await postTo(dir, 'chatgpt', {stream:true})).text(), /\[DONE\]/);
+    for (const [errorStatus, expected] of [[429,429], [401,401], [403,403], [500,500]]) {
+      status = errorStatus;
+      const res = await postTo(dir, 'chatgpt');
+      assert.equal(res.status, expected);
+      await res.text();
+    }
+    const log = await fs.readFile(file, 'utf8');
+    assert.ok(!log.includes(fake), 'credential leaked to usage.jsonl');
+    const rows = log.trimEnd().split('\n').map(JSON.parse);
+    const meta = {account:'a1', provider:'chatgpt', model:'fixture'};
+    assert.deepEqual(rows.map(({ts, ...row}) => row), [
+      {...meta, status:200, ...counts},
+      ...[429,401,403,500].map(status => ({...meta, status, ...unknown}))
+    ]);
+    // Pad to the exact limit without adding synthetic requests; next append replaces the backup.
+    const old = {...rows[1], ts:new Date(Date.now() - 25 * 3600000).toISOString()};
+    const retained = log + JSON.stringify(old) + '\n';
+    await fs.appendFile(file, JSON.stringify(old) + '\n');
+    await fs.truncate(file, 1024 * 1024);
+    await fs.writeFile(file + '.1', 'previous rotation', {mode:0o600});
+    status = 429;
+    const limited = await postTo(dir, 'chatgpt');
+    assert.equal(limited.status, 429);
+    await limited.text();
+    const rotated = await fs.readFile(file + '.1', 'utf8');
+    assert.equal(rotated.length, 1024 * 1024);
+    assert.ok(rotated.startsWith(retained));
+    assert.ok(!rotated.includes(fake), 'credential leaked to usage.jsonl.1');
+    const current = await fs.readFile(file, 'utf8');
+    assert.ok(!current.includes(fake), 'credential leaked to new usage.jsonl');
+    const latest = JSON.parse(current);
+    assert.deepEqual(latest, {ts:latest.ts, ...meta, status:429, ...unknown});
+    if (process.platform !== 'win32') {
+      for (const name of [file, file + '.1']) assert.equal((await fs.stat(name)).mode & 0o777, 0o600);
+    }
+    const output = report('a1');
+    assert.ok(!output.includes(fake), 'credential leaked to usage output');
+    const recent = {requests:5, ...counts, rate_limits:2, last_429:latest.ts, unknown_usage:4};
+    const accountReport = {account:'a1', last_24h:recent, all_time:{...recent, requests:6, rate_limits:3, unknown_usage:5}};
+    assert.deepEqual(JSON.parse(output), accountReport);
+    await server.stop();
+    server = null;
+
+    for (const provider of ['copilot', 'copilot-cli']) {
+      server = await listen(root, provider, 'fixture', async () => ({role:'assistant', content:fake}));
+      assert.equal((await (await postTo(root, provider)).json()).choices[0].message.content, fake);
+      await server.stop();
+      server = null;
+    }
+    const desktopLog = await fs.readFile(path.join(root, 'usage.jsonl'), 'utf8');
+    assert.ok(!desktopLog.includes(fake), 'credential leaked to desktop usage.jsonl');
+    assert.deepEqual(desktopLog.trimEnd().split('\n').map(JSON.parse).map(({ts, ...row}) => row),
+      ['copilot', 'copilot-cli'].map(provider => ({...meta, provider, account:null, status:200, ...unknown})));
+    const desktop = {requests:2, prompt_tokens:0, completion_tokens:0, total_tokens:0, cached_tokens:0,
+      rate_limits:0, last_429:null, unknown_usage:2};
+    const allOutput = report();
+    assert.ok(!allOutput.includes(fake), 'credential leaked to unfiltered usage output');
+    assert.deepEqual(allOutput.trimEnd().split('\n').map(JSON.parse),
+      [accountReport, {account:null, last_24h:desktop, all_time:desktop}]);
+  } finally {
+    await server?.stop();
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
+
 test('Copilot passes tool definitions and results through the public language-model API', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-vscode-copilot-'));
   t.after(() => fs.rm(dir, {recursive:true, force:true}));
