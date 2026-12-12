@@ -279,8 +279,9 @@ def launch(args, parser):
             "key_env": "FLYWHEEL_SHIM_TOKEN",
             "timeout_seconds": adapter_timeout(coding_profile),
         }
-        registry["hermes-pr-review"] = dict(registry["hermes-coding"],type="http",
-            endpoint=f"http://127.0.0.1:{args.adapter_port}/hermes-pr-review")
+        registry["hermes-pr-review"] = dict(
+            {k: v for k, v in registry["hermes-coding"].items() if k != "timeout_seconds"},
+            type="http", endpoint=f"http://127.0.0.1:{args.adapter_port}/hermes-pr-review")
         shim_routes.extend(["hermes-coding","hermes-pr-review"])
     if args.with_browser:
         registry["browser"] = {
