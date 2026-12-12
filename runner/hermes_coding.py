@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import lessons
-from .memory_log import Archive, cover_for
+from .memory_log import Archive, cover_block
 from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 
 PATCH_LIMIT = 24_000
@@ -45,8 +45,10 @@ class TrimFailed(CodingError):
     """Terminal patch-budget failure; switching accounts must not restart it."""
 
 
-MEMORY_DIR = "/tmp/hermes/memories"  # Hermes' memory store: $HERMES_HOME/memories
+MEMORY_DIR = "/tmp/hermes/memories"  # where the agent's buffer is mounted: $HERMES_HOME/memories
 MEMORY_ROOT = ".hermes-memory"  # per-repository directory beside the checkout, kept across runs
+MEMORY_BUFFER = "buffer"  # the one part of it the agent can see or write
+MEMORY_ARCHIVE = "archive"  # host-only: the log, its snapshot and the cover source, never mounted
 MEMORY_INSTRUCTION = (
     "Record durable facts about this repository in memory as you learn them (memory tool, "
     "target 'memory'): commands that work, layout, gotchas. Keep each entry short and do not "
@@ -202,24 +204,39 @@ def validate_profile(value, base_dir, personal=None):
     return p
 
 
+def memory_root(profile):
+    """The per-repository memory directory on the host: private to the operator, never mounted."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "__", profile["repository"]).strip("._-") or "repository"
+    root = Path(profile["checkout"]).parent / MEMORY_ROOT / name
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    return root
+
+
 def memory_home(profile):
-    """The host directory Hermes keeps MEMORY.md and USER.md in, one per repository.
+    """The buffer Hermes keeps MEMORY.md and USER.md in: the one directory the agent can write.
 
     Memory is the only state that survives a run, so it is mounted on its own rather than making
     $HERMES_HOME persistent: skills, plugins and config are rebuilt from the bundle on every run and
-    have no business carrying over. The agent runs as an unprivileged uid, so the leaf is world
-    writable; the parent stays private to the operator."""
-    name = re.sub(r"[^A-Za-z0-9._-]+", "__", profile["repository"]).strip("._-") or "repository"
-    root = Path(profile["checkout"]).parent / MEMORY_ROOT
-    root.mkdir(mode=0o700, exist_ok=True)
-    home = root / name
-    home.mkdir(mode=0o700, exist_ok=True)
+    have no business carrying over. The agent runs as an unprivileged uid, so this leaf is world
+    writable. Everything beside it, including the archive, stays private to the operator and
+    outside the mount, so a run cannot reach the log by any path it knows."""
+    home = memory_root(profile) / MEMORY_BUFFER
+    home.mkdir(mode=0o777, parents=True, exist_ok=True)
     home.chmod(0o777)
     return home
 
 
+def archive_home(profile):
+    """Where the log, its dedupe snapshot and the cover come from. Host state, never mounted."""
+    home = memory_root(profile) / MEMORY_ARCHIVE
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    home.chmod(0o700)
+    return home
+
+
 def memory_mount(profile):
-    """Mount the repository's memory store where Hermes looks for it, when memory is enabled."""
+    """Mount the repository's memory buffer where Hermes looks for it, when memory is enabled."""
     if "memory" not in str(profile.get("toolsets", "")).split(","):
         return []
     return ["--volume", str(memory_home(profile)) + ":" + MEMORY_DIR]
@@ -401,19 +418,40 @@ def _scan_memory(entries, profile):
 
 
 def _archive_memory(profile):
-    """Take what the agent wrote this run into the per-repository archive. Never fails a run."""
+    """Take what the agent wrote this run into the host archive. Never fails a run.
+
+    The buffer is agent-writable, so every entry read from it goes through Hermes' scanner before
+    it can be archived, and if the scan cannot run nothing is archived at all."""
     if "memory" not in str(profile.get("toolsets", "")).split(","):
         return
     try:
-        home = memory_home(profile)
-        archive = Archive(home)
-        pending = archive.pending(home)
+        archive = Archive(archive_home(profile))
+        pending = archive.pending(memory_home(profile))
         rejected = _scan_memory(pending, profile)
         if rejected is None:
             return  # fail closed: never archive what the scanner has not cleared
         archive.append(pending, rejected)
     except (OSError, ValueError, KeyError):
         pass
+
+
+def _cover(profile):
+    """The exact block this run is given, or an empty string when it cannot be validated.
+
+    A summary is a join of earlier entries, so the block is scanned as it will be rendered rather
+    than trusting that each entry was cleared on the way in. A line the scanner refuses is dropped
+    and the caps are applied again without it; if the scan cannot run, nothing is injected."""
+    try:
+        archive = Archive(archive_home(profile))
+        lines = archive.cover_lines()
+        if not lines:
+            return ""
+        rejected = _scan_memory(lines, profile)
+        if rejected is None:
+            return ""
+        return cover_block(archive.cover(skip=frozenset(rejected)))
+    except (OSError, ValueError, KeyError):
+        return ""
 
 
 def coding_artifact(profile, job, session=None, metrics=None):
@@ -977,7 +1015,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             extra += lessons.mount(profile)
             harness = None
             memory = "memory" in str(profile.get("toolsets", "")).split(",")
-            cover = cover_for(memory_home(profile)) if memory else ""
+            cover = _cover(profile) if memory else ""
             warned = False
             started = time.monotonic()
             agent_deadline = started + profile["agent_seconds"]
