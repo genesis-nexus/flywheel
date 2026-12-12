@@ -151,6 +151,7 @@ def admit(c, source, row, text, actor, *, automatic=False):
 
 
 def observe(c, source, records, upload=False, now=None):
+    """Refresh source observations; the service admits queued items afterward."""
     now = int(time.time()) if now is None else now
     spec = json.loads(source["spec"])
     seen = set()
@@ -176,12 +177,5 @@ def observe(c, source, records, upload=False, now=None):
         for old in c.execute("SELECT id,canonical FROM intake_items WHERE source=?",(source["id"],)).fetchall():
             if old["canonical"] not in seen:
                 c.execute("UPDATE intake_items SET state='out of scope' WHERE id=?",(old["id"],))
-    count = 0
-    for row in c.execute("SELECT * FROM intake_items WHERE source=? AND state='queued' ORDER BY rowid",
-                         (source["id"],)).fetchall():
-        if admit(c,source,row,brief(spec,json.loads(row["snapshot"])),"automatic",automatic=True):
-            count += 1
-            if count >= spec["cap"]:
-                break
     c.execute("UPDATE intake_sources SET initialized=1,last_ok=?,due=?,error='',failures=0 WHERE id=?",
               (now,next_due(spec,now),source["id"]))
