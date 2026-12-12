@@ -47,6 +47,14 @@ Each poll reconciles a bounded collection. A failed page leaves the previous obs
 
 Create `.flywheel/PAUSE` at the root of the Flywheel checkout, or start the intake launcher with `FLYWHEEL_PAUSE=1`. Either switch blocks new intake dispatch across all sources. It does not cancel running runs or stop the poller from recording items from enabled sources. Unlike the **Pause** button on a source, which disables that source and stops its scheduled polling, the global pause leaves source settings unchanged. To resume dispatch, remove `.flywheel/PAUSE` if it exists and, if the launcher was started with `FLYWHEEL_PAUSE=1`, unset the variable (or set it to `0`) and restart the launcher. If both switches are active, clear both; sources paused individually still need **Resume**.
 
+## Retrying a failed or blocked issue
+
+Once GitHub Issue-to-PR intake has launched a run, editing the issue body or removing and re-adding `flywheel-ready` won’t start another run for the same issue number. [`Intake.pull()`](../intake/service.py#L171) passes observations to [`observe()`](../intake/store.py#L153), which matches them by source and a key built from the repository ID, item kind and issue number. [`Intake.create()`](../intake/service.py#L73) disables rebuild-on-change for Issue-to-PR, so a body edit doesn’t create a new build revision.
+
+To start a new run, open a fresh issue in the same repository, link to the original, and apply the ready label. A Hermes patch over 24,000 bytes can leave the run `blocked`; if it does, split the brief into smaller issues and label each when it’s ready.
+
+Use **Retry launch** only if dispatch failed before a run was created. [`Intake.action()`](../intake/service.py#L330) clears the dispatch error only when there’s no run ID; it doesn’t rerun a failed build.
+
 ## Verification
 
 ```sh
