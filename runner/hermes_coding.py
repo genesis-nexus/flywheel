@@ -275,13 +275,49 @@ def receipt_reason(reason):
     return reason if len(reason) <= 200 else reason[:197] + "..."
 
 
+# Hermes owns the threat patterns, so the scan runs in the image that has them rather than in a
+# second copy here. Anything it refuses never enters the archive, and if the scan cannot run the
+# entries are not archived at all: an unscanned memory would reach the next run's prompt.
+MEMORY_SCAN = """
+import json, sys
+from approval.threat_patterns import scan_for_threats
+entries = json.load(sys.stdin)
+print(json.dumps([bool(scan_for_threats(entry, scope="strict")) for entry in entries]))
+"""
+
+
+def _scan_memory(entries, profile):
+    """Which of these entries Hermes' own scanner refuses, or None when the scan could not run."""
+    if not entries:
+        return []
+    engine = profile.get("container_engine", "docker")
+    command = [engine, "run", "--rm", "-i", "--network", "none", "--user", "65532:65532",
+               "--env", "HOME=/tmp", "--entrypoint", "python3", profile["hermes_image"],
+               "-I", "-c", MEMORY_SCAN]
+    try:
+        done = subprocess.run(command, input=json.dumps(entries).encode(), capture_output=True,
+                              timeout=120, check=False)
+        verdict = json.loads(done.stdout.decode() or "[]")
+        if done.returncode or len(verdict) != len(entries):
+            return None
+        return {entry for entry, blocked in zip(entries, verdict) if blocked}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def _archive_memory(profile):
     """Take what the agent wrote this run into the per-repository archive. Never fails a run."""
     if "memory" not in str(profile.get("toolsets", "")).split(","):
         return
     try:
-        Archive(memory_home(profile)).ingest(memory_home(profile))
-    except (OSError, ValueError):
+        home = memory_home(profile)
+        archive = Archive(home)
+        pending = archive.pending(home)
+        rejected = _scan_memory(pending, profile)
+        if rejected is None:
+            return  # fail closed: never archive what the scanner has not cleared
+        archive.append(pending, rejected)
+    except (OSError, ValueError, KeyError):
         pass
 
 
