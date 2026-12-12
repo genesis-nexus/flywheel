@@ -93,8 +93,12 @@ async function listen(directory, provider, model, complete) {
       const message = await complete(body, controller.signal);
       if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true);
     } catch (err) {
-      const code = [401,403,429].includes(err?.status) ? err.status : 502;
-      reply(code, 'Subscription request failed. Check sign-in, selected model and plan allowance.');
+      // Pass the provider's real HTTP status through; 502 only when the error carries none.
+      const status = err?.status ?? err?.response?.status;
+      const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
+      const kind = [err?.code, err?.name].filter(v => typeof v === 'string' && v).join('/') || 'Error';
+      reply(code, 'Subscription request failed (provider ' + (code === status ? 'status ' + status : 'error, no status') +
+        ', ' + kind + '). Check sign-in, selected model and plan allowance.');
     } finally {
       clearTimeout(timer);
       active.delete(controller);
