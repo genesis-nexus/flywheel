@@ -27,6 +27,7 @@ sys.path.insert(0, str(ROOT))
 from benchmarks.coding_harness import bench
 from runner import harnesses, hermes_coding, sessions
 from runner.hermes_coding import CodingError, TrimFailed, coding_artifact, validate_profile
+from runner.memory_log import Archive
 from tests.mini_swe_agent import PATCH, base_profile
 
 # The guest runs `python -I`, which ignores user site packages, so probe the same way.
@@ -782,7 +783,56 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(memory_mount(profile), ["--volume", str(memory_home(profile)) + ":/tmp/hermes/memories"])
         self.assertEqual(memory_mount(self.profile(root, toolsets="file")), [])
 
-    def scripted_instruction(self, profile):
+    def test_the_archive_is_fixed_size_and_positional(self):
+        from runner.memory_log import RECORD_BYTES
+        home = self.root() / "repo"
+        archive = Archive(home)
+        self.assertEqual(len(archive), 0)
+        self.assertEqual(archive.append(["first fact", "second fact", "first fact"]), 2)  # repeats are not archived twice
+        self.assertEqual((home / "log.txt").stat().st_size, 2 * RECORD_BYTES)
+        self.assertEqual(archive.read(1), "second fact")
+        self.assertEqual(Archive(home).read(0), "first fact")  # a fresh reader sees the same records
+
+    def test_a_long_memory_is_cut_to_one_record(self):
+        from runner.memory_log import RECORD_BYTES, LINE_CHARS
+        home = self.root() / "repo"
+        archive = Archive(home)
+        archive.append(["word " * 400])
+        self.assertEqual((home / "log.txt").stat().st_size, RECORD_BYTES)
+        self.assertLessEqual(len(archive.read(0)), LINE_CHARS)
+        self.assertTrue(archive.read(0).endswith("…"))
+
+    def test_ingest_takes_what_the_memory_tool_wrote_once(self):
+        home = self.root() / "repo"
+        home.mkdir(parents=True)
+        (home / "MEMORY.md").write_text("pytest is the runner\n§\nthe parser lives in intake/parse.py\n", encoding="utf-8")
+        self.assertEqual(Archive(home).ingest(home), 2)
+        self.assertEqual(Archive(home).ingest(home), 0)  # the same buffer does not archive twice
+        (home / "MEMORY.md").write_text("pytest is the runner\n§\nnew fact\n", encoding="utf-8")
+        self.assertEqual(Archive(home).ingest(home), 1)
+
+    def test_the_cover_is_capped_and_keeps_the_newest_memories(self):
+        from runner.memory_log import COVER_BYTES, COVER_LINES
+        home = self.root() / "repo"
+        archive = Archive(home)
+        archive.append([f"memory number {index} " + "x" * 80 for index in range(300)])
+        cover = archive.cover()
+        self.assertLessEqual(len(cover.splitlines()), COVER_LINES)
+        self.assertLessEqual(len(cover.encode("utf-8")), COVER_BYTES)
+        self.assertIn("memory number 299", cover)  # the newest record is always there, verbatim
+        self.assertNotIn("memory number 0 ", cover)  # the oldest has collapsed into a summary
+
+    def test_summaries_cover_ranges_and_are_rebuilt_from_the_log(self):
+        home = self.root() / "repo"
+        archive = Archive(home)
+        archive.append([f"fact {index}" for index in range(8)])
+        self.assertEqual(len(archive.summaries(0)), 8)
+        self.assertEqual(len(archive.summaries(1)), 4)
+        self.assertIn("fact 0; fact 1", archive.summaries(1)[0])
+        self.assertEqual(len(archive.summaries(3)), 1)
+        self.assertEqual(Archive(home).cover(), archive.cover())  # derived, so nothing to go stale
+
+    def scripted_contexts(self, profile):
         """Run the coding path far enough to capture what the agent is told."""
         import subprocess
         root = self.root()
@@ -807,7 +857,10 @@ if stage == 'rubric': print({RUBRIC!r})
         job = dict(run_id="run", attempt=1, lease_id="claim", instruction="Do the thing", brief="b",
                    feedback="", previous=None)
         coding_artifact(dict(profile, container_engine=str(engine)), job, None)
-        return [json.loads(line)["instruction"] for line in contexts.read_text().splitlines()]
+        return [json.loads(line) for line in contexts.read_text().splitlines()]
+
+    def scripted_instruction(self, profile):
+        return [context["instruction"] for context in self.scripted_contexts(profile)]
 
     def test_the_agent_is_told_to_record_durable_facts_when_memory_is_on(self):
         from runner.hermes_coding import MEMORY_INSTRUCTION
@@ -820,6 +873,15 @@ if stage == 'rubric': print({RUBRIC!r})
     def test_a_file_only_profile_is_not_told_about_memory(self):
         told = self.scripted_instruction(self.profile(self.root(), toolsets="file"))
         self.assertNotIn("memory", told[0].lower())
+
+    def test_the_cover_reaches_the_agent_as_its_own_block(self):
+        root = self.root()
+        profile = self.profile(root)
+        Archive(hermes_coding.memory_home(profile)).append(["the parser lives in intake/parse.py"])
+        contexts = self.scripted_contexts(profile)
+        self.assertIn("intake/parse.py", contexts[0]["memory"])
+        self.assertNotIn("intake/parse.py", contexts[0]["brief"])
+        self.assertNotIn("memory", self.scripted_contexts(self.profile(root, toolsets="file"))[0])
 
 
 
