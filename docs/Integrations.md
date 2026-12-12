@@ -364,6 +364,15 @@ The assigned reviewer sees functional findings in Flywheel, anchored to added or
 lines of the captured revision. Follow-up changes appear as separate reviews.
 Reviewers can request rework or approve the report in the usual approval inbox.
 
+The agent stage has two time limits, both set in the coding profile.
+`agent_seconds` (default 2700) caps one agent container and `job_seconds`
+(default 600 more than `agent_seconds`) caps the whole step from checkout to patch
+collection, so a brief that is still working is not stopped by a fixed wall.
+`idle_seconds` (default 600) is the quiet window: when the coding volume's newest
+modification time, file count and total bytes do not change for that long, the stage
+stops with an idle error rather than a timeout, so a wedged agent cannot hold the
+worker. Set `job_seconds` above `agent_seconds`; the profile is rejected otherwise.
+
 Set `container_engine` in the coding profile to `docker` (default) or `podman`.
 Use Linux containers, the same locally installed Hermes and verifier images,
 an egress-controlled model network and a local engine socket. Open **Check
