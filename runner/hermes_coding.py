@@ -31,13 +31,23 @@ ADAPTER_SLACK_SECONDS = 120  # the hub must outlive the step it is waiting on, n
 ADAPTER_TIMEOUT_BOUNDS = (60, 46800)
 
 
+def _budget(value):
+    """A usable seconds budget, or None. Zero, negative and non-integers mean the profile did not set one."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+
+
 def adapter_timeout(profile):
     """The hub's request timeout for one coding call: the step's own budget plus slack.
 
     The runner stops the step at job_seconds, so a hub that gave up sooner would report a live run as
     "Adapter connection failed" while the worker was healthy. scripts/dev.py writes this into the
-    hermes-coding registry entry and the replay guard below waits the same length."""
-    budget = profile.get("job_seconds") or int(profile.get("agent_seconds") or 2700) + 600
+    hermes-coding registry entry and the replay guard below waits the same length.
+
+    The ladder is agent_seconds < job_seconds < this wall: job_seconds covers the verifier as well as
+    the agent, so it is the number the hub has to outlast. A profile that sets neither budget falls
+    back to the same 2700 the validator defaults to; validate_profile refuses anything unusable, so
+    this fallback only serves a hand-built dict."""
+    budget = _budget(profile.get("job_seconds")) or (_budget(profile.get("agent_seconds")) or 2700) + 600
     seconds = int(budget) + ADAPTER_SLACK_SECONDS
     return max(ADAPTER_TIMEOUT_BOUNDS[0], min(ADAPTER_TIMEOUT_BOUNDS[1], seconds))
 

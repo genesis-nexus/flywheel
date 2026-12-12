@@ -478,6 +478,18 @@ class AdapterTimeoutTests(unittest.TestCase):
         from runner.hermes_coding import adapter_timeout
         self.assertEqual(adapter_timeout({"agent_seconds": 60, "job_seconds": 90}), 210)
 
+    def test_an_unusable_budget_is_treated_as_unset(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 0, "job_seconds": 0}), 3420)
+        self.assertEqual(adapter_timeout({"agent_seconds": -5}), 3420)
+        self.assertEqual(adapter_timeout({"agent_seconds": "2700"}), 3420)
+        self.assertEqual(adapter_timeout({"agent_seconds": 1200, "job_seconds": 0}), 1920)
+
+    def test_the_hub_wall_outlasts_the_step_budget(self):
+        from runner.hermes_coding import adapter_timeout
+        for job in (90, 3300, 43200):
+            self.assertEqual(adapter_timeout({"agent_seconds": 60, "job_seconds": job}), job + 120)
+
     def test_a_missing_job_budget_falls_back_to_the_agent_budget(self):
         from runner.hermes_coding import adapter_timeout
         self.assertEqual(adapter_timeout({"agent_seconds": 1200}), 1920)

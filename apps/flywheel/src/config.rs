@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use flywheel_adapters::{endpoint, Adapter, Registry};
+use flywheel_adapters::{endpoint, validate_adapter_timeout, Adapter, Registry};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, env, fs};
 use subtle::ConstantTimeEq;
@@ -69,6 +69,7 @@ pub fn matches_token(secret: &str, token: &str) -> bool {
 pub fn registry_valid(reg: &Registry) -> Result<()> {
     for (id, a) in reg {
         ensure!(!id.trim().is_empty(), "Empty adapter name");
+        validate_adapter_timeout(a)?;
         if id == "hermes-coding" {
             ensure!(
                 matches!(a, Adapter::HermesCoding { .. }),
