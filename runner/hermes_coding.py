@@ -33,6 +33,14 @@ class TrimFailed(CodingError):
     """Terminal patch-budget failure; switching accounts must not restart it."""
 
 
+MEMORY_DIR = "/tmp/hermes/memories"  # Hermes' memory store: $HERMES_HOME/memories
+MEMORY_ROOT = ".hermes-memory"  # per-repository directory beside the checkout, kept across runs
+MEMORY_INSTRUCTION = (
+    "Record durable facts about this repository in memory as you learn them (memory tool, "
+    "target 'memory'): commands that work, layout, gotchas. Keep each entry short and do not "
+    "record anything that will change, such as the current issue or a passing test count."
+)
+
 RECORD = "\n\nRun record: "  # separates a failed lease's reason from its run record in coding_jobs.error
 
 ADAPTER_TIMEOUT_SECONDS = 1080  # the wall the hub used before it knew the profile
@@ -172,8 +180,33 @@ def validate_profile(value, base_dir, personal=None):
     p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
     if p["job_seconds"] <= p["agent_seconds"]:
         raise CodingError("job_seconds must be larger than agent_seconds")
+    if not isinstance(p.get("toolsets"), str) or not p["toolsets"].strip():
+        p["toolsets"] = "file,memory"  # memory is the only state that survives a run
     p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
+
+
+def memory_home(profile):
+    """The host directory Hermes keeps MEMORY.md and USER.md in, one per repository.
+
+    Memory is the only state that survives a run, so it is mounted on its own rather than making
+    $HERMES_HOME persistent: skills, plugins and config are rebuilt from the bundle on every run and
+    have no business carrying over. The agent runs as an unprivileged uid, so the leaf is world
+    writable; the parent stays private to the operator."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "__", profile["repository"]).strip("._-") or "repository"
+    root = Path(profile["checkout"]).parent / MEMORY_ROOT
+    root.mkdir(mode=0o700, exist_ok=True)
+    home = root / name
+    home.mkdir(mode=0o700, exist_ok=True)
+    home.chmod(0o777)
+    return home
+
+
+def memory_mount(profile):
+    """Mount the repository's memory store where Hermes looks for it, when memory is enabled."""
+    if "memory" not in str(profile.get("toolsets", "")).split(","):
+        return []
+    return ["--volume", str(memory_home(profile)) + ":" + MEMORY_DIR]
 
 
 # The Git metadata is private to the helper container. Hermes can only edit /work.
@@ -636,12 +669,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 extra = ["--env", "HOME=/tmp"]
                 if agent == "hermes":
                     from .activity import mounts
-                    extra += ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work", *mounts(profile)]
+                    extra += ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
+                              *mounts(profile), *memory_mount(profile)]
                 entry, args = harnesses.command(profile)
             else:
                 from .activity import mounts
                 extra = ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
-                         *mounts(profile)]
+                         *mounts(profile), *memory_mount(profile)]
                 entry, args = hermes_command(profile, [])
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
@@ -652,6 +686,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             while True:
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
+                if "memory" in str(profile.get("toolsets", "")).split(","):
+                    context["instruction"] = job["instruction"] + "\n\n" + MEMORY_INSTRUCTION
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
                 warned = bool(warning)
                 remaining = agent_deadline - time.monotonic()
