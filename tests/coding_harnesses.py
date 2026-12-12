@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from benchmarks.coding_harness import bench
 from runner import harnesses, hermes_coding, sessions
-from runner.hermes_coding import CodingError, coding_artifact, validate_profile
+from runner.hermes_coding import CodingError, TrimFailed, coding_artifact, validate_profile
 from tests.mini_swe_agent import PATCH, base_profile
 
 # The guest runs `python -I`, which ignores user site packages, so probe the same way.
@@ -628,7 +628,7 @@ class RunnerTests(unittest.TestCase):
 
 @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
 class PatchBudgetTests(unittest.TestCase):
-    def run_scripted(self, first, second, *, warn=False, max_attempts=3):
+    def run_scripted(self, first, second, *, warn=False, max_attempts=3, fail_second=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
@@ -657,6 +657,8 @@ if stage == 'agent':
     with contexts.open('a') as stream:
         stream.write(json.dumps(json.load(sys.stdin)) + '\\n')
     workspace.write_text({first!r} if first else {second!r}, encoding='utf-8')
+    if not first and {fail_second!r}:
+        sys.exit(1)
     if first and {warn!r}:
         # Stay in the first edit until the live warning has been recorded.
         with sqlite3.connect(root / 'hub.sqlite') as db:
@@ -721,6 +723,29 @@ if stage == 'rubric': print({RUBRIC!r})
         self.assertEqual(notes[0], [])
         self.assertEqual(len(notes[1]), 1)
         self.assertRegex(notes[1][0], rf"{len(near):,} bytes.*24,000-byte limit.*Trim")
+
+
+    def test_advisory_turn_is_skipped_when_the_remaining_budget_cannot_afford_it(self):
+        # A run that already holds a valid patch must not spend an advisory turn it cannot afford and
+        # then die of a timeout for a budget it never exceeded. The reserve is what decides that, so a
+        # reserve larger than the whole agent budget stands in for a nearly spent one.
+        near = PATCH + "+" + "x" * 19_000 + "\n"
+        with patch.object(hermes_coding, "WARNING_TURN_RESERVE", 10 ** 6):
+            result, notes, retries, verified = self.run_scripted(near, PATCH, warn=True)
+        self.assertNotIsInstance(result, CodingError)
+        self.assertTrue(verified and result["tests_passed"])
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(retries, 0)
+
+    def test_agent_failure_after_the_trim_retry_is_not_a_patch_budget_failure(self):
+        oversized = PATCH + "+" + "é" * 40_000 + "\n"
+        result, notes, retries, verified = self.run_scripted(oversized, PATCH, fail_second=True)
+        self.assertEqual(retries, 1)
+        self.assertFalse(verified)
+        self.assertIsInstance(result, CodingError)
+        self.assertNotIsInstance(result, TrimFailed)
+        self.assertIn("did not complete the coding step", str(result))
+        self.assertNotIn("byte limit", str(result))
 
 
 class BenchTests(unittest.TestCase):

@@ -18,6 +18,7 @@ from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 PATCH_LIMIT = 24_000
 PATCH_WARNING = 18_000
 PATCH_POLL_SECONDS = 15
+WARNING_TURN_RESERVE = 60  # an advisory turn is only worth spending when this much agent time is left
 
 
 class CodingError(ValueError):
@@ -697,9 +698,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                         raise TrimFailed(reason + "; no patch retry available within the attempt limit")
                     continue
                 # Follow-ups are delivered at turn boundaries. Give a live warning a turn
-                # even if the owner did not send a note, without interrupting the current edit.
+                # even if the owner did not send a note, without interrupting the current edit,
+                # but only while there is agent time left to spend on it: an advisory turn must
+                # never be the reason a run that already holds a valid patch times out.
                 if warning and not warned:
-                    continue
+                    if agent_deadline - time.monotonic() > WARNING_TURN_RESERVE:
+                        continue  # deliver the advisory while there is time to act on it
+                    break  # a valid patch is already in hand; never die for an advisory turn
                 if not session or session.freeze(through):
                     break
             if not patch:
@@ -794,7 +799,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             return {"label": f"{agent_name} patch · {label}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
         except CodingError as exc:
-            if retry or isinstance(exc, TrimFailed):
+            if isinstance(exc, TrimFailed):
+                # A spent patch budget is terminal: another account must not buy a second trim.
                 raise TrimFailed(str(exc) + (subscription_detail() if subscription else "")) from exc
             if subscription:
                 raise CodingError(str(exc) + subscription_detail()) from exc
