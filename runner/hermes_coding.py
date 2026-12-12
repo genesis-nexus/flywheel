@@ -5,13 +5,15 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 import subprocess
 import tempfile
 import time
 from threading import Event, Thread
 from urllib.parse import urlsplit
 import uuid
+
+from .sessions import Conflict, LeaseExpired, WorkerSession
 
 
 class CodingError(ValueError):
@@ -208,6 +210,28 @@ def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
     sub = profile.get("subscription") or {}
+    worker = session if isinstance(session, WorkerSession) else None
+    heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
+    try:
+        with heartbeat:
+            artifact = _with_account(profile, job, session, metrics)
+        if worker:
+            worker.check()
+        return artifact
+    except Conflict as exc:
+        error = _lease_error(exc, getattr(session, "account", None))
+        if hasattr(exc, "record"):
+            error.record = exc.record
+        raise error from exc
+
+
+def _lease_error(exc, account):
+    detail = f" (account: {account or 'unpooled'}, limit: {exc.limit})" if isinstance(exc, LeaseExpired) else ""
+    return CodingError(str(exc) + detail)
+
+
+def _with_account(profile, job, session, metrics):
+    sub = profile.get("subscription") or {}
     if "accounts" not in sub:
         return _coding_artifact(profile, job, session, metrics)
     from . import account_pool
@@ -218,18 +242,26 @@ def coding_artifact(profile, job, session=None, metrics=None):
     tried = []
     last_failure = None
     while True:
+        if isinstance(session, WorkerSession):
+            session.check()
         try:
             account = pool.acquire_wait(lease, skip=tried, max_wait=wait)
         except account_pool.AccountsUnavailable as exc:
+            if isinstance(session, WorkerSession):
+                session.check()
             raise CodingError(str(exc) + (f" Last attempt: {last_failure}" if last_failure else "")) from exc
         started = time.time()
         try:
+            if isinstance(session, WorkerSession):
+                session.renew(profile["agent_seconds"], account)
             result = _coding_artifact(dict(profile, subscription=dict(base, account=account, pooled=True)),
                                       job, session, metrics)
             if metrics is not None:
                 metrics.update(account=account, accounts_tried=[*tried, account])
             return result
         except CodingError as failure:
+            if isinstance(session, WorkerSession):
+                session.check()
             try:
                 state = pool.get(account)
             except account_pool.AccountsUnavailable as exc:
@@ -323,7 +355,9 @@ def _coding_artifact(profile, job, session=None, metrics=None):
             pass
         if session:
             try:
-                session.fail(str(exc) if isinstance(exc, CodingError) else "Coding worker failed", record)
+                reason = (str(_lease_error(exc, getattr(session, "account", None))) if isinstance(exc, Conflict)
+                          else str(exc) if isinstance(exc, CodingError) else "Coding worker failed")
+                session.fail(reason, record)
             except Exception:
                 pass  # the run's failure is still reported to the caller and the receipt
         raise
@@ -460,6 +494,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                             while True:
                                 remaining = end - time.monotonic()
                                 if remaining <= 0:
+                                    if session:
+                                        session.check()  # Prefer the lease limit if both deadlines fired.
                                     raise subprocess.TimeoutExpired(cmd, limit)
                                 try:
                                     rc = proc.wait(timeout=min(1, remaining) if session else remaining)
@@ -470,6 +506,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                         except (subprocess.TimeoutExpired, ValueError) as exc:
                             proc.kill()
                             subprocess.run([engine, "rm", "-f", cname], capture_output=True, timeout=20)
+                            if isinstance(exc, Conflict):
+                                raise
                             if isinstance(exc, ValueError):
                                 raise CodingError(str(exc)) from exc
                             raise StageTimeout(f"{stage} timed out") from exc
