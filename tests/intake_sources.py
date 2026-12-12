@@ -14,10 +14,20 @@ sys.path.insert(0,str(ROOT))
 from intake.providers import collect, github, jira, projects, qmetry
 from intake.files import extract
 from intake.service import Intake
-from intake.store import db
+from intake.store import WORKING_RULES, brief, db
 
 
 class Sources(unittest.TestCase):
+    def test_brief_includes_working_rules_once(self):
+        spec = dict(repository="o/r")
+        record = dict(title="Checkout", body="Verify totals", link="", key="I", revision="1", evidence={})
+        for includes_rules in (False, True):
+            with self.subTest(includes_rules=includes_rules):
+                body = record["body"] + ("\n\n" + WORKING_RULES if includes_rules else "")
+                assembled = brief(spec, dict(record, body=body))
+                self.assertIn(body, assembled)
+                self.assertEqual(assembled.count(WORKING_RULES), 1)
+
     def test_github_repository_discovery_and_rotation(self):
         from runner.publisher import RemoteError
         with tempfile.TemporaryDirectory() as tmp:
@@ -284,7 +294,9 @@ class Sources(unittest.TestCase):
                 os.environ.pop("FLYWHEEL_PAUSE", None)
                 service.dispatch()
                 launch.assert_called_once()
-                self.assertEqual(launch.call_args.args[0].full_url, "http://127.0.0.1/api/runs")
+                request = launch.call_args.args[0]
+                self.assertEqual(request.full_url, "http://127.0.0.1/api/runs")
+                self.assertEqual(json.loads(request.data)["brief"].count(WORKING_RULES), 1)
                 # The mock hub does not record a receipt, so the launch stays pending.
                 launch.reset_mock()
 
