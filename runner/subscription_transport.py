@@ -102,7 +102,6 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None, *, 
                     raise ValueError("Unexpected subscription request or model")
                 status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data,
                                                 status_file=status_file)
-                status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data)
                 failures = 0 if 200 <= status < 300 else failures + 1
                 if pooled and (status in (401, 403, 429) or failures >= 3):
                     failures = 0  # rested now: three more failures in a row are needed to rest it again
