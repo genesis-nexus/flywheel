@@ -106,20 +106,42 @@ def publisher_profile(path, coding):
     subprocess.run(["git","check-ref-format","refs/heads/"+cfg["base_branch"]],check=True)
     branch = cfg["base_branch"]
     revision = coding.get("revision")
-    ref = "refs/remotes/origin/" + branch
     try:
-        if not revision or not coding.get("checkout"):
-            raise ValueError("coding profile has no revision or checkout")
-        tip = subprocess.run(["git", "rev-parse", "--verify", "--quiet", ref],
-                             cwd=coding["checkout"], capture_output=True, text=True,
-                             check=True, timeout=5).stdout.strip()
+        tip = pinned_tip(coding, branch)
     except (OSError, ValueError, subprocess.SubprocessError):
-        logging.getLogger(__name__).warning("Publisher preflight skipped: could not resolve %s in the coding checkout", ref)
-    else:
-        if revision != tip:
-            raise ValueError(f"Pinned revision {revision} does not match the tip of base_branch {branch} ({tip}). "
-                             "Re-pin the coding profile to that tip, or change base_branch.")
+        tip = ""
+    if not tip:
+        logging.getLogger(__name__).warning(
+            "Publisher preflight skipped: could not resolve refs/remotes/origin/%s in the coding checkout", branch)
+    elif revision != tip:
+        # A pin that lags the base branch is normal between a merge and the next deploy, so this
+        # warns at load and refuses only when a publication is attempted.
+        cfg["revision_lag"] = dict(revision=revision, tip=tip, base_branch=branch)
+        logging.getLogger(__name__).warning(
+            "Pinned revision %s is behind the tip of %s (%s). Publication will be refused until the coding profile is re-pinned.",
+            revision, branch, tip)
     return cfg
+
+
+def pinned_tip(coding, branch):
+    """Return the checkout's recorded tip for branch, or raise when it cannot be read."""
+    if not coding.get("revision") or not coding.get("checkout"):
+        raise ValueError("coding profile has no revision or checkout")
+    return subprocess.run(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch],
+                          cwd=coding["checkout"], capture_output=True, text=True,
+                          check=True, timeout=5).stdout.strip()
+
+
+def check_pin(coding, cfg):
+    """Refuse publication when the pinned revision is no longer the tip of the base branch."""
+    try:
+        tip = pinned_tip(coding, cfg["base_branch"])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    revision = coding.get("revision")
+    if tip and revision and revision != tip:
+        raise Conflict(f"Pinned revision {revision} is not the tip of {cfg['base_branch']} ({tip}). "
+                       "Re-pin the coding profile and run and review a fresh candidate.")
 
 
 def app_credentials(body, saved):
@@ -394,6 +416,7 @@ class Publisher:
         self.path,self.coding,self.cfg,self.api_factory = path,coding,cfg,api_factory
 
     def publish(self, rid, user, attempt, digest):
+        check_pin(self.coding, self.cfg)
         with db(self.path) as c:
             run = visible(c,rid,user)
             approval = c.execute("SELECT * FROM coding_signoffs WHERE run=?",(rid,)).fetchone()

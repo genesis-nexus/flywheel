@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runner.publisher import publisher_profile
+from runner.publisher import publisher_profile, check_pin
+from runner.sessions import Conflict
 
 
 class PublisherPreflight(unittest.TestCase):
@@ -37,20 +38,31 @@ class PublisherPreflight(unittest.TestCase):
 
     def test_matching_remote_tip_passes(self):
         self.git("update-ref", self.ref, self.revision)
-        self.assertEqual(publisher_profile(self.profile, self.coding)["base_branch"], "main")
+        cfg = publisher_profile(self.profile, self.coding)
+        self.assertEqual(cfg["base_branch"], "main")
+        self.assertNotIn("revision_lag", cfg)
+        check_pin(self.coding, cfg)
 
-    def test_behind_remote_tip_fails(self):
+    def test_behind_remote_tip_warns_and_still_loads(self):
         self.git("update-ref", self.ref, self.tip)
-        with self.assertRaises(ValueError) as error:
-            publisher_profile(self.profile, self.coding)
-        for text in (self.revision, self.tip, "main", "Re-pin the coding profile", "change base_branch"):
+        with self.assertLogs("runner.publisher", level="WARNING") as logs:
+            cfg = publisher_profile(self.profile, self.coding)
+        self.assertEqual(cfg["revision_lag"]["revision"], self.revision)
+        self.assertEqual(cfg["revision_lag"]["tip"], self.tip)
+        self.assertTrue(any("behind the tip of main" in line for line in logs.output), logs.output)
+
+    def test_behind_remote_tip_refuses_publication(self):
+        self.git("update-ref", self.ref, self.tip)
+        cfg = publisher_profile(self.profile, self.coding)
+        with self.assertRaises(Conflict) as error:
+            check_pin(self.coding, cfg)
+        for text in (self.revision, self.tip, "main", "Re-pin the coding profile"):
             self.assertIn(text, str(error.exception))
 
-    def test_missing_remote_ref_skips_even_with_local_branch(self):
-        with self.assertLogs("runner.publisher", level="WARNING") as logs:
-            self.assertEqual(publisher_profile(self.profile, self.coding)["base_branch"], "main")
-        self.assertEqual(len(logs.output), 1)
-        self.assertIn(self.ref, logs.output[0])
+    def test_missing_remote_ref_does_not_block(self):
+        cfg = publisher_profile(self.profile, self.coding)
+        self.assertNotIn("revision_lag", cfg)
+        check_pin(self.coding, cfg)
 
 
 if __name__ == "__main__":
