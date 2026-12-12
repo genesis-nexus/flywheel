@@ -62,6 +62,14 @@ The image contains a pinned copy of `tests/` under `/opt/checks/tests/` and the 
 
 Rebuild the image when the tests change, and keep the tag tied to the revision so the run evidence shows which tests were pinned.
 
+## Run self-build against a release branch
+
+1. In the [coding profile](../examples/hermes-coding.json), set `revision` to the full commit SHA at the tip of the release branch (for example, `release/1`). This pins the base for the candidate patch.
+2. In the [publisher profile](Integrations.md#operator-managed-publisher-profiles), set `base_branch` to that same branch name (for example, `release/1`). This sets the draft PR target.
+3. Restart the console with the updated profiles, then launch and review a new run.
+
+When the reviewer selects **Open draft PR**, the target branch tip must still match the candidate’s pinned base. If they differ, whether because the profiles were out of sync or the branch advanced, the reviewer sees “The target branch moved. Run and review a fresh candidate.” Check that `base_branch` names the intended release branch, update `revision` to its current tip, restart the console, and run and review a fresh candidate.
+
 ## Patch limits and human-led changes
 
 - **One brief, one patch.** Keep the full patch under 24 KB and cap each execution stage at 600 seconds. If a stage has a shorter configured timeout, use that limit. If the work won’t fit, stop and ask a human to narrow the brief rather than raising the limits.
