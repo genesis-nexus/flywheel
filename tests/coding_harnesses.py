@@ -49,6 +49,13 @@ sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 '''
 
 
+# The rubric stage #180 runs after the verifier; the fake engines answer it with a passing report.
+RUBRIC = json.dumps({"items": [{"id": "scope", "passed": True, "reason": "all paths in scope"},
+                              {"id": "citations", "passed": True, "reason": "no unknown numbers"},
+                              {"id": "size", "passed": True, "reason": "within limit"}],
+                    "passed": True})
+
+
 class Model(BaseHTTPRequestHandler):
     seen = []
 
@@ -551,7 +558,7 @@ class AcpAdapterTests(unittest.TestCase):
         bin_dir = root / "bin"
         bin_dir.mkdir()
         (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport sys\na=sys.argv[1:]\nif a[0]!='run': sys.exit(0)\n"
-                                        "stage=a[a.index('--name')+1].rsplit('-',1)[1]\nif stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\n" % (out, PATCH))
+                                        "stage=a[a.index('--name')+1].rsplit('-',1)[1]\nif stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\nif stage=='rubric': sys.stdout.write(%r)\n" % (out, PATCH, RUBRIC))
         (bin_dir / "docker").chmod(0o755)
         profile = validate_profile({**base_profile(root), "agent": "goose", "driver": "acp"}, root)
         metrics = {}
@@ -575,7 +582,7 @@ class RunnerTests(unittest.TestCase):
         calls = root / "calls.jsonl"
         (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport json,sys\na=sys.argv[1:]\nopen(%r,'a').write(json.dumps(a)+'\\n')\n"
                                         "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1]\n"
-                                        "if stage=='agent': sys.stdout.write(%r); sys.exit(%d)\nif stage=='diff': sys.stdout.write(%r)\n" % (str(calls), out, agent_rc, patch_text))
+                                        "if stage=='agent': sys.stdout.write(%r); sys.exit(%d)\nif stage=='diff': sys.stdout.write(%r)\nif stage=='rubric': sys.stdout.write(%r)\n" % (str(calls), out, agent_rc, patch_text, RUBRIC))
         (bin_dir / "docker").chmod(0o755)
         profile = validate_profile({**base_profile(root, **extra), "agent": agent, "metered": True}, root)
         metrics = {}

@@ -377,7 +377,8 @@ class PhaseTwo(unittest.TestCase):
         docker.chmod(0o755)
         profile=dict(self.publisher.coding,repository=self.repo,revision=self.remote.base,
                      verifier_image="verifier",hermes_image="hermes",model="fixture",network="none",
-                     base_url="http://model/v1",check="/opt/check")
+                     base_url="http://model/v1",check="/opt/check",
+                     agent_seconds=2700,idle_seconds=600,job_seconds=3300)
         job=dict(instruction="edit",brief="edit",feedback="",previous=None)
         with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"]), ThreadPoolExecutor(1) as pool:
             future=pool.submit(coding_artifact,profile,job,self.worker)
