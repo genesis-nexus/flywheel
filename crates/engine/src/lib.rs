@@ -221,7 +221,9 @@ impl Lease {
             "120-second lease heartbeat".into()
         };
         let account = self.account.as_deref().unwrap_or("unpooled");
-        Some(format!("Coding run lease expired (account: {account}, limit: {limit})"))
+        Some(format!(
+            "Coding run lease expired (account: {account}, limit: {limit})"
+        ))
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -636,7 +638,9 @@ mod tests {
         }
         assert_eq!(run.lease.as_ref().unwrap().expires_at, 2720);
         assert!(run.renew(2720, &job.lease_id).is_err());
-        assert!(run.complete(2720, &job.lease_id, Err("late".into())).is_err());
+        assert!(run
+            .complete(2720, &job.lease_id, Err("late".into()))
+            .is_err());
         run.fail_lease(2720, "Lease expired");
         assert_eq!(run.status, Status::Failed);
         assert_eq!(run.spent_cents, 3);
