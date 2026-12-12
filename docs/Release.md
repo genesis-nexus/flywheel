@@ -29,3 +29,18 @@ The builder packages the runtime, setup guides and compiled executable under `bi
 ## Publish after feature sign-off
 
 Create the annotated tag `v0.1.0` on the tested commit. Draft the release for that tag, attach each platform archive that passed its native smoke test and its checksum file, and verify that the selected tag resolves to the commit used by the successful jobs. Use the README quick start as the installation section. In the notes, describe the user-visible features actually included, the verified platforms, and any live integrations that still need operator qualification. Publish the draft when the release owner is ready.
+
+## Notes on the 0.1.0 candidate
+
+### Two direct commits on `release/2`
+
+`e2ab530c` and `2630eb2` were committed straight to `release/2` rather than through a pull request, before the branch's pull-request convention settled. Both change test fixtures only:
+
+- `e2ab530c` adds a passing rubric fixture to `tests/coding_harnesses.py`, teaches the two fake container engines to answer the `rubric` stage, and adds the profile timing fields to `tests/coding_phase2.py`.
+- `2630eb2` closes two fixture gaps in `tests/hermes_coding.py`: the fixture verifier image now installs `python3`, so the rubric stage can run, and the fixture brief lists a file under "Files in scope", so the scope item has a file to judge.
+
+Neither touches the gate. They let the fixtures answer a stage the check workflow already runs, and later test work builds on the same fixtures.
+
+### What reproduces without Docker
+
+On a development host with no Docker daemon, 26 of the 29 Python steps in the check workflow reproduce. The other three need a Docker daemon with socket access: `tests/build_backend.py`, `tests/build_validation.py` and `tests/build_pilot.py`. All three are wired to the Linux job in `.github/workflows/check.yml`, which runs on a hosted Ubuntu runner where Docker is available, so they run there. A host that substitutes Podman will still fail them, because the isolation guard checks cgroup v2 memory, CPU, PID and seccomp enforcement. That refusal is the intended behaviour, not a gap in the tests.
