@@ -27,15 +27,63 @@ Choose **Flywheel: Disconnect model subscription** to stop access, including act
 
 ## Several ChatGPT accounts on a machine without a browser
 
-For benchmark runs on a server. Each account has its own directory under `~/.flywheel-subscriptions/accounts/<name>/` (credential, bridge descriptor, all `0700`/`0600`), its own bridge, and nothing is shared between accounts except the machine's host ID. Containers never see tokens.
+Use the headless bridge for benchmark runs on a server without VS Code. Run these commands from the repository root as the same OS user that runs the Flywheel worker.
 
 1. `node desktop/subscriptions/headless.js start a1` prints a sign-in link.
-2. Open it in a private window on any device, sign in to ChatGPT account 1, name the agent and approve plan usage. The page then fails to load (127.0.0.1 is that device, not the server). Copy the full address-bar URL.
+2. Open it in a private window on any device, sign in to ChatGPT account 1, name the agent and approve plan usage. The page then fails to load (`127.0.0.1` is that device, not the server). Copy the full address-bar URL.
 3. `printf %s 'THE-URL' | node desktop/subscriptions/headless.js finish a1`. The code is single use and works only with the secret kept in `pending.json` on the server; the pending sign-in expires after 30 minutes.
-4. `node desktop/subscriptions/headless.js check a1` lists the account's models and sends one short request. Do this before relying on an account.
-5. Run the bridge: `node desktop/subscriptions/headless.js serve a1 [MODEL]`, or the `flywheel-chatgpt@.service` systemd user unit. A lock file stops a second bridge from refreshing the same account.
 
-Repeat with a new private window for each account. Signing in with an identity already stored under another name is refused. In the profile, `"subscription": {"provider": "chatgpt", "owner": "...", "account": "a1"}` selects the account; the benchmark picks one per run from `"accounts": ["a1", "a2"]` (see `benchmarks/coding_harness/README.md`). This follows OpenAI's [open-source sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and its [self-hosted VM note](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) (finish OAuth where the browser is). Whether the code exchange accepts a pasted redirect for a callback nobody listened on is verified only up to the authorize request; see the pull request.
+Repeat with a new private window for each account. Signing in with an identity already stored under another name is refused. This follows OpenAI's [open-source sign-in guide](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) and its [self-hosted VM note](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) (finish OAuth where the browser is). Whether the code exchange accepts a pasted redirect for a callback nobody listened on is verified only up to the authorize request; see the pull request.
+
+### Inspect and serve an account
+
+- `node desktop/subscriptions/headless.js status a1` lists the account's model IDs without sending an inference request. This is a catalog command, not a live bridge health check.
+- `node desktop/subscriptions/headless.js check a1 MODEL_ID` lists the model IDs and sends one short inference request. Do this before relying on an account. If you omit the model ID, it tries the first ID containing `codex` (case-insensitive), or the first catalog entry if none matches.
+- `node desktop/subscriptions/headless.js serve <account> <model>` starts a foreground bridge. For example, run `node desktop/subscriptions/headless.js serve a1 MODEL_ID`, replacing `MODEL_ID` with an exact ID from `status`. If you omit the model argument, `serve` uses the same selection rule as `check`. The bridge listens only on `127.0.0.1` on a port assigned at startup. Each bridge serves exactly one model and rejects requests for any other model.
+
+Only one `serve` process can own an account. Both `status` and `check` refuse to run for that account while its bridge is serving. Even a catalog lookup can refresh the credential and rotate the refresh token, which could invalidate the token held by the live bridge. All three commands use the same per-account lock.
+
+In the profile, `"subscription": {"provider": "chatgpt", "owner": "...", "account": "a1"}` selects the account. The [benchmark harness](../../benchmarks/coding_harness/README.md#several-chatgpt-accounts) picks one account per run from `"accounts": ["a1", "a2"]`. Each bridge used by the pool must serve the profile's configured model; the pool switches accounts, not models.
+
+### Account files
+
+By default, each account has a private directory at `~/.flywheel-subscriptions/accounts/<account>/`. The directories use mode `0700` and the files use mode `0600`:
+
+| File | Purpose |
+| --- | --- |
+| `pending.json` | Temporary sign-in state created by `start` and consumed by `finish`. |
+| `credential.json` | Saved ChatGPT credential, updated when it refreshes. |
+| `chatgpt.json` | Private local bridge descriptor written at startup. It can remain after shutdown, so its presence doesn't mean a bridge is running. |
+| `serve.lock` | Per-account lock held by `serve`, `status`, or `check` while it runs. |
+
+The accounts share the host ID in `~/.flywheel-subscriptions/host.json`. Credentials stay on the host, outside worker containers. If you set `FLYWHEEL_SUBSCRIPTIONS_DIR` to override the base directory, use the same directory for the bridge and the Flywheel worker.
+
+### Run as a systemd user service
+
+Sign in the account first. The bundled [user unit](flywheel-chatgpt@.service) assumes the checkout is at `~/flywheel`, `node` is on the service's PATH, and the default subscriptions directory is in use. From the checkout root:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp desktop/subscriptions/flywheel-chatgpt@.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now flywheel-chatgpt@a1.service
+```
+
+The instance name (`a1`) is the account name. The service uses the automatic model selection unless you set `FLYWHEEL_CHATGPT_MODEL` in a drop-in for that instance. Use `journalctl --user -u flywheel-chatgpt@a1.service` to see the bridge's ready message and selected model. If the service should run when you're logged out, enable lingering with `loginctl enable-linger "$USER"` where permitted.
+
+### Change a bridge's model
+
+1. Pause new runs and let runs using the account finish. Stop the old bridge with `systemctl --user stop flywheel-chatgpt@a1.service`, or press Ctrl+C if it is running in the foreground. Wait for it to exit before inspecting the account.
+2. While stopped, use `status` to find the exact model ID and optionally run `check` with that ID. Wait for `check` to finish before starting the bridge again.
+3. For systemd, run `systemctl --user edit flywheel-chatgpt@a1.service` and set the model in the instance drop-in, replacing `MODEL_ID` with the selected ID:
+
+   ```ini
+   [Service]
+   Environment=FLYWHEEL_CHATGPT_MODEL=MODEL_ID
+   ```
+
+   Run `systemctl --user daemon-reload`, then `systemctl --user start flywheel-chatgpt@a1.service`. For a foreground bridge, start `serve` again with the new model ID instead.
+4. Confirm the bridge reports the new model, then update any Flywheel profile or benchmark configuration pinned to the old model before resuming runs. For a pool, make sure all accounts in that profile are serving the configured model.
 
 ## Plan access and limits
 
