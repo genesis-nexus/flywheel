@@ -312,6 +312,13 @@ def publication_branch(rid, digest, issue=None, title=None):
     return f"flywheel/{int(issue)}-{slug}" if slug else f"flywheel/{int(issue)}"
 
 
+def publication_branches(rid, digest, issue=None, title=None):
+    """Every head name this run can have published under: the current one, then the pre-#75 run-and-digest shape."""
+    current = publication_branch(rid, digest, issue, title)
+    legacy = "flywheel/"+str(uuid.UUID(rid))+"-"+digest[:12]
+    return (current,) if current == legacy else (current, legacy)
+
+
 def open_draft(api, cfg, checkout, candidate, rid, created, record):
     repo = cfg["repository"]
     root = "/repos/"+repo
@@ -489,8 +496,10 @@ class Publisher:
             if not row:
                 return {"accepted":queued}
             issue = issue_for_run(c,row["run"],self.cfg["repository"])
-            branch = publication_branch(row["run"],row["digest"],issue,issue_title(c,row["run"]) if issue is not None else None)
-            if pr["head"]["ref"]!=branch:
+            # A PR published before #75 keeps its run-and-digest head; its deliveries must still be recorded.
+            branches = publication_branches(row["run"],row["digest"],issue,
+                                            issue_title(c,row["run"]) if issue is not None else None)
+            if pr["head"]["ref"] not in branches:
                 return {"accepted":queued}
             c.execute("INSERT OR IGNORE INTO coding_deliveries(id,run,action,head,at) VALUES(?,?,?,?,?)",
                       (key,row["run"],payload["action"],pr["head"]["sha"],int(time.time())))
