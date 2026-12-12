@@ -98,10 +98,11 @@ class GuestBase(unittest.TestCase):
         spec.update(extra)
         return spec
 
-    def direct(self, spec, **env):
-        run = subprocess.run([sys.executable, "-I", "-c", GUEST, "direct", json.dumps(spec)], input=CONTEXT, capture_output=True,
+    def direct(self, spec, *, stderr=subprocess.PIPE, **env):
+        run = subprocess.run([sys.executable, "-I", "-c", GUEST, "direct", json.dumps(spec)], input=CONTEXT,
+                             stdout=subprocess.PIPE, stderr=stderr,
                              env=dict(os.environ, HOME=str(self.root), OPENAI_API_KEY="sk-real", **env), timeout=60)
-        self.assertEqual(run.returncode, 0, run.stderr.decode()[-1500:])
+        self.assertEqual(run.returncode, 0, (run.stderr or b"").decode()[-1500:])
         return run.stdout
 
 
@@ -331,7 +332,10 @@ while True:
         if os.environ.get("ACP_HANG"):
             import time; time.sleep(60)
         send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="agent_thought_chunk", content=dict(type="text", text="thinking")))))
-        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call", toolCallId="t1", title="Edit value", kind="edit", status="pending", locations=[dict(path="value")]))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call", toolCallId="t1", title="Edit value", kind="edit", status="pending", locations=[dict(path="value")], rawInput=dict(command="COMMAND_ARGUMENTS", prompt=text, contents="FILE_CONTENTS")))))
+        if os.environ.get("ACP_PROGRESS"):
+            send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call_update", toolCallId="t1", status="in_progress",
+                      locations=[dict(path="/work/fixture.py"), dict(path="/work/../etc/passwd"), dict(path="/workspace/other")]))))
         inside = ask(100, os.path.join(os.getcwd(), "value"))
         outside = ask(101, "/etc/passwd", "read")
         fetch = ask(102, "value", "fetch")
@@ -340,7 +344,8 @@ while True:
             urllib.request.urlopen(req).read()
         if inside == "yes":
             open("value", "w").write("after\n")
-        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call_update", toolCallId="t1", status="completed"))))
+        send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="tool_call_update", toolCallId="t1", status="completed",
+                  rawOutput=dict(contents="RAW_OUTPUT"), content=[dict(type="content", content=dict(type="text", text="TOOL_OUTPUT"))]))))
         send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="usage_update", used=250, size=1000, cost=dict(amount=0.02, currency="USD")))))
         send(dict(method="session/update", params=dict(sessionId="s1", update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="decisions %s/%s/%s task-seen:%s" % (inside, outside, fetch, "hurry" in text))))))
         send(dict(id=m["id"], result=dict(stopReason=os.environ.get("ACP_STOP", "end_turn"))))
@@ -391,6 +396,59 @@ class AcpTests(GuestBase):
         self.assertEqual((self.work / "value").read_text(), "after\n")
         self.assertEqual(harnesses.reported("opencode", result)["cost_usd"], 0.02)
         self.assertIn("ACP v1: stop end_turn, tool calls 1, permissions allowed 1 / denied 2", harnesses.evidence("opencode", result))
+
+    def test_scripted_agent_records_only_bounded_tool_activity(self):
+        from intake.store import db
+        from runner.activity import activity, telemetry_stream
+        from runner.extensions import SCHEMA
+
+        path = self.root / "runs.db"
+        job = dict(run_id="run-one", attempt=1, lease_id="lease")
+        run = dict(status="running", attempt=1, cursor=0, lease=dict(id="lease", expires_at=time.time() + 90))
+        with db(path) as c:
+            c.executescript((ROOT / "db" / "schema.sql").read_text() + SCHEMA)
+            c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)",
+                      (job["run_id"], "dev", "reviewer", "central", "running", int(time.time()), 0, json.dumps(run)))
+        with telemetry_stream(dict(driver="acp", activity=(path, job))) as err:
+            result = harnesses.parse(self.direct(self.spec(), stderr=err, ACP_PROGRESS="1"))
+        self.assertEqual(result["exit_code"], 0)
+        report = activity(path, job["run_id"], dict(id="dev"))
+        events = report["timeline"]
+        tools = [event for event in events if "permission" not in event]
+        self.assertEqual([(e["kind"], e["name"], e["status"]) for e in tools], [
+            ("tool_start", "edit", "pending"), ("tool_start", "edit", "in_progress"), ("tool_end", "edit", "completed"),
+        ])
+        self.assertEqual(tools[1]["paths"], ["/work/fixture.py"])
+        self.assertEqual([e["call"] for e in tools], [1, 1, 1])
+        self.assertEqual(report["tools"], {"edit": dict(calls=1, failed=0, running=0)})
+        self.assertEqual([(e["kind"], e["name"], e["permission"]) for e in events if "permission" in e], [
+            ("tool_end", "edit", "allowed"), ("tool_end", "read", "denied"), ("tool_end", "fetch", "denied"),
+        ])
+        serialized = json.dumps(events)
+        for secret in ("Fix it", "FILE_CONTENTS", "COMMAND_ARGUMENTS", "RAW_OUTPUT", "TOOL_OUTPUT",
+                       "Edit value", "/etc/passwd", "/workspace/other"):
+            self.assertNotIn(secret, serialized)
+
+    def test_activity_store_failure_does_not_stop_draining(self):
+        from runner import activity
+
+        with patch.object(activity, "record", side_effect=OSError("activity unavailable")) as record:
+            with activity.telemetry_stream(dict(driver="acp", activity=(None, {}))) as err:
+                result = harnesses.parse(self.direct(self.spec(), stderr=err))
+        record.assert_called_once()
+        self.assertEqual(result["exit_code"], 0)
+
+    def test_closed_activity_sink_does_not_change_summary(self):
+        spec = self.spec()
+        expected = harnesses.parse(self.direct(spec))
+        read_fd, write_fd = os.pipe()
+        os.close(read_fd)
+        try:
+            result = harnesses.parse(self.direct(spec, stderr=write_fd))
+        finally:
+            os.close(write_fd)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(result["acp"], expected["acp"])
 
     def test_stop_reasons_version_mismatch_and_timeout(self):
         for stop, want in (("max_tokens", "incomplete"), ("max_turn_requests", "incomplete"), ("refusal", "failed"), ("cancelled", "failed")):
