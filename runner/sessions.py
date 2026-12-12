@@ -144,15 +144,20 @@ class WorkerSession:
 
         def beat():
             while not stop.wait(HEARTBEAT_SECONDS):
-                try:
-                    if not self.renew(agent_seconds):
+                for attempt in range(2):
+                    try:
+                        if not self.renew(agent_seconds):
+                            return
+                        break
+                    except Conflict as exc:
+                        # A refused renewal is terminal: the claim or the deadline is gone.
+                        self._heartbeat_error = exc
                         return
-                except Conflict as exc:
-                    self._heartbeat_error = exc
-                    return
-                except Exception:
-                    self._heartbeat_error = Conflict("Could not renew the coding run lease")
-                    return
+                    except Exception as exc:
+                        # A transient store error, such as a locked database, gets one retry before it counts.
+                        if attempt:
+                            self._heartbeat_error = Conflict(f"Could not renew the coding run lease: {exc}")
+                            return
 
         thread = Thread(target=beat, daemon=True)
         thread.start()

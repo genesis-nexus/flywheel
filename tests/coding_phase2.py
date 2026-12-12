@@ -68,6 +68,39 @@ class DraftBody(unittest.TestCase):
         self.assertNotIn("tokens:", body)
 
 
+class LeaseHeartbeat(unittest.TestCase):
+    """The worker's own heartbeat is what keeps a long run alive."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "hub.sqlite"
+        with db(self.path) as c:
+            c.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+        sessions.initialize(self.path)
+        now = int(time.time())
+        self.run = dict(status="running", attempt=1, lease=dict(
+            id="claim", claimed_at=now, expires_at=now + 2, renew_until=now + 60))
+        with db(self.path) as c:
+            c.execute("INSERT INTO runs VALUES (?,?)", ("run", json.dumps(self.run)))
+        self.worker = sessions.WorkerSession(
+            self.path, dict(run_id="run", attempt=1, lease_id=hashlib.sha256(b"claim").hexdigest()))
+
+    def test_heartbeat_keeps_the_lease_past_its_original_expiry(self):
+        with patch.object(sessions, "HEARTBEAT_SECONDS", 0.2):
+            with self.worker.heartbeat(60, "a1"):
+                time.sleep(3)  # the claim's own expiry was two seconds in
+                self.worker.check()
+                with db(self.path, write=False) as c:
+                    lease = json.loads(c.execute("SELECT snapshot FROM runs").fetchone()[0])["lease"]
+                self.assertGreater(lease["expires_at"], self.run["lease"]["expires_at"])
+
+    def test_without_the_heartbeat_the_same_lease_expires(self):
+        time.sleep(3)
+        with self.assertRaises(sessions.LeaseExpired):
+            self.worker.check()
+
+
 class GitHubFixture:
     def __init__(self,owner,base,tree,target):
         self.repo,self.base,self.tree,self.target=owner,base,tree,target
