@@ -93,7 +93,9 @@ def _hermes(profile):
 
 DRIVERS = ("native", "acp")
 # ACP agent command per harness. pi has no ACP mode of its own: `pi-acp` is a separate npm adapter that
-# starts `pi`. mini-swe-agent and freehand do not publish an ACP mode.
+# starts `pi`. mini-swe-agent and freehand do not publish an ACP mode. Pins: runner/images/<name>/Dockerfile sets
+# FLYWHEEL_ACP_PROTOCOL and FLYWHEEL_ACP_ADAPTER (goose@GOOSE_VERSION, opencode-ai@OPENCODE_VERSION, pi-acp@PI_ACP_VERSION).
+# `hermes acp` ships in the Hermes image, which is pinned by digest; its recipe-level pin is not set yet.
 ACP_COMMANDS = {HERMES: ["hermes", "acp"], "opencode": ["opencode", "acp"], "goose": ["goose", "acp"], "pi": ["pi-acp"]}
 # Extra config an ACP launch needs on top of the native adapter's files and env (ACP has no flag for the model).
 ACP_FILES = {

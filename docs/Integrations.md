@@ -217,7 +217,10 @@ installs (see the pull request).
 - `"driver": "acp"` drives `hermes`, `opencode`, `goose` or `pi` over the Agent Client Protocol (v1, stdio)
   instead of their native headless command, with the same endpoint, metering and subscription transport.
   `session/request_permission` is answered by one policy (deny network fetches and paths outside the work
-  directory) and the `session/update` stream is summarised into the run record. See
+  directory) and the `session/update` stream is summarised into the run record. The agent images pin the
+  protocol (`FLYWHEEL_ACP_PROTOCOL=1`) and the adapter version (`FLYWHEEL_ACP_ADAPTER`). The run record's
+  `harness.acp` carries both, plus the name and version the agent reports. An agent on another protocol version
+  is refused, and an image without the ACP binary fails with a message naming the missing command. See
   `benchmarks/coding_harness/README.md`.
 - The artifact body also carries the agent's exit code, run time, model calls and token counts.
 
