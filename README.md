@@ -42,6 +42,24 @@ Install Python 3.12. Download a native archive for your platform from [the lates
 
 Open the **Local developer** sign-in link printed in the terminal. Keep the terminal running while you use Flywheel. To try a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
 
+### If macOS refuses to run it
+
+The macOS archives are built without an Apple developer certificate, so the first launch can be blocked. Each case has a one-line fix, run in the terminal from the folder you extracted.
+
+| What you see | What to do |
+| --- | --- |
+| "cannot be opened because the developer cannot be verified" | `xattr -dr com.apple.quarantine .` then run `./run.sh` again, or use System Settings → Privacy & Security → Open Anyway |
+| "bad CPU type in executable" | Wrong archive: `macos-arm64` is for Apple silicon, `macos-x64` is for Intel |
+| `Killed: 9` with no other message on Apple silicon | `codesign --force --sign - bin/flywheel`, then run `./run.sh` again |
+| `Flywheel needs Python 3.12 or newer` | `brew install python`, then open a new terminal |
+
+If none of that works, build it on the machine instead. That needs the Xcode command line tools (`xcode-select --install`) and Rust 1.90 or later (`curl https://sh.rustup.rs -sSf | sh`), then:
+
+```sh
+cargo build --release --locked
+./run.sh --bin target/release/flywheel
+```
+
 ## Set up your first coding workflow
 
 1. **Connect Hermes.** Start Docker or Podman. In the local console, choose **Setup → Set up Hermes**. Select your local Git checkout and choose the **AI model** connection. Choose **Save Hermes settings**. [Model subscription setup](desktop/subscriptions/README.md)
@@ -99,6 +117,7 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 
 | I want to… | Guide |
 | --- | --- |
+| What changed in this release | [Release notes](docs/Release-Notes.md) |
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
 | Configure a coding worker or GitHub draft publisher | [Coding profile reference](docs/Coding-Profile.md) |
