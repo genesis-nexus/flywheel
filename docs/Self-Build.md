@@ -74,7 +74,7 @@ When the reviewer selects **Open draft PR**, the target branch tip must still ma
 
 ## Patch limits and human-led changes
 
-- **One brief, one patch.** Keep the full patch under 24 KB and cap each execution stage at 600 seconds. If a stage has a shorter configured timeout, use that limit. If the work won’t fit, stop and ask a human to narrow the brief rather than raising the limits.
+- **One brief, one patch.** Keep the full patch under 24 KB and keep each stage within the profile's time limits: `agent_seconds` (default 2700) for the agent and `job_seconds` (default 600 more) for the whole step. See the [coding profile reference](Coding-Profile.md). If a stage has a shorter configured timeout, use that limit. If the work won’t fit, stop and ask a human to narrow the brief rather than raising the limits.
 - Do not change [`.github/workflows/check.yml`](../.github/workflows/check.yml) through self-build, even to make a candidate pass.
 - Rust core and security code are human-led. Route briefs that touch either area to a human maintainer instead of launching them through self-build.
 
