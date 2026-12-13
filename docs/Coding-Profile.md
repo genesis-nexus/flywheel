@@ -68,6 +68,8 @@ Subscriptions validates the object; the runner uses it for single-account or poo
 
 ## GitHub publisher file
 
+The coding profile may set `branch`. Before dispatch the runner reads that branch's head from the checkout (`origin/<branch>`, no fetch) and fails, naming both commits, if `revision` differs or the branch cannot be read.
+
 The separate `--github-publisher PROFILE` JSON file configures draft PR publication. [`runner/publisher.py`](../runner/publisher.py) loads it and always takes `repository` from the coding profile, overriding any `repository` in the publisher file. The launcher passes `base_branch` to the worker so it can be recorded in the verified candidate. See [operator-managed publisher setup](Integrations.md#operator-managed-publisher-profiles) for GitHub permissions and webhook setup.
 
 | Field | JSON type | Default if omitted | Who reads it and what happens if invalid |

@@ -145,6 +145,8 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Expected an owner/repository name")
     if not re.fullmatch(r"[0-9a-f]{40}", p["revision"]):
         raise CodingError("Pin the coding profile to a full Git commit SHA")
+    if "branch" in p and not (isinstance(p["branch"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", p["branch"])):
+        raise CodingError("Invalid branch name")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", p["network"]) or p["network"] in ("host", "bridge"):
         raise CodingError("Choose a dedicated Docker network for the model endpoint")
     for key in ("hermes_image", "verifier_image"):
@@ -418,6 +420,32 @@ def _trim_slot(session, message=None):
         return True
 
 
+def check_branch_head(profile):
+    """Refuse a pin that is behind the profile's optional `branch`, naming both commits.
+
+    Reads the checkout's origin/<branch> (or a local branch) without touching the network, so the answer is
+    only as fresh as the operator's last fetch. A branch that cannot be read is an error, never a pass.
+    """
+    branch = profile.get("branch")
+    if not branch:
+        return
+    for ref in ("refs/remotes/origin/" + branch, "refs/heads/" + branch):
+        try:
+            done = subprocess.run(["git", "-C", profile["checkout"], "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+                                  capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CodingError(f"Could not query branch {branch} in the checkout to compare it with pinned "
+                              f"revision {profile['revision']}: {exc}") from exc
+        head = done.stdout.strip()
+        if done.returncode == 0 and head:
+            if head != profile["revision"]:
+                raise CodingError(f"Pinned revision {profile['revision']} is not the head of {branch} ({head}). "
+                                  "Fetch the checkout and re-pin the coding profile.")
+            return
+    raise CodingError(f"Could not find branch {branch} in the checkout to compare it with pinned revision "
+                      f"{profile['revision']}. Fetch the checkout, or remove branch from the profile.")
+
+
 def _coding_run(profile, job, session, metrics, phase, tail):
     phase("admit")
     if not _trim_slot(session):
@@ -431,6 +459,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                                      text=True, timeout=15).strip()
     if commit != base:
         raise CodingError("The coding profile must pin a commit object")
+    check_branch_head(profile)
     tree = subprocess.check_output([*repo, "rev-parse", "--verify", base + "^{tree}"],
                                    text=True, timeout=15).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", tree):
