@@ -714,14 +714,15 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             (inputs / "candidate.patch").chmod(0o644)
             # Reconstruct only the exact submitted patch. Ignored or untracked scratch
             # files from the agent must never affect the independent check.
+            # The verifier's scope check reads the brief, so it is mounted before the verify stage.
+            (inputs / "issue.md").write_text(job["brief"], encoding="utf-8")
+            (inputs / "issue.md").chmod(0o644)
             checking_patch = profile.get("verification") == "patch"
             command = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
             phase("verify")
             rc, output, _ = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
             # Use the runner's checker in a fresh offline container, not code or files from /work.
-            (inputs / "issue.md").write_text(job["brief"], encoding="utf-8")
-            (inputs / "issue.md").chmod(0o644)
             checker = Path(__file__).with_name("checks") / "rubric.py"
             (inputs / "rubric.py").write_bytes(checker.read_bytes())
             (inputs / "rubric.py").chmod(0o644)
