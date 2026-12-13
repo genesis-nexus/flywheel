@@ -316,7 +316,7 @@ def _write_lesson(profile, session, candidate, patch_text):
             cue=f"when a first attempt fails at {failure} on this repository",
             lesson=lesson[:lessons.MAX_LESSON_CHARS],
             change={"change.diff": str(patch_text)},
-        ))
+        ), leak_patterns=profile.get("leak_patterns"))
     except (OSError, ValueError, KeyError):
         return  # a lesson that cannot be admitted is not a reason to fail the run
 

@@ -71,11 +71,11 @@ Subscriptions validates the object; the runner uses it for single-account or poo
 A repository can carry lessons from earlier runs: what was adopted or rejected, the attempts that
 show it, and the change itself. A run reads them; nothing a run does can write them.
 
-The library lives under the same per-repository state directory the memory store uses:
+The library lives in a per-repository state directory beside the checkout (`.hermes-memory` is only that directory's name; nothing else in this repository uses it):
 
 | Path | What it is |
 | --- | --- |
-| `.hermes-memory/<owner>__<name>/lessons/INDEX.md` | The map: one row per entry, newest first, inside an 8,192-byte cap |
+| `.hermes-memory/<owner>__<name>/lessons/INDEX.md` | The map: one row per entry, newest first by each entry's stored `sequence` counter, inside an 8,192-byte cap |
 | `.../lessons/entries/<task>/EXPERIENCE.md` | Verdict, confidence, cue, lesson, and the attempts behind it |
 | `.../lessons/entries/<task>/change/` | The adopted change, file by file |
 
@@ -89,7 +89,9 @@ Admission is structural, not prose. `runner/lessons.py` refuses an entry unless:
 - `evidence` names at least two attempts as `<run>#<attempt>`, and at least one passed while another failed — a lesson is a behavioural contrast, not one trajectory read by a model that already knows the answer;
 - the cue names a situation in at least two words, and the lesson is one paragraph of at most 600 characters;
 - the change holds at most 32 files and 65,536 bytes, with no path outside the entry;
-- the entry carries no verifier output (`verifier_exit`, `patch_verified`, `pass_rate` and similar) in its name or its text, and no answer-key path when the caller declares one.
+- the entry carries no verifier output (`verifier_exit`, `patch_verified`, `pass_rate` and similar) in its name or its text, and no answer-key path when the caller declares one (`Library.add(..., leak_patterns=...)`; the coding pipeline passes the profile's optional `leak_patterns` list). Marker matching ignores case and whitespace, and every piece of evidence needs a non-empty run id.
+
+`add` and `forget` take an exclusive file lock and `INDEX.md` is replaced atomically, so concurrent runs cannot interleave or expose a truncated index.
 
 Caps refuse rather than truncate. The library holds 64 entries: the next one is refused with the
 instruction to forget an entry first. `INDEX.md` drops its oldest rows when it would pass 8,192 bytes

@@ -16,7 +16,8 @@ text pretending to be mechanism:
 - Caps refuse rather than truncate. If you add some, cut some: a library at its cap refuses the
   next entry and names what to forget.
 
-Layout, under the same per-repository state directory the memory store uses:
+Layout, under a per-repository state directory beside the checkout (``.hermes-memory`` is only
+the directory's name; nothing else in this repository reads or writes it):
 
     <checkout parent>/.hermes-memory/<owner>__<name>/lessons/INDEX.md
     <checkout parent>/.hermes-memory/<owner>__<name>/lessons/entries/<task>/EXPERIENCE.md
@@ -25,14 +26,17 @@ Layout, under the same per-repository state directory the memory store uses:
 That directory is host state. It is mounted read-only into the agent so a run can read what
 earlier runs learned, and nothing a run does can write it.
 """
+import fcntl
 import fnmatch
 import hashlib
+import os
 import random
 import re
 import shutil
+from contextlib import contextmanager
 from pathlib import Path
 
-STATE_ROOT = ".hermes-memory"  # the per-repository state directory; the memory store shares it
+STATE_ROOT = ".hermes-memory"  # the per-repository state directory name; only this library uses it today
 LESSONS = "lessons"
 INDEX = "INDEX.md"
 EXPERIENCE = "EXPERIENCE.md"
@@ -139,17 +143,25 @@ def assign_ids(labels, *, seed):
     return {_anon_id(index): label for index, label in enumerate(ordered)}
 
 
+def _marker_pattern(marker):
+    """Case-insensitive, whitespace-tolerant: ``Verifier_Exit`` and ``pass_ rate`` both match."""
+    return re.compile(r"\s*".join(re.escape(char) for char in marker), re.IGNORECASE)
+
+
+_MARKER_PATTERNS = tuple((marker, _marker_pattern(marker)) for marker in GRADER_MARKERS)
+
+
 def assert_no_grader_verdicts(files):
     """Refuse a tree carrying the verifier's own output, by path and by content."""
     for rel in sorted(files):
-        for marker in GRADER_MARKERS:
-            if marker in rel:
+        for marker, pattern in _MARKER_PATTERNS:
+            if pattern.search(rel):
                 raise ValueError(
                     f"{rel!r} has {marker!r} in its name; an entry cannot carry the verifier's "
                     f"verdict, so rename or drop that file")
         body = str(files[rel])
-        for marker in GRADER_MARKERS:
-            if marker in body:
+        for marker, pattern in _MARKER_PATTERNS:
+            if pattern.search(body):
                 raise ValueError(
                     f"{rel!r} contains {marker!r}; an entry is served to later runs as evidence, "
                     f"not as a passing grade, so remove that string")
@@ -231,17 +243,39 @@ class Library:
         """The directory a run is pointed at, or None when there is nothing to read."""
         return self.root if self.exists() and self.entries() else None
 
+    @contextmanager
+    def _locked(self):
+        """An exclusive advisory lock, so two runs finishing together cannot interleave writes.
+
+        The lock file sits beside the library, not inside it: the library is what gets mounted.
+        """
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.root.parent / ".lessons.lock", "a+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
     def forget(self, task):
         """Drop one entry and rebuild INDEX.md. Unknown tasks are ignored."""
-        directory = self.entry_dir(task)
-        if not directory.is_dir():
-            return False
-        shutil.rmtree(directory, ignore_errors=True)
-        self.rebuild_index()
-        return True
+        with self._locked():
+            directory = self.entry_dir(task)
+            if not directory.is_dir():
+                return False
+            shutil.rmtree(directory, ignore_errors=True)
+            self.rebuild_index()
+            return True
 
-    def add(self, entry):
-        """Admit one lesson. Raises ValueError listing what is wrong; writes nothing on refusal."""
+    def add(self, entry, leak_patterns=None):
+        """Admit one lesson. Raises ValueError listing what is wrong; writes nothing on refusal.
+
+        ``leak_patterns`` are answer-key path globs; a change touching one is refused.
+        """
+        with self._locked():
+            return self._add(entry, leak_patterns)
+
+    def _add(self, entry, leak_patterns):
         task = str(entry.get("task", "")).strip()
         if not task:
             raise ValueError("an entry needs a task name")
@@ -261,6 +295,7 @@ class Library:
         if not lesson or len(lesson) > MAX_LESSON_CHARS:
             raise ValueError(f"the lesson is one short paragraph, at most {MAX_LESSON_CHARS} characters")
         change = self._change(entry.get("change") or {})
+        assert_no_leak_paths(change, leak_patterns)
         body = self._experience(task, verdict, confidence, evidence, cue, lesson, change)
         assert_no_grader_verdicts({EXPERIENCE: body})  # the entry is served to later runs
         if len(body.encode("utf-8")) > MAX_ENTRY_BYTES:
@@ -270,6 +305,9 @@ class Library:
                 f"the library is at its {MAX_ENTRIES}-entry cap: forget an entry before adding "
                 f"another, so it stays readable instead of growing forever")
         directory = self.entry_dir(task)
+        sequence = self._next_sequence(exclude=directory)
+        body = body.replace(f"- **attempts**: {len(evidence)}\n",
+                            f"- **attempts**: {len(evidence)}\n- **sequence**: {sequence}\n", 1)
         shutil.rmtree(directory / CHANGE, ignore_errors=True)
         directory.mkdir(parents=True, exist_ok=True)
         (directory / EXPERIENCE).write_text(body, encoding="utf-8")
@@ -292,7 +330,10 @@ class Library:
         for item in evidence:
             if not isinstance(item, dict):
                 raise ValueError("each piece of evidence is a dict of run, attempt and outcome")
-            ident = attempt_id(item.get("run"), item.get("attempt"))
+            run = item.get("run")
+            if not isinstance(run, str) or not run.strip():
+                raise ValueError("each piece of evidence needs a real, non-empty run id")
+            ident = attempt_id(run, item.get("attempt"))
             if not ATTEMPT_ID.fullmatch(ident):
                 raise ValueError(f"not an attempt id: {ident!r}; expected <run>#<attempt>")
             if ident in seen:
@@ -372,7 +413,7 @@ class Library:
 
     def rebuild_index(self):
         """Regenerate INDEX.md from what is on disk, newest first, inside its byte cap."""
-        names = sorted(self.entries(), key=self._written, reverse=True)
+        names = sorted(self.entries(), key=self._order, reverse=True)
         header = [
             "# Lessons — " + self.root.parent.name,
             "",
@@ -394,7 +435,9 @@ class Library:
         rows = header + [line for block in kept for line in block]
         rows += self._index_note(dropped) if dropped else []
         self.root.mkdir(parents=True, exist_ok=True)
-        self.index.write_text("\n".join(rows), encoding="utf-8")
+        temporary = self.root / (INDEX + ".tmp")
+        temporary.write_text("\n".join(rows), encoding="utf-8")
+        os.replace(temporary, self.index)  # a reader sees the old index or the new, never half
         return self.index
 
     def _index_block(self, name):
@@ -415,8 +458,21 @@ class Library:
     def _index_note(self, dropped):
         return [f"_{dropped} older entries are not listed here; open `{ENTRIES}/` directly._", ""]
 
-    def _written(self, name):
+    def _sequence(self, entry):
         try:
-            return (self.root / ENTRIES / name / EXPERIENCE).stat().st_mtime
-        except OSError:
-            return 0.0
+            return int(self._field(entry, "sequence"))
+        except ValueError:
+            return 0
+
+    def _next_sequence(self, exclude=None):
+        """One more than the highest sequence on disk (ignoring the entry being replaced)."""
+        return 1 + max((self._sequence(self.root / ENTRIES / name) for name in self.entries()
+                        if self.root / ENTRIES / name != exclude), default=0)
+
+    def _order(self, name):
+        """Index order, newest first: the entry's own ``sequence`` counter, then its name.
+
+        Both come from the entry's data, so a copy or restore (which resets mtimes) does not
+        reorder the index. Entries without a sequence sort as oldest, by name.
+        """
+        return (self._sequence(self.root / ENTRIES / name), name)

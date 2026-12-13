@@ -1,6 +1,7 @@
 """The per-repository lesson library: admission, the index, the tripwires and retrieval."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import stat
@@ -134,6 +135,57 @@ class LibraryTests(unittest.TestCase):
             lessons.assert_no_leak_paths({"tests/expected.json": "{}"}, ["expected.json"])
         self.assertIn("answer-key", str(caught.exception))
         lessons.assert_no_leak_paths({"tests/other.json": "{}"}, ["expected.json"])
+
+    def test_add_enforces_the_answer_key_tripwire(self):
+        library = self.library()
+        with self.assertRaises(ValueError) as caught:
+            library.add(adopted(change={"tests/expected.json": "{}"}), leak_patterns=["expected.json"])
+        self.assertIn("answer-key", str(caught.exception))
+        self.assertEqual(library.entries(), [])
+        library.add(adopted(change={"tests/other.json": "{}"}), leak_patterns=["expected.json"])
+
+    def test_a_missing_or_blank_run_id_is_refused(self):
+        for run in (None, "", "  ", 7):
+            evidence = [dict(run=run, attempt=1, outcome="failed"),
+                        dict(run="run-a", attempt=2, outcome="passed")]
+            library = self.library()
+            with self.assertRaises(ValueError) as caught:
+                library.add(adopted(evidence=evidence))
+            self.assertIn("run id", str(caught.exception))
+            self.assertEqual(library.entries(), [])
+
+    def test_grader_markers_match_any_case_and_spacing(self):
+        for text in ("Verifier_Exit: 0", "pass_ rate=1", "PASS_RATE", "pass _ rate", "Patch_Verified"):
+            with self.assertRaises(ValueError):
+                self.library().add(adopted(change={"notes.md": text}))
+        with self.assertRaises(ValueError):
+            self.library().add(adopted(change={"Verifier_Exit.txt": "x"}))
+
+    def test_the_index_is_replaced_atomically_and_locked_writes_leave_no_temp(self):
+        library = self.library()
+        library.add(adopted())
+        with unittest.mock.patch("runner.lessons.os.replace", wraps=lessons.os.replace) as replace:
+            library.add(adopted(task="second lesson", cue="when a second lesson is added"))
+        replace.assert_called_once()
+        self.assertEqual(Path(replace.call_args[0][1]), library.index)
+        self.assertFalse((library.dir / (lessons.INDEX + ".tmp")).exists())
+        self.assertTrue((library.dir.parent / ".lessons.lock").exists())
+        self.assertFalse((library.dir / ".lessons.lock").exists())
+
+    def test_index_order_comes_from_the_entries_not_mtime(self):
+        library = self.library()
+        for name in ("alpha", "beta", "gamma"):
+            library.add(adopted(task=name, cue=f"when {name} happens again"))
+        def order():
+            text = library.index.read_text(encoding="utf-8")
+            return sorted(("alpha", "beta", "gamma"), key=lambda n: text.index(f"entries/{n}/"))
+        self.assertEqual(order(), ["gamma", "beta", "alpha"])
+        for offset, name in enumerate(("gamma", "beta", "alpha")):  # scramble mtimes
+            os.utime(library.entry_dir(name) / lessons.EXPERIENCE, (1000 + offset, 1000 + offset))
+        library.rebuild_index()
+        self.assertEqual(order(), ["gamma", "beta", "alpha"])
+        library.add(adopted(task="alpha", cue="when alpha happens again"))  # re-adding makes it newest
+        self.assertEqual(order()[0], "alpha")
 
     def test_a_path_outside_the_change_is_refused(self):
         for rel in ("../escape.txt", "/etc/passwd"):
