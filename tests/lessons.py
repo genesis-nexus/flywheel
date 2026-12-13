@@ -221,13 +221,34 @@ class LibraryTests(unittest.TestCase):
     def test_the_mount_is_read_only_and_only_there_when_there_are_lessons(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
-        profile = validate_profile({**base_profile(root), "agent": "hermes"}, root)
+        profile = validate_profile({**base_profile(root), "agent": "hermes", "lessons": True}, root)
         self.assertEqual(lessons.mount(profile), [])
         self.assertEqual(lessons.pointer(profile), "")
         Library(lessons.home(profile)).add(adopted())
         self.assertEqual(lessons.mount(profile),
                          ["--volume", str(lessons.home(profile)) + ":" + lessons.LESSONS_DIR + ":ro"])
         self.assertIn(lessons.LESSONS_DIR, lessons.pointer(profile))
+
+
+class OptInTests(unittest.TestCase):
+    def test_the_switch_is_a_validated_boolean_off_by_default(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        self.assertIs(validate_profile(base_profile(root), root)["lessons"], False)
+        for bad in ("true", 1, None, [], {}):
+            with self.assertRaises(hermes_coding.CodingError):
+                validate_profile({**base_profile(root), "lessons": bad}, root)
+
+    def test_off_mounts_and_points_at_nothing_even_when_a_library_exists(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        profile = validate_profile({**base_profile(root), "agent": "hermes"}, root)
+        Library(lessons.home(profile)).add(adopted())
+        self.assertEqual(lessons.mount(profile), [])
+        self.assertEqual(lessons.pointer(profile), "")
+        contexts, argvs = RunIntegrationTests().scripted(root, profile)
+        self.assertNotIn(lessons.LESSONS_DIR, contexts[0]["instruction"])
+        self.assertNotIn(lessons.LESSONS_DIR, " ".join(" ".join(argv) for argv in argvs))
 
 
 class SelectionTests(unittest.TestCase):
@@ -263,7 +284,7 @@ class RunIntegrationTests(unittest.TestCase):
     def test_a_run_is_pointed_at_the_lessons_and_mounts_them_read_only(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
-        profile = validate_profile({**base_profile(root), "agent": "hermes"}, root)
+        profile = validate_profile({**base_profile(root), "agent": "hermes", "lessons": True}, root)
         Library(lessons.home(profile)).add(adopted())
         contexts, argvs = self.scripted(root, profile)
         self.assertIn(lessons.LESSONS_DIR, contexts[0]["instruction"])
@@ -274,7 +295,7 @@ class RunIntegrationTests(unittest.TestCase):
     def test_a_repository_without_lessons_is_told_nothing(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root, True)
-        profile = validate_profile({**base_profile(root), "agent": "hermes"}, root)
+        profile = validate_profile({**base_profile(root), "agent": "hermes", "lessons": True}, root)
         contexts, argvs = self.scripted(root, profile)
         self.assertNotIn(lessons.LESSONS_DIR, contexts[0]["instruction"])
         self.assertNotIn(lessons.LESSONS_DIR, " ".join(" ".join(argv) for argv in argvs))
@@ -342,13 +363,29 @@ class FakeSession:
         return "evidence"
 
 
+class DefaultOffProducerTests(unittest.TestCase):
+    """Without the switch a fail-then-pass leaves no directory, no mount and no pointer."""
+
+    def test_nothing_is_captured_mounted_or_pointed_at(self):
+        case = ProducerTests("test_a_failed_attempt_then_a_passing_one_becomes_a_lesson")
+        case.setUp()
+        self.addCleanup(shutil.rmtree, case.root, True)
+        case.profile = validate_profile({**base_profile(case.root), "agent": "hermes"}, case.root)
+        case.attempt(1, FAILING, rubric_passed=False)
+        case.attempt(2, PASSING, rubric_passed=True)
+        self.assertFalse(lessons.home(case.profile).exists())
+        self.assertFalse(lessons.home(case.profile).parent.exists())
+        self.assertEqual(lessons.mount(case.profile), [])
+        self.assertEqual(lessons.pointer(case.profile), "")
+
+
 class ProducerTests(unittest.TestCase):
     """The pipeline's own fail-then-pass is the only thing that admits a lesson."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
-        self.profile = validate_profile({**base_profile(self.root), "agent": "hermes"}, self.root)
+        self.profile = validate_profile({**base_profile(self.root), "agent": "hermes", "lessons": True}, self.root)
         self.hub = self.root / "hub.sqlite"
         initialize(self.hub)
 
@@ -390,6 +427,8 @@ if stage == 'rubric':
         self.assertEqual((entry / lessons.CHANGE / "change.diff").read_text(encoding="utf-8"), PASSING)
         self.assertIn("when a first attempt fails at the rubric on this repository",
                       library.index.read_text(encoding="utf-8"))
+        self.assertTrue(lessons.mount(self.profile))
+        self.assertIn(lessons.LESSONS_DIR, lessons.pointer(self.profile))
 
     def test_a_passing_attempt_with_nothing_before_it_records_nothing(self):
         self.attempt(1, PASSING, rubric_passed=True)

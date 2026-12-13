@@ -163,6 +163,8 @@ def validate_profile(value, base_dir, personal=None):
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
     harnesses.validate(p)
+    if type(p.setdefault("lessons", False)) is not bool:
+        raise CodingError("lessons must be true or false")
     def whole(key, default, low, high):
         value = p.get(key, default)
         if type(value) is not int or not low <= value <= high:
@@ -273,6 +275,8 @@ def _capture_lesson(profile, session, candidate, patch_text):
     The pipeline already produces the only evidence the gate admits: an earlier attempt on this run
     that failed the check, and this attempt that passed. Nothing is inferred and the repository is
     not read a second time; the lesson is the difference between the two patches."""
+    if profile.get("lessons") is not True:
+        return  # the library is opt-in: off by default, nothing is written or created
     try:
         _write_lesson(profile, session, candidate, patch_text)
     except Exception:  # a lesson is never a reason to fail the coding step

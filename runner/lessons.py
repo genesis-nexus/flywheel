@@ -103,7 +103,9 @@ def home(profile):
 
 
 def mount(profile):
-    """Mount the library read-only when it has something to say, so a run can read it."""
+    """Mount the library read-only when the profile opts in and it has something to say."""
+    if profile.get("lessons") is not True:
+        return []
     try:
         if not (home(profile) / INDEX).is_file():
             return []

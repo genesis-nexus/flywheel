@@ -25,6 +25,7 @@ In the tables, **runner** means [`runner/hermes_coding.py`](../runner/hermes_cod
 | `metered` | Boolean | `false` | Harnesses reject non-booleans. `true` routes native Hermes through the same metered guest as the other harnesses. |
 | `toolsets` | String | `file` | Subscriptions and harnesses pass this through to the native Hermes command. No profile-level validation; unusable values can fail agent launch. Hermes ACP uses its own file-only tool configuration. Flywheel can set `toolsets` when building the run's extension bundle. |
 | `bundle` | String directory path | Unset in the file; the launcher’s worker supplies a per-run bundle | Runner mounts it read-only in the Hermes agent container via `runner/activity.py`. The native, unmetered Hermes command in subscriptions uses its `skills`, `plugins`, and `config.yaml`. The generated bundle overrides any file value during normal launcher use. A manually supplied value is not validated or resolved relative to the profile; if used, a bad value can fail mounting or Hermes setup. |
+| `lessons` | Boolean | `false` | Runner rejects non-booleans at load. `true` turns on per-repository lessons: the runner captures a lesson after a fail-then-pass retry, mounts the library read-only at `/opt/flywheel-lessons` and adds the pointer line to the step instruction (`runner/lessons.py` supplies the mount and pointer). `false` or omitted: no lesson is written, no directory is created, nothing is mounted and no line is added. |
 
 See [#74](https://github.com/genesis-nexus/flywheel/issues/74) for the verifier field additions.
 
@@ -79,7 +80,7 @@ The library lives in a per-repository state directory beside the checkout (`.her
 | `.../lessons/entries/<task>/EXPERIENCE.md` | Verdict, confidence, cue, lesson, and the attempts behind it |
 | `.../lessons/entries/<task>/change/` | The adopted change, file by file |
 
-When the library has entries, the runner mounts it read-only at `/opt/flywheel-lessons` and adds one
+With `lessons: true` and a library that has entries, the runner mounts it read-only at `/opt/flywheel-lessons` and adds one
 line to the step instruction pointing at `INDEX.md`. Retrieval is directory scoping plus an agent
 opening what looks relevant: there is no vector store, no embedding call and no API cost.
 
@@ -97,7 +98,7 @@ Caps refuse rather than truncate. The library holds 64 entries: the next one is 
 instruction to forget an entry first. `INDEX.md` drops its oldest rows when it would pass 8,192 bytes
 and says how many it left out.
 
-Entries are written by the host, not by a run. `Library.add` is the only writer, and the pipeline
+The feature is off unless the profile sets `lessons: true`. Entries are written by the host, not by a run. `Library.add` is the only writer, and the pipeline
 is its only source: when an earlier attempt on the same run failed the check and the current attempt
 passed, `_capture_lesson` reads the two attempt records, names the files the passing attempt added or
 dropped, and admits an entry with verdict `adopted`, confidence `medium`, both attempt ids and the
