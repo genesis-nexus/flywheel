@@ -99,6 +99,7 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 
 | I want to… | Guide |
 | --- | --- |
+| What changed in this release | [Release notes](docs/Release-Notes.md) |
 | Design workflows, inspect outcomes, or try an offline preview | [Workspace guide](docs/Workspace.md) |
 | Connect an agent or isolate a worker | [Agent integrations](docs/Integrations.md) · [Runtime security](docs/Runtime-Security.md) |
 | Configure a coding worker or GitHub draft publisher | [Coding profile reference](docs/Coding-Profile.md) |
