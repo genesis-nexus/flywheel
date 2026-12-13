@@ -208,6 +208,12 @@ class WorkerSession:
         if record["last_output"]:
             message += "\nLast output:\n" + record["last_output"]
         with db(self.path) as c:
+            if (candidate := record.get("candidate")) is not None:
+                body = candidate["body"]
+                c.execute("UPDATE coding_attempts SET phase='finished',candidate=?,body_hash=? "
+                          "WHERE run=? AND attempt=? AND lease=?",
+                          (json.dumps(dict(candidate, base_branch=self.publication_base)),
+                           hashlib.sha256(body.encode()).hexdigest(), self.rid, self.attempt, self.lease))
             event(c,self.rid,self.attempt,"phase",message)
 
 
@@ -273,6 +279,55 @@ def load_tests(loader, suite, pattern):
             self.clock.time.return_value = 100
             key = hashlib.sha256(b"claim").hexdigest()
             self.worker = WorkerSession(self.path, dict(run_id="run", attempt=1, lease_id=key))
+
+        def test_hermes_session_summary_extracts_only_the_conclusion_and_read_targets(self):
+            import io
+            import os
+            import sqlite3
+            import subprocess
+            import sys
+            from contextlib import closing
+            from .hermes_coding import _SESSION_SUMMARY, _drain_session_summary
+
+            with tempfile.TemporaryDirectory() as home:
+                with closing(sqlite3.connect(Path(home) / "state.db")) as state, state:
+                    state.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, role, content, tool_calls)")
+                    calls = [dict(function=dict(name=name, arguments=json.dumps(args))) for name, args in [
+                        ("read_file", dict(path="first.py")),
+                        ("search_files", dict(path="src", pattern="second.py")),
+                        ("write_file", dict(path="ignored.py")),
+                    ]]
+                    state.executemany("INSERT INTO messages(role,content,tool_calls) VALUES (?,?,?)", [
+                        ("assistant", "I will look", json.dumps(calls)),
+                        ("tool", "private tool output", None),
+                        ("assistant", "Already implemented.", None),
+                        ("assistant", " \n\t", None),
+                    ])
+                result = subprocess.run([sys.executable, "-I", "-c", _SESSION_SUMMARY],
+                                        env=dict(os.environ, HERMES_HOME=home), capture_output=True, check=True)
+            summary = {}
+            _drain_session_summary(io.BytesIO(result.stdout), subprocess.DEVNULL, summary)
+            self.assertEqual(summary, dict(message="Already implemented.",
+                                           reads=["read_file: first.py", "search_files: src · second.py"]))
+
+        def test_empty_diff_persists_the_failure_body(self):
+            from .hermes_coding import EmptyDiff, _empty_diff_reason
+
+            reason = _empty_diff_reason("Hermes", "Already implemented. token=example " + "é" * 2000,
+                                        ["read_file: first.py", "search_files: second.py"], {})
+            self.assertLessEqual(len(reason.encode()), 2000)
+            self.assertIn("Last assistant message: Already implemented. token=[redacted]", reason)
+            self.assertNotIn("example", reason)
+            self.assertIn("read_file: first.py; search_files: second.py", reason)
+            error = EmptyDiff(reason, "owner/repo", "base")
+            self.worker.fail(str(error), dict(phases=[], last_output="", candidate=error.candidate))
+            with db(self.path, write=False) as c:
+                row = c.execute("SELECT phase,candidate,body_hash FROM coding_attempts").fetchone()
+                self.assertEqual(row["phase"], "finished")
+                candidate = json.loads(row["candidate"])
+                self.assertEqual(candidate["body"], reason)
+                self.assertFalse(candidate["passed"])
+                self.assertEqual(row["body_hash"], hashlib.sha256(reason.encode()).hexdigest())
 
         def test_renewal_outlives_legacy_limit_but_not_profile_deadline(self):
             from .hermes_coding import _lease_error

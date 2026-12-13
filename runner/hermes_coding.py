@@ -29,6 +29,16 @@ class StageTimeout(CodingError):
     pass
 
 
+class EmptyDiff(CodingError):
+    """A completed agent run with no patch to verify or publish."""
+
+    def __init__(self, reason, repository, base):
+        super().__init__(reason)
+        self.candidate = dict(repository=repository, base=base, patch="",
+                              digest=hashlib.sha256(b"").hexdigest(), passed=False, exit_code=1,
+                              error=reason, output=reason, body=reason)
+
+
 class TrimFailed(CodingError):
     """Terminal patch-budget failure; switching accounts must not restart it."""
 
@@ -294,7 +304,7 @@ def _with_account(profile, job, session, metrics):
             if metrics is not None:
                 metrics.update(account=account, accounts_tried=[*tried, account])
             return result
-        except TrimFailed:
+        except (TrimFailed, EmptyDiff):
             raise
         except CodingError as failure:
             if isinstance(session, WorkerSession):
@@ -356,12 +366,112 @@ SECRET = re.compile(r"(?i)(bearer\s+|authorization:\s*\S+\s+|(?:api[_-]?key|toke
                     r"|sk-[A-Za-z0-9_-]{16,}")
 
 
-def _last_output(tail, profile):
-    text = bytes(tail).decode("utf-8", "replace")
+# Native Hermes keeps the transcript in its private tmpfs. Export only the
+# conclusion and file-tool targets before --rm discards the container.
+_SESSION_SUMMARY = r'''
+import json, os, sqlite3
+from contextlib import closing
+from pathlib import Path
+
+reads = []
+try:
+    state = Path(os.environ["HERMES_HOME"]) / "state.db"
+    with closing(sqlite3.connect(state.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+        message = conn.execute("SELECT substr(content, 1, 4096) FROM messages WHERE role='assistant' "
+                               "AND trim(content, char(9, 10, 13, 32)) != '' ORDER BY id DESC LIMIT 1").fetchone()
+        for (raw,) in conn.execute("SELECT tool_calls FROM messages WHERE role='assistant' "
+                                   "AND tool_calls IS NOT NULL ORDER BY id"):
+            if len(reads) >= 20:
+                break
+            try:
+                calls = json.loads(raw)
+            except ValueError:
+                continue
+            for call in calls if isinstance(calls, list) else []:
+                tool = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(tool, dict) or tool.get("name") not in ("read_file", "search_files"):
+                    continue
+                args = tool.get("arguments")
+                if isinstance(args, str):
+                    try:
+                        args = json.loads(args)
+                    except ValueError:
+                        continue
+                if not isinstance(args, dict):
+                    continue
+                fields = ("path",) if tool["name"] == "read_file" else ("path", "file_glob", "pattern")
+                targets = [args[k][:160] for k in fields if isinstance(args.get(k), str) and args[k]]
+                if targets:
+                    reads.append(tool["name"] + ": " + " · ".join(targets))
+                if len(reads) >= 20:
+                    break
+    print("\nFW_SESSION_SUMMARY " + json.dumps({"message": message[0] if message else "", "reads": reads}))
+except (OSError, sqlite3.Error, UnicodeError, RecursionError):
+    pass  # diagnostics must not change the agent's exit status
+'''
+_SESSION_PREFIX = b"FW_SESSION_SUMMARY "
+_SESSION_LIMIT = 128 * 1024
+
+
+def _with_session_summary(command):
+    return ["sh", "-c", 'summary=$1; shift; "$@"; status=$?; '
+            'if [ "$status" -eq 0 ]; then python3 -I -c "$summary" >&2; fi; exit "$status"',
+            "flywheel", _SESSION_SUMMARY, *command]
+
+
+def _drain_session_summary(stream, telemetry, summary):
+    # The subscription transport owns stdout. Keep its protocol unchanged and
+    # forward the existing observer frames while reading the summary on stderr.
+    with stream:
+        while line := stream.readline(_SESSION_LIMIT):
+            if not line.endswith(b"\n"):
+                while line and not line.endswith(b"\n"):
+                    line = stream.readline(_SESSION_LIMIT)
+                continue
+            if line.startswith(_SESSION_PREFIX):
+                try:
+                    value = json.loads(line[len(_SESSION_PREFIX):])
+                    if isinstance(value, dict):
+                        summary["message"] = value.get("message")
+                        summary["reads"] = value.get("reads")
+                except (ValueError, RecursionError):
+                    pass
+            elif telemetry != subprocess.DEVNULL and len(line) <= 4096 and line.startswith(b"FW_EVENT "):
+                try:
+                    os.write(telemetry, line)
+                except OSError:
+                    pass
+
+
+def _redact(text, profile):
     key = profile.get("key_env")
     if key and os.environ.get(key):
         text = text.replace(os.environ[key], "[redacted]")
-    return SECRET.sub(lambda m: (m.group(1) or "") + "[redacted]", text)[-OUTPUT_CAP:]
+    return SECRET.sub(lambda m: (m.group(1) or "") + "[redacted]", text)
+
+
+def _last_output(tail, profile):
+    return _redact(bytes(tail).decode("utf-8", "replace"), profile)[-OUTPUT_CAP:]
+
+
+def _clip(text, limit):
+    data = text.encode("utf-8", "replace")
+    return text if len(data) <= limit else data[:limit - 3].decode("utf-8", "ignore") + "..."
+
+
+def _empty_diff_reason(agent_name, message, reads, profile):
+    reason = f"{agent_name} exited successfully but produced an empty Git diff"
+    # Keep room for both the conclusion and the ordered read trace. Do not let
+    # untrusted text introduce the separator used by the replay record.
+    def clean(text):
+        text = " ".join(_redact(text, profile).split())
+        return "".join(c if c.isprintable() else "?" for c in text)
+
+    conclusion = clean(message) if isinstance(message, str) else ""
+    reason += "\nLast assistant message: " + _clip(conclusion or "Not available.", 1250)
+    trace = "; ".join(clean(line) for line in reads if isinstance(line, str) and line.strip())
+    reason += "\nFiles opened or searched (in order): "
+    return reason + _clip(trace or "No targets recorded.", OUTPUT_CAP - len(reason.encode("utf-8")))
 
 
 def _coding_artifact(profile, job, session=None, metrics=None):
@@ -384,8 +494,12 @@ def _coding_artifact(profile, job, session=None, metrics=None):
     try:
         return _coding_run(profile, job, session, metrics, phase, tail)
     except Exception as exc:
-        record = {"phases": [dict(p) for p in phases], "last_output": _last_output(tail, profile)}
+        # The empty-diff diagnostic already contains the agent's conclusion.
+        record = {"phases": [dict(p) for p in phases],
+                  "last_output": "" if isinstance(exc, EmptyDiff) else _last_output(tail, profile)}
         metrics["last_output"] = record["last_output"]
+        if isinstance(exc, EmptyDiff):
+            record["candidate"] = exc.candidate
         try:
             exc.record = record
         except AttributeError:
@@ -445,6 +559,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
         if not env.get(key):
             raise CodingError("Configured model credential is unavailable")
         env["OPENAI_API_KEY"] = env[key]
+    from . import harnesses
+    from .subscriptions import hermes_command, worker_command
+    agent = profile.get("agent", "hermes")
+    guest = harnesses.uses_guest(profile)
+    collect_hermes_session = agent == "hermes" and profile.get("driver") != "acp"
+    summary = {}
+    reads = []
     phase("setup")
     with tempfile.TemporaryDirectory(prefix="flywheel-input-") as tmp:
         inputs = Path(tmp) / "inputs"
@@ -492,6 +613,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 if prompt is not None:
                     cmd.append("-i")
                 cmd += [*extra, "--entrypoint", entry, image, *args]
+                collect_summary = stage == "agent" and collect_hermes_session
                 if stage == "agent":
                     cmd = worker_command(profile, cmd)
                     if subscription:
@@ -508,8 +630,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     # The agent's stdout is also read for a rolling tail, kept only if the step fails.
                     read = bool(output_limit) or stage == "agent"
                     with telemetry_stream(profile if stage=="agent" else {}) as err, subprocess.Popen(
-                                          cmd, stdin=stdin, env=env, stderr=err,
+                                          cmd, stdin=stdin, env=env,
+                                          stderr=subprocess.PIPE if collect_summary else err,
                                           stdout=subprocess.PIPE if read else subprocess.DEVNULL) as proc:
+                        summary_reader = None
+                        if collect_summary:
+                            summary_reader = Thread(target=_drain_session_summary, args=(proc.stderr, err, summary))
+                            summary_reader.start()
                         stop_idle, idle = Event(), {}
                         idle_seconds = profile.get("idle_seconds") or 0
                         def watch():
@@ -580,6 +707,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                             monitor_stop.set()
                             if reader:
                                 reader.join()
+                            if summary_reader:
+                                summary_reader.join()
                             if monitor_thread:
                                 monitor_thread.join()
                         if idle.get("reason"):
@@ -626,10 +755,6 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                               inputs_mount=True, work=True)
             if rc:
                 raise CodingError("Could not check out the pinned revision")
-            from .subscriptions import hermes_command, worker_command
-            from . import harnesses
-            agent = profile.get("agent", "hermes")
-            guest = harnesses.uses_guest(profile)
             agent_name = "Hermes" if agent == "hermes" else agent
             agent_name += " (ACP)" if profile.get("driver") == "acp" else ""
             if guest:
@@ -638,11 +763,18 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     from .activity import mounts
                     extra += ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work", *mounts(profile)]
                 entry, args = harnesses.command(profile)
+                if collect_hermes_session:
+                    # Run the collector inside the guest's assigned Hermes home, not outside the guest.
+                    spec = json.loads(args[-1])
+                    spec["env"] = {**spec.get("env", {}), "HERMES_HOME": "{home}/hermes"}
+                    spec["argv"] = _with_session_summary(spec["argv"])
+                    args[-1] = json.dumps(spec)
             else:
                 from .activity import mounts
                 extra = ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
                          *mounts(profile)]
                 entry, args = hermes_command(profile, [])
+                entry, *args = _with_session_summary([entry, *args])
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
             harness = None
@@ -650,6 +782,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             started = time.monotonic()
             agent_deadline = started + profile["agent_seconds"]
             while True:
+                summary.clear()
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
@@ -658,6 +791,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 if remaining <= 0:
                     raise StageTimeout("agent timed out")
                 phase("agent")
+                # The stdout fallback must describe this invocation, not a prior follow-up or trim turn.
+                tail.clear()
                 rc, printed, _ = container("agent", profile["hermes_image"], entry, args,
                                            work=True, network=profile["network"], extra=extra,
                                            prompt=json.dumps(context,ensure_ascii=False).encode(),
@@ -683,6 +818,21 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                         raise CodingError(f"{agent_name} did not complete the coding step" + (f" ({reason})" if reason else ""))
                 elif rc:
                     raise CodingError("Hermes did not complete the coding step")
+                if len(reads) < 20:
+                    targets = summary.get("reads")
+                    if isinstance(targets, list):
+                        reads.extend(line for line in targets[:20 - len(reads)] if isinstance(line, str))
+                    acp = (harness or {}).get("acp") or {}
+                    calls = acp.get("calls")
+                    for call in calls if isinstance(calls, list) else []:
+                        if len(reads) >= 20:
+                            break
+                        if isinstance(call, dict) and call.get("kind") in ("read", "search"):
+                            paths = call.get("paths")
+                            paths = [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
+                            targets = " · ".join(paths) or call.get("title")
+                            if isinstance(targets, str) and targets:
+                                reads.append(f"{call['kind']}: {targets}")
                 phase("patch")
                 rc, patch, size = workspace_diff("diff", PATCH_LIMIT)
                 if rc:
@@ -708,7 +858,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 if not session or session.freeze(through):
                     break
             if not patch:
-                raise CodingError(f"{agent_name} exited successfully but produced an empty Git diff")
+                acp = (harness or {}).get("acp") or {}
+                message = summary.get("message") or acp.get("final_message")
+                if not message and agent == "hermes" and not acp:
+                    # Quiet Hermes prints its final response on stdout even when the DB is unavailable.
+                    message = harness["tail"] if harness else _last_output(tail, profile)
+                reason = _empty_diff_reason(agent_name, message, reads, profile)
+                raise EmptyDiff(reason, profile["repository"], base)
             patch_text = patch.decode("utf-8")
             (inputs / "candidate.patch").write_bytes(patch)
             (inputs / "candidate.patch").chmod(0o644)
@@ -798,6 +954,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 label = f"rubric failed ({failure})"
             return {"label": f"{agent_name} patch · {label}", "body": body, "url": None,
                     "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
+        except EmptyDiff:
+            raise  # keep the error and the persisted candidate body identical
         except CodingError as exc:
             if isinstance(exc, TrimFailed):
                 # A spent patch budget is terminal: another account must not buy a second trim.
