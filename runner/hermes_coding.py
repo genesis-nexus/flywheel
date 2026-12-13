@@ -403,6 +403,7 @@ def _write_lesson(profile, session, candidate, patch_text):
     except (OSError, ValueError, KeyError):
         return  # a lesson that cannot be admitted is not a reason to fail the run
 
+
 # Hermes owns the threat patterns, so the scan runs in the image that has them rather than in a
 # second copy here. Anything it refuses never enters the archive, and if the scan cannot run the
 # entries are not archived at all: an unscanned memory would reach the next run's prompt.
