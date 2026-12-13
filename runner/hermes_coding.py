@@ -13,6 +13,7 @@ from threading import Event, Thread
 from urllib.parse import urlsplit
 import uuid
 
+from . import lessons
 from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 
 PATCH_LIMIT = 24_000
@@ -174,6 +175,8 @@ def validate_profile(value, base_dir, personal=None):
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
     harnesses.validate(p)
+    if type(p.setdefault("lessons", False)) is not bool:
+        raise CodingError("lessons must be true or false")
     def whole(key, default, low, high):
         value = p.get(key, default)
         if type(value) is not int or not low <= value <= high:
@@ -251,6 +254,87 @@ def rubric_result(rc, output):
 def receipt_reason(reason):
     # The rubric can enumerate many paths or citations; keep the receipt bounded.
     return reason if len(reason) <= 200 else reason[:197] + "..."
+
+
+LESSON_FAILURES = {
+    "tests": "the independent check",
+    "rubric": "the rubric",
+}
+
+
+def _touched(patch_text):
+    """The paths a unified diff touches, read from its own headers."""
+    paths = set()
+    for line in str(patch_text).splitlines():
+        if line.startswith("diff --git "):
+            parts = line.split()
+            if len(parts) >= 4 and parts[3].startswith("b/"):
+                paths.add(parts[3][2:])
+    return paths
+
+
+def _failed_at(candidate):
+    """What an attempt failed at, in words a cue can use, or None when it passed."""
+    if not isinstance(candidate, dict) or candidate.get("passed"):
+        return None
+    tests = (candidate.get("scores") or {}).get("tests") or {}
+    return LESSON_FAILURES["tests" if not tests.get("passed") else "rubric"]
+
+
+def _capture_lesson(profile, session, candidate, patch_text):
+    """Record a fail-then-pass attempt pair as a lesson. Never fails a run.
+
+    The pipeline already produces the only evidence the gate admits: an earlier attempt on this run
+    that failed the check, and this attempt that passed. Nothing is inferred and the repository is
+    not read a second time; the lesson is the difference between the two patches."""
+    if profile.get("lessons") is not True:
+        return  # the library is opt-in: off by default, nothing is written or created
+    try:
+        _write_lesson(profile, session, candidate, patch_text)
+    except Exception:  # a lesson is never a reason to fail the coding step
+        return
+
+
+def _write_lesson(profile, session, candidate, patch_text):
+    try:
+        with db(session.path, write=False) as c:
+            rows = c.execute("SELECT attempt, candidate FROM coding_attempts WHERE run=? AND attempt<? "
+                             "ORDER BY attempt", (session.rid, session.attempt)).fetchall()
+    except (sqlite3.Error, OSError):
+        return
+    earlier = []
+    for attempt, body in rows:
+        try:
+            record = json.loads(body) if body else None
+        except ValueError:
+            continue
+        failure = _failed_at(record)
+        if failure:
+            earlier.append((attempt, failure, record))
+    if not earlier:
+        return
+    attempt, failure, record = earlier[-1]
+    before, after = _touched(record.get("patch", "")), _touched(patch_text)
+    added, dropped = sorted(after - before), sorted(before - after)
+    lesson = (f"The attempt that passed changed {len(after)} file(s) after an attempt that failed at "
+              f"{failure}. "
+              + (f"It added {', '.join(added[:5])}. " if added else "")
+              + (f"It dropped {', '.join(dropped[:5])}. " if dropped else "")
+              + "Start from that difference rather than repeating the attempt that failed.")
+    try:
+        lessons.Library(lessons.home(profile)).add(dict(
+            task=f"run {session.rid}",
+            verdict="adopted",
+            confidence="medium",
+            evidence=[dict(run=session.rid, attempt=attempt, outcome="failed", note=f"failed at {failure}"),
+                      dict(run=session.rid, attempt=session.attempt, outcome="passed",
+                           note=f"passed with {len(after)} file(s) changed")],
+            cue=f"when a first attempt fails at {failure} on this repository",
+            lesson=lesson[:lessons.MAX_LESSON_CHARS],
+            change={"change.diff": str(patch_text)},
+        ), leak_patterns=profile.get("leak_patterns"))
+    except (OSError, ValueError, KeyError):
+        return  # a lesson that cannot be admitted is not a reason to fail the run
 
 
 def coding_artifact(profile, job, session=None, metrics=None):
@@ -806,6 +890,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 entry, *args = _with_session_summary([entry, *args])
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
+            # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
+            extra += lessons.mount(profile)
             harness = None
             warned = False
             started = time.monotonic()
@@ -814,6 +900,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 summary.clear()
                 notes, through = session.turn() if session else ([], 0)
                 context = {k: job[k] for k in ("instruction", "brief", "feedback", "previous")}
+                pointer = lessons.pointer(profile)
+                if pointer:
+                    context["instruction"] = job["instruction"] + "\n\n" + pointer
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
                 warned = bool(warning)
                 remaining = agent_deadline - time.monotonic()
@@ -975,6 +1064,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 phase()
                 candidate["phases"] = [dict(p) for p in metrics["phases"]]
                 proof = session.save(candidate, body)
+                if candidate["passed"]:
+                    _capture_lesson(profile, session, candidate, patch_text)
             phase()
             result_name = "patch check" if checking_patch else "tests"
             label = f"{result_name} {result}"

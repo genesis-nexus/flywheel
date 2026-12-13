@@ -28,6 +28,7 @@ In the tables, **runner** means [`runner/hermes_coding.py`](../runner/hermes_cod
 | `metered` | Boolean | `false` | Harnesses reject non-booleans. `true` routes native Hermes through the same metered guest as the other harnesses. |
 | `toolsets` | String | `file` | Subscriptions and harnesses pass this through to the native Hermes command. No profile-level validation; unusable values can fail agent launch. Hermes ACP uses its own file-only tool configuration. Flywheel can set `toolsets` when building the run's extension bundle. |
 | `bundle` | String directory path | Unset in the file; the launcher’s worker supplies a per-run bundle | Runner mounts it read-only in the Hermes agent container via `runner/activity.py`. The native, unmetered Hermes command in subscriptions uses its `skills`, `plugins`, and `config.yaml`. The generated bundle overrides any file value during normal launcher use. A manually supplied value is not validated or resolved relative to the profile; if used, a bad value can fail mounting or Hermes setup. |
+| `lessons` | Boolean | `false` | Runner rejects non-booleans at load. `true` turns on per-repository lessons: the runner captures a lesson after a fail-then-pass retry, mounts the library read-only at `/opt/flywheel-lessons` and adds the pointer line to the step instruction (`runner/lessons.py` supplies the mount and pointer). `false` or omitted: no lesson is written, no directory is created, nothing is mounted and no line is added. |
 
 The launcher also derives the hub's HTTP timeout for coding calls from `job_seconds` plus 120 seconds of slack, bounded to 60–46800 seconds, and writes it into the coding adapter's `timeout_seconds` (`adapter_timeout` in the runner). The hub's adapter client in [`crates/adapters`](../crates/adapters/src/lib.rs) applies it to each request and refuses a configured value outside that range at startup. A registry without the field falls back to 1080 seconds. With the defaults the hub waits 3420 seconds, so it gives up after the runner does.
 
@@ -70,6 +71,51 @@ Subscriptions validates the object; the runner uses it for single-account or poo
 | `subscription.accounts` | Array of strings | Unset (no pool) | Subscriptions rejects empty lists, duplicates, invalid names (same rule as `account`), non-ChatGPT providers, or use alongside `account`. Runner can retry on another account when one hits a plan limit or needs sign-in. |
 | `subscription.cooldown_minutes` | Number | `45` with a pool | Subscriptions rejects values outside 0–1440 inclusive or use without `accounts`. The account pool and subscription transport use it when resting a rate-limited account. |
 | `subscription.max_wait_minutes` | Number | `8` with a pool | Subscriptions rejects values outside 0–1440 inclusive or use without `accounts`. The runner caps the actual wait at 10 minutes and fails the run if no account becomes available in time. |
+
+## Per-repository lessons
+
+A repository can carry lessons from earlier runs: what was adopted or rejected, the attempts that
+show it, and the change itself. A run reads them; nothing a run does can write them.
+
+The library lives in a per-repository state directory beside the checkout (`.hermes-memory` is only that directory's name; nothing else in this repository uses it):
+
+| Path | What it is |
+| --- | --- |
+| `.hermes-memory/<owner>__<name>/lessons/INDEX.md` | The map: one row per entry, newest first by each entry's stored `sequence` counter, inside an 8,192-byte cap |
+| `.../lessons/entries/<task>/EXPERIENCE.md` | Verdict, confidence, cue, lesson, and the attempts behind it |
+| `.../lessons/entries/<task>/change/` | The adopted change, file by file |
+
+With `lessons: true` and a library that has entries, the runner mounts it read-only at `/opt/flywheel-lessons` and adds one
+line to the step instruction pointing at `INDEX.md`. Retrieval is directory scoping plus an agent
+opening what looks relevant: there is no vector store, no embedding call and no API cost.
+
+Admission is structural, not prose. `runner/lessons.py` refuses an entry unless:
+
+- `verdict` is `adopted` or `rejected`, and `confidence` is `low`, `medium` or `high`;
+- `evidence` names at least two attempts as `<run>#<attempt>`, and at least one passed while another failed — a lesson is a behavioural contrast, not one trajectory read by a model that already knows the answer;
+- the cue names a situation in at least two words, and the lesson is one paragraph of at most 600 characters;
+- the change holds at most 32 files and 65,536 bytes, with no path outside the entry;
+- the entry carries no verifier output (`verifier_exit`, `patch_verified`, `pass_rate` and similar) in its name or its text, and no answer-key path when the caller declares one (`Library.add(..., leak_patterns=...)`; the coding pipeline passes the profile's optional `leak_patterns` list). Marker matching ignores case and whitespace, and every piece of evidence needs a non-empty run id.
+
+`add` and `forget` take an exclusive file lock and `INDEX.md` is replaced atomically, so concurrent runs cannot interleave or expose a truncated index.
+
+Caps refuse rather than truncate. The library holds 64 entries: the next one is refused with the
+instruction to forget an entry first. `INDEX.md` drops its oldest rows when it would pass 8,192 bytes
+and says how many it left out.
+
+The feature is off unless the profile sets `lessons: true`. Entries are written by the host, not by a run. `Library.add` is the only writer, and the pipeline
+is its only source: when an earlier attempt on the same run failed the check and the current attempt
+passed, `_capture_lesson` reads the two attempt records, names the files the passing attempt added or
+dropped, and admits an entry with verdict `adopted`, confidence `medium`, both attempt ids and the
+passing patch under `change/change.diff`. A run with no failed attempt before it records nothing, so
+a week without a fail-then-pass leaves the library empty, which is the honest result. Capture never
+fails a run: a lesson the gate refuses is dropped.
+
+`choice_prompt` renders candidates under seeded anonymous ids, so a comparison cannot tell which
+harness produced which, and refuses evaluation vocabulary in the prompt it builds.
+
+The design follows google-research/harness2 (Apache 2.0); see NOTICE for what is theirs and what is
+Flywheel's.
 
 ## GitHub publisher file
 
