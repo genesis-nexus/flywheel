@@ -27,6 +27,9 @@ except ImportError:
 
 PATCH = ("diff --git a/value b/value\n--- a/value\n+++ b/value\n@@ -1 +1 @@\n-before\n+after\n")
 
+# The rubric reads allowed paths from the brief; the fixture patch touches only `value`.
+BRIEF = "Make it say after.\n\n## Files in scope\n\n- `value`\n"
+
 
 def base_profile(root, **extra):
     repo = root / "repo"
@@ -163,7 +166,16 @@ class MiniTests(unittest.TestCase):
                   "if a[0]!='run': sys.exit(0)\n"
                   "stage=a[a.index('--name')+1].rsplit('-',1)[1]\n"
                   "if stage=='agent': sys.stdout.write(%r)\n"
-                  "if stage=='diff': sys.stdout.write(%r)\n") % (str(calls), agent_result, patch_text)
+                  "if stage=='diff': sys.stdout.write(%r)\n"
+                  # The verifier image runs the runner's own checker on the mounted inputs, so do the same.
+                  "if stage=='rubric':\n"
+                  "    import subprocess\n"
+                  "    inputs=[v.split(':/inputs')[0] for v in a if v.endswith(':/inputs:ro')][0]\n"
+                  "    cmd=a[a.index('--entrypoint')+1:]\n"
+                  "    args=[x.replace('/inputs/',inputs+'/') for x in cmd[cmd.index('rubric',3)+1:]]\n"
+                  "    r=subprocess.run([sys.executable,'-I',inputs+'/rubric.py']+args,stdout=subprocess.PIPE)\n"
+                  "    sys.stdout.flush(); sys.stdout.buffer.write(r.stdout); sys.exit(r.returncode)\n"
+                  ) % (str(calls), agent_result, patch_text)
         (tools / "docker").write_text(script)
         (tools / "docker").chmod(0o755)
         return tools, calls
@@ -176,7 +188,7 @@ class MiniTests(unittest.TestCase):
                 meter=dict(requests=2, errors=0, prompt_tokens=10, completion_tokens=4, cached_tokens=0, model_seconds=0.5))) + "\n"
         tools, calls = self.fake_engine(agent_result, patch_text)
         profile = validate_profile(base_profile(self.root, **extra), self.root)
-        job = dict(instruction="Edit value", brief="b", feedback="", previous=None)
+        job = dict(instruction="Edit value", brief=BRIEF, feedback="", previous=None)
         with patch.dict(os.environ, PATH=str(tools) + os.pathsep + os.environ["PATH"], MODEL_KEY="k"):
             artifact = coding_artifact(profile, job)
         return artifact, [json.loads(line) for line in calls.read_text().splitlines()]
