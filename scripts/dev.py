@@ -6,6 +6,7 @@ if sys.version_info < (3, 12):
     sys.exit("Flywheel needs Python 3.12 or newer. On macOS, run: brew install python")
 
 import argparse
+import errno
 import hashlib
 from contextlib import contextmanager
 import json
@@ -204,6 +205,14 @@ def launch(args, parser):
             / "debug"
             / ("flywheel.exe" if os.name == "nt" else "flywheel")
         ).resolve()
+    if not binary.is_file():
+        raise SystemExit(f"Flywheel cannot find the engine at {binary}.")
+    if not os.access(binary, os.X_OK):
+        raise SystemExit(
+            f"Flywheel cannot start {binary.name}: the file is not executable. "
+            f"If macOS blocked the download, run: xattr -dr com.apple.quarantine . "
+            f"and start again. See the macOS table in README.md."
+        )
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     keys = STATE / "dev-credentials.json"
     if not keys.exists():
@@ -381,7 +390,18 @@ def launch(args, parser):
         raise SystemExit("Service readiness timed out.")
 
     def start(command, **env):
-        procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
+        try:
+            procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
+        except OSError as error:
+            reason = error.strerror or str(error)
+            if command[0] == str(binary):
+                raise SystemExit(
+                    f"Flywheel cannot run {binary.name}: {reason}. "
+                    "The bundled engine may be built for another platform or blocked by the operating system; "
+                    "use the archive for this machine (macos-arm64 for Apple silicon, macos-x64 for Intel Macs) "
+                    "and see the macOS table in README.md."
+                ) from None
+            raise SystemExit(f"Flywheel cannot start {command[0]}: {reason}.") from None
 
     from memory import metrics
     metrics_db = metrics.workspace_journal(STATE/"hub.sqlite")
@@ -469,9 +489,18 @@ def launch(args, parser):
                        issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None,
                        connection_file=None if deployment else STATE/"intake-credentials.json")
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
-            servers.append(gateway(port,backend,intake,coding,identity,organization,
-                                   metrics_db=metrics_db,memory_service=hub_memory,
-                                   local_worker_setup=editable_worker and port==args.local_port))
+            try:
+                servers.append(gateway(port,backend,intake,coding,identity,organization,
+                                       metrics_db=metrics_db,memory_service=hub_memory,
+                                       local_worker_setup=editable_worker and port==args.local_port))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                raise SystemExit(
+                    f"Port {port} is already in use, so the console cannot start. "
+                    "Another Flywheel may still be running: stop it, or pick free ports "
+                    "with --hub-port and --local-port."
+                ) from None
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         if deployment and deployment.get("auto_reviewer"):
             from enterprise.autopublish import run as publish_verified
