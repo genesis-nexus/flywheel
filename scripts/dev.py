@@ -1,5 +1,10 @@
 """Start a persistent development workspace with separate UI and runtime processes. Python 3.12+, standard library."""
 
+import sys
+
+if sys.version_info < (3, 12):
+    sys.exit("Flywheel needs Python 3.12 or newer. On macOS, run: brew install python")
+
 import argparse
 import hashlib
 from contextlib import contextmanager
