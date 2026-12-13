@@ -49,7 +49,10 @@ def execution_context(path,job,profile):
         root = Path(tmp)/"bundle"
         plugins = ["flywheel-observer"]
         # Allow a clean canary profile to exercise file tools without the default skills toolset.
-        tools = ["file"] if profile.get("toolsets") == "file" else ["file", "skills"]
+        # An explicit toolsets string (e.g. "file,memory") is used as written; unset keeps the old default.
+        raw = profile.get("toolsets")
+        tools = [t.strip() for t in raw.split(",") if t.strip()] if isinstance(raw, str) else []
+        tools = tools or ["file", "skills"]
         servers = {}
         for folder in ("plugins/flywheel-observer","skills","mcp"):
             (root/folder).mkdir(parents=True)

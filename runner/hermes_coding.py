@@ -1,4 +1,13 @@
-"""Run Hermes against a single operator-approved Git revision in disposable containers."""
+"""Run Hermes against a single operator-approved Git revision in disposable containers.
+
+Per-repository memory is opt-in. It is enabled only when the profile's `toolsets` string lists
+`memory` explicitly (for example "file,memory"); see `memory_enabled`. By default (`toolsets`
+unset or `file`) no memory directory is created, nothing is mounted, the step instruction is
+unchanged and nothing is ingested. When enabled, the agent writes only a mounted buffer, the
+host ingests it through Hermes' strict scanner into a private 0700 archive, and a capped,
+re-scanned cover is injected as its own `memory` field. If the scan cannot run, nothing is
+archived or injected.
+"""
 import hashlib
 import json
 import os
@@ -14,6 +23,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import lessons
+from .memory_log import Archive, cover_block
 from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 
 PATCH_LIMIT = 24_000
@@ -43,6 +53,16 @@ class EmptyDiff(CodingError):
 class TrimFailed(CodingError):
     """Terminal patch-budget failure; switching accounts must not restart it."""
 
+
+MEMORY_DIR = "/tmp/hermes/memories"  # where the agent's buffer is mounted: $HERMES_HOME/memories
+MEMORY_ROOT = ".hermes-memory"  # per-repository directory beside the checkout, kept across runs
+MEMORY_BUFFER = "buffer"  # the one part of it the agent can see or write
+MEMORY_ARCHIVE = "archive"  # host-only: the log, its snapshot and the cover source, never mounted
+MEMORY_INSTRUCTION = (
+    "Record durable facts about this repository in memory as you learn them (memory tool, "
+    "target 'memory'): commands that work, layout, gotchas. Keep each entry short and do not "
+    "record anything that will change, such as the current issue or a passing test count."
+)
 
 RECORD = "\n\nRun record: "  # separates a failed lease's reason from its run record in coding_jobs.error
 
@@ -191,6 +211,53 @@ def validate_profile(value, base_dir, personal=None):
     return p
 
 
+def memory_enabled(profile):
+    """Memory is opt-in: on only when the profile's `toolsets` string lists `memory` explicitly.
+
+    An absent toolsets, `file`, or anything else leaves the whole memory path inert: no directory
+    is created, nothing is mounted, the instruction is unchanged and nothing is ingested."""
+    toolsets = profile.get("toolsets")
+    return isinstance(toolsets, str) and "memory" in [t.strip() for t in toolsets.split(",")]
+
+
+def memory_root(profile):
+    """The per-repository memory directory on the host: private to the operator, never mounted."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "__", profile["repository"]).strip("._-") or "repository"
+    root = Path(profile["checkout"]).parent / MEMORY_ROOT / name
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    root.chmod(0o700)
+    return root
+
+
+def memory_home(profile):
+    """The buffer Hermes keeps MEMORY.md and USER.md in: the one directory the agent can write.
+
+    Memory is the only state that survives a run, so it is mounted on its own rather than making
+    $HERMES_HOME persistent: skills, plugins and config are rebuilt from the bundle on every run and
+    have no business carrying over. The agent runs as an unprivileged uid, so this leaf is world
+    writable. Everything beside it, including the archive, stays private to the operator and
+    outside the mount, so a run cannot reach the log by any path it knows."""
+    home = memory_root(profile) / MEMORY_BUFFER
+    home.mkdir(mode=0o777, parents=True, exist_ok=True)
+    home.chmod(0o777)
+    return home
+
+
+def archive_home(profile):
+    """Where the log, its dedupe snapshot and the cover come from. Host state, never mounted."""
+    home = memory_root(profile) / MEMORY_ARCHIVE
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    home.chmod(0o700)
+    return home
+
+
+def memory_mount(profile):
+    """Mount the repository's memory buffer where Hermes looks for it, when memory is enabled."""
+    if not memory_enabled(profile):
+        return []
+    return ["--volume", str(memory_home(profile)) + ":" + MEMORY_DIR]
+
+
 # The Git metadata is private to the helper container. Hermes can only edit /work.
 INDEX = """set -eu
 git init --bare -q /tmp/base.git
@@ -337,6 +404,73 @@ def _write_lesson(profile, session, candidate, patch_text):
         return  # a lesson that cannot be admitted is not a reason to fail the run
 
 
+# Hermes owns the threat patterns, so the scan runs in the image that has them rather than in a
+# second copy here. Anything it refuses never enters the archive, and if the scan cannot run the
+# entries are not archived at all: an unscanned memory would reach the next run's prompt.
+MEMORY_SCAN = """
+import json, sys
+from approval.threat_patterns import scan_for_threats
+entries = json.load(sys.stdin)
+print(json.dumps([bool(scan_for_threats(entry, scope="strict")) for entry in entries]))
+"""
+
+
+def _scan_memory(entries, profile):
+    """Which of these entries Hermes' own scanner refuses, or None when the scan could not run."""
+    if not entries:
+        return []
+    engine = profile.get("container_engine", "docker")
+    command = [engine, "run", "--rm", "-i", "--network", "none", "--user", "65532:65532",
+               "--env", "HOME=/tmp", "--entrypoint", "python3", profile["hermes_image"],
+               "-I", "-c", MEMORY_SCAN]
+    try:
+        done = subprocess.run(command, input=json.dumps(entries).encode(), capture_output=True,
+                              timeout=120, check=False)
+        verdict = json.loads(done.stdout.decode() or "[]")
+        if done.returncode or len(verdict) != len(entries):
+            return None
+        return {entry for entry, blocked in zip(entries, verdict) if blocked}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _archive_memory(profile):
+    """Take what the agent wrote this run into the host archive. Never fails a run.
+
+    The buffer is agent-writable, so every entry read from it goes through Hermes' scanner before
+    it can be archived, and if the scan cannot run nothing is archived at all."""
+    if not memory_enabled(profile):
+        return
+    try:
+        archive = Archive(archive_home(profile))
+        pending = archive.pending(memory_home(profile))
+        rejected = _scan_memory(pending, profile)
+        if rejected is None:
+            return  # fail closed: never archive what the scanner has not cleared
+        archive.append(pending, rejected)
+    except (OSError, ValueError, KeyError):
+        pass
+
+
+def _cover(profile):
+    """The exact block this run is given, or an empty string when it cannot be validated.
+
+    A summary is a join of earlier entries, so the block is scanned as it will be rendered rather
+    than trusting that each entry was cleared on the way in. A line the scanner refuses is dropped
+    and the caps are applied again without it; if the scan cannot run, nothing is injected."""
+    try:
+        archive = Archive(archive_home(profile))
+        lines = archive.cover_lines()
+        if not lines:
+            return ""
+        rejected = _scan_memory(lines, profile)
+        if rejected is None:
+            return ""
+        return cover_block(archive.cover(skip=frozenset(rejected)))
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
 def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
@@ -344,11 +478,14 @@ def coding_artifact(profile, job, session=None, metrics=None):
     worker = session if isinstance(session, WorkerSession) else None
     heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
     try:
-        with heartbeat:
-            artifact = _with_account(profile, job, session, metrics)
-        if worker:
-            worker.check()
-        return artifact
+        try:
+            with heartbeat:
+                artifact = _with_account(profile, job, session, metrics)
+            if worker:
+                worker.check()
+            return artifact
+        finally:
+            _archive_memory(profile)  # what the agent learned outlives the run, even a failed one
     except Conflict as exc:
         error = _lease_error(exc, getattr(session, "account", None))
         if hasattr(exc, "record"):
@@ -874,7 +1011,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 extra = ["--env", "HOME=/tmp"]
                 if agent == "hermes":
                     from .activity import mounts
-                    extra += ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work", *mounts(profile)]
+                    extra += ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
+                              *mounts(profile), *memory_mount(profile)]
                 entry, args = harnesses.command(profile)
                 if collect_hermes_session:
                     # Run the collector inside the guest's assigned Hermes home, not outside the guest.
@@ -885,7 +1023,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             else:
                 from .activity import mounts
                 extra = ["--env", "HERMES_HOME=/tmp/hermes", "--env", "HERMES_WRITE_SAFE_ROOT=/work",
-                         *mounts(profile)]
+                         *mounts(profile), *memory_mount(profile)]
                 entry, args = hermes_command(profile, [])
                 entry, *args = _with_session_summary([entry, *args])
             if key:
@@ -893,6 +1031,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
             extra += lessons.mount(profile)
             harness = None
+            memory = memory_enabled(profile)
+            cover = _cover(profile) if memory else ""
             warned = False
             started = time.monotonic()
             agent_deadline = started + profile["agent_seconds"]
@@ -903,6 +1043,10 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 pointer = lessons.pointer(profile)
                 if pointer:
                     context["instruction"] = job["instruction"] + "\n\n" + pointer
+                if memory:
+                    context["instruction"] = context["instruction"] + "\n\n" + MEMORY_INSTRUCTION
+                    if cover:
+                        context["memory"] = cover
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
                 warned = bool(warning)
                 remaining = agent_deadline - time.monotonic()
