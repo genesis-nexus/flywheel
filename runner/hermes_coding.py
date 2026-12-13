@@ -145,6 +145,8 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Expected an owner/repository name")
     if not re.fullmatch(r"[0-9a-f]{40}", p["revision"]):
         raise CodingError("Pin the coding profile to a full Git commit SHA")
+    if "branch" in p and not (isinstance(p["branch"], str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", p["branch"])):
+        raise CodingError("Invalid branch name")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", p["network"]) or p["network"] in ("host", "bridge"):
         raise CodingError("Choose a dedicated Docker network for the model endpoint")
     for key in ("hermes_image", "verifier_image"):
@@ -418,6 +420,32 @@ def _trim_slot(session, message=None):
         return True
 
 
+def check_branch_head(profile):
+    """Refuse a pin that is behind the profile's optional `branch`, naming both commits.
+
+    Reads the checkout's origin/<branch> (or a local branch) without touching the network, so the answer is
+    only as fresh as the operator's last fetch. A branch that cannot be read is an error, never a pass.
+    """
+    branch = profile.get("branch")
+    if not branch:
+        return
+    for ref in ("refs/remotes/origin/" + branch, "refs/heads/" + branch):
+        try:
+            done = subprocess.run(["git", "-C", profile["checkout"], "rev-parse", "--verify", "--quiet", ref + "^{commit}"],
+                                  capture_output=True, text=True, timeout=15)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CodingError(f"Could not query branch {branch} in the checkout to compare it with pinned "
+                              f"revision {profile['revision']}: {exc}") from exc
+        head = done.stdout.strip()
+        if done.returncode == 0 and head:
+            if head != profile["revision"]:
+                raise CodingError(f"Pinned revision {profile['revision']} is not the head of {branch} ({head}). "
+                                  "Fetch the checkout and re-pin the coding profile.")
+            return
+    raise CodingError(f"Could not find branch {branch} in the checkout to compare it with pinned revision "
+                      f"{profile['revision']}. Fetch the checkout, or remove branch from the profile.")
+
+
 def _coding_run(profile, job, session, metrics, phase, tail):
     phase("admit")
     if not _trim_slot(session):
@@ -431,6 +459,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                                      text=True, timeout=15).strip()
     if commit != base:
         raise CodingError("The coding profile must pin a commit object")
+    check_branch_head(profile)
     tree = subprocess.check_output([*repo, "rev-parse", "--verify", base + "^{tree}"],
                                    text=True, timeout=15).strip()
     if not re.fullmatch(r"[0-9a-f]{40}", tree):
@@ -714,14 +743,15 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             (inputs / "candidate.patch").chmod(0o644)
             # Reconstruct only the exact submitted patch. Ignored or untracked scratch
             # files from the agent must never affect the independent check.
+            # The verifier's scope check reads the brief, so it is mounted before the verify stage.
+            (inputs / "issue.md").write_text(job["brief"], encoding="utf-8")
+            (inputs / "issue.md").chmod(0o644)
             checking_patch = profile.get("verification") == "patch"
             command = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
             phase("verify")
             rc, output, _ = container("verify", verifier, "sh", command,
                                    inputs_mount=True, limit=180, output_limit=2000)
             # Use the runner's checker in a fresh offline container, not code or files from /work.
-            (inputs / "issue.md").write_text(job["brief"], encoding="utf-8")
-            (inputs / "issue.md").chmod(0o644)
             checker = Path(__file__).with_name("checks") / "rubric.py"
             (inputs / "rubric.py").write_bytes(checker.read_bytes())
             (inputs / "rubric.py").chmod(0o644)

@@ -8,6 +8,7 @@ FROM python:3.12-slim-bookworm
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY tests/ /opt/checks/tests/
+COPY runner/checks/docs_refs.py runner/checks/scope_diff.py /opt/checks/checks/
 COPY runner/images/self-build-check.py /opt/checks/self-build-check.py
 RUN find /opt/checks -name __pycache__ -prune -exec rm -rf {} + \
     && chmod -R a+rX,go-w /opt/checks && chmod 0555 /opt/checks/self-build-check.py

@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from intake.gateway import gateway
 from intake.service import Intake
 from intake.store import db
-from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, coding_artifact, load_profile
+from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, check_branch_head, coding_artifact, load_profile
 from runner.console_service import CodingConsole, DEFAULT_HERMES_IMAGE, DEFAULT_MODEL_NETWORK, WORKER_KEY_ENV
 
 
@@ -295,6 +295,27 @@ class CodingTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code,status)
 
     @unittest.skipIf(os.name == "nt", "POSIX helper scripts")
+    def test_a_pin_behind_the_branch_head_is_refused_before_dispatch(self):
+        git = lambda *a: subprocess.check_output(["git", "-C", str(self.repo), "-c", "user.name=F", "-c",
+                                                  "user.email=f@example.invalid", *a], text=True).strip()
+        profile = dict(self.profile, checkout=str(self.repo), branch="release")
+        check_branch_head(dict(profile, branch=""))  # no branch configured: nothing to compare
+        with self.assertRaisesRegex(CodingError, "Could not find branch release"):
+            check_branch_head(profile)  # unreadable is an error, not a pass
+        git("branch", "release")
+        check_branch_head(profile)
+        git("checkout", "-q", "release")
+        git("commit", "-q", "--allow-empty", "-m", "advance")
+        head = git("rev-parse", "HEAD")
+        with self.assertRaises(CodingError) as caught:
+            check_branch_head(profile)
+        self.assertIn(self.base, str(caught.exception))
+        self.assertIn(head, str(caught.exception))
+        check_branch_head(dict(profile, revision=head))
+        with self.assertRaisesRegex(CodingError, "Invalid branch"):
+            from runner.hermes_coding import validate_profile
+            validate_profile(dict(self.profile, branch="--bad"), self.root)
+
     def test_patch_reconstruction(self):
         inputs = self.root / "inputs"
         work = self.root / "work"

@@ -45,6 +45,9 @@ if __name__ == "__main__":
     unittest.main()
 """
 
+BRIEF = "# Brief\n\n## Files in scope\n\n- docs/a.md\n"
+PATCH_OK = "diff --git a/docs/a.md b/docs/a.md\n--- a/docs/a.md\n+++ b/docs/a.md\n@@ -1 +1,2 @@\n x\n+See PR #5\n"
+
 
 def load_check():
     spec = importlib.util.spec_from_file_location("self_build_check", SCRIPT)
@@ -62,9 +65,20 @@ class SelfBuildCheck(unittest.TestCase):
         self.checks = self.root / "opt/checks"
         (self.checks / "tests").mkdir(parents=True)
         shutil.copy2(SCRIPT, self.checks / "self-build-check.py")
+        (self.checks / "checks").mkdir()
+        for name in ("docs_refs.py", "scope_diff.py"):
+            shutil.copy2(ROOT / "runner/checks" / name, self.checks / "checks" / name)
+        # The runner mounts the candidate patch and the brief read-only at /inputs.
+        self.inputs = self.root / "inputs"
+        self.inputs.mkdir()
+        self.set_inputs(PATCH_OK, BRIEF)
         (self.checks / "tests/good_check.py").write_text(GOOD)
         (self.checks / "tests/broken_check.py").write_text(BROKEN)
         self.candidate = self.candidate_tree(value=2)
+
+    def set_inputs(self, patch, brief):
+        (self.inputs / "candidate.patch").write_text(patch)
+        (self.inputs / "issue.md").write_text(brief)
 
     def candidate_tree(self, value, name="candidate"):
         tree = self.root / name
@@ -78,7 +92,8 @@ class SelfBuildCheck(unittest.TestCase):
 
     def check(self, *names, cwd=None, script=None):
         done = subprocess.run([sys.executable, "-I", str(script or self.checks / "self-build-check.py"), *names],
-                              cwd=cwd or self.candidate, capture_output=True, text=True, timeout=120)
+                              cwd=cwd or self.candidate, capture_output=True, text=True, timeout=120,
+                              env={**os.environ, "FLYWHEEL_VERIFY_INPUTS": str(self.inputs)})
         self.assertEqual(done.stderr, "")
         return done.returncode, done.stdout
 
@@ -134,6 +149,33 @@ class SelfBuildCheck(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertIn("not from the candidate tree", out)
 
+    def test_patch_checks_print_tables_and_pass(self):
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("Checks: docs_refs ok, scope_diff ok", out)
+        self.assertIn("| #5 | docs/a.md | unverified |", out)
+
+    def test_out_of_scope_patch_fails_with_name_up_front(self):
+        self.set_inputs(PATCH_OK.replace("docs/a.md", "docs/b.md"), BRIEF)
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 1, out)
+        first, failing = out.splitlines()[:2]
+        self.assertEqual(first, "Self-build check FAILED: 1 of 1 test files passed, 2 tests, 1 failing")
+        self.assertIn("scope_diff: Out of scope: 'docs/b.md'", failing)
+        self.assertIn("Checks: docs_refs ok, scope_diff FAILED", out)
+
+    def test_mismatched_doc_link_fails(self):
+        self.set_inputs(PATCH_OK.replace("See PR #5", "[#5](https://github.com/o/r/pull/6)"), BRIEF)
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("docs_refs: docs/a.md: link text #5 does not match URL #6", out)
+        self.assertIn("scope_diff ok", out)
+
+    def test_missing_patch_is_an_error(self):
+        (self.inputs / "candidate.patch").unlink()
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 2, out)
+
     def test_suite_and_image_recipe(self):
         check = load_check()
         self.assertTrue(check.SUITE)
@@ -143,6 +185,7 @@ class SelfBuildCheck(unittest.TestCase):
         recipe = DOCKERFILE.read_text()
         self.assertRegex(recipe, r"(?m)^FROM python:3\.12-slim-bookworm$")
         self.assertIn("COPY tests/ /opt/checks/tests/", recipe)
+        self.assertIn("COPY runner/checks/docs_refs.py runner/checks/scope_diff.py /opt/checks/checks/", recipe)
         self.assertIn("COPY runner/images/self-build-check.py /opt/checks/self-build-check.py", recipe)
         self.assertTrue(SCRIPT.read_text().startswith("#!"))
         self.assertTrue(re.search(r"\"check\": \"/opt/checks/self-build-check\.py\"",
