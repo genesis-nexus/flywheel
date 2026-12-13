@@ -754,18 +754,43 @@ class MemoryTests(unittest.TestCase):
     """Hermes keeps one memory store per repository, and only its buffer is the agent's to write."""
 
     def profile(self, root, **extra):
-        return validate_profile({**base_profile(root), "agent": "hermes", **extra}, root)
+        """A profile with memory explicitly enabled; pass toolsets=... to say otherwise."""
+        return validate_profile({**base_profile(root), "agent": "hermes", "toolsets": "file,memory", **extra}, root)
+
+    def default_profile(self, root):
+        """A profile that never mentions toolsets: memory must be inert."""
+        return validate_profile({**base_profile(root), "agent": "hermes"}, root)
 
     def root(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
         return root
 
-    def test_a_coding_profile_enables_memory_unless_it_says_otherwise(self):
+    def test_memory_is_opt_in(self):
+        from runner.hermes_coding import memory_enabled
         root = self.root()
-        self.assertEqual(self.profile(root)["toolsets"], "file,memory")
-        self.assertEqual(self.profile(root, toolsets="file")["toolsets"], "file")
-        self.assertEqual(self.profile(root, toolsets="file,skills")["toolsets"], "file,skills")
+        self.assertNotIn("toolsets", self.default_profile(root))
+        self.assertFalse(memory_enabled(self.default_profile(root)))
+        self.assertFalse(memory_enabled(self.profile(root, toolsets="file")))
+        self.assertFalse(memory_enabled(self.profile(root, toolsets="file,skills")))
+        self.assertFalse(memory_enabled(self.profile(root, toolsets="memoryx")))
+        self.assertTrue(memory_enabled(self.profile(root, toolsets="file,memory")))
+        self.assertTrue(memory_enabled(self.profile(root, toolsets="memory,file")))
+
+    def test_the_default_profile_runs_nothing_of_the_memory_path(self):
+        from runner.hermes_coding import MEMORY_ROOT, memory_mount
+        root = self.root()
+        profile = self.default_profile(root)
+        self.assertEqual(memory_mount(profile), [])
+        def forbidden(*args, **kwargs):
+            raise AssertionError("memory path ran with memory disabled")
+        with patch.object(hermes_coding, "_scan_memory", forbidden), \
+                patch.object(hermes_coding, "Archive", forbidden):
+            contexts = self.scripted_contexts(profile)
+        self.assertEqual(contexts[0]["instruction"], "Do the thing")
+        self.assertNotIn("memory", contexts[0])
+        self.assertNotIn("memory", " ".join(" ".join(a) for a in self.argvs).replace("--memory=1g", ""))
+        self.assertFalse(any(Path(profile["checkout"]).parent.glob(MEMORY_ROOT + "*")))
 
     def test_memory_is_one_directory_per_repository(self):
         from runner.hermes_coding import archive_home, memory_home, memory_root
@@ -791,6 +816,7 @@ class MemoryTests(unittest.TestCase):
         profile = self.profile(root)
         self.assertEqual(memory_mount(profile), ["--volume", str(memory_home(profile)) + ":/tmp/hermes/memories"])
         self.assertEqual(memory_mount(self.profile(root, toolsets="file")), [])
+        self.assertEqual(memory_mount(self.default_profile(root)), [])
 
     def test_the_archive_is_fixed_size_and_positional(self):
         from runner.hermes_coding import archive_home

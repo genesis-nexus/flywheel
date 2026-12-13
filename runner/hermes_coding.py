@@ -1,4 +1,13 @@
-"""Run Hermes against a single operator-approved Git revision in disposable containers."""
+"""Run Hermes against a single operator-approved Git revision in disposable containers.
+
+Per-repository memory is opt-in. It is enabled only when the profile's `toolsets` string lists
+`memory` explicitly (for example "file,memory"); see `memory_enabled`. By default (`toolsets`
+unset or `file`) no memory directory is created, nothing is mounted, the step instruction is
+unchanged and nothing is ingested. When enabled, the agent writes only a mounted buffer, the
+host ingests it through Hermes' strict scanner into a private 0700 archive, and a capped,
+re-scanned cover is injected as its own `memory` field. If the scan cannot run, nothing is
+archived or injected.
+"""
 import hashlib
 import json
 import os
@@ -198,10 +207,17 @@ def validate_profile(value, base_dir, personal=None):
     p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
     if p["job_seconds"] <= p["agent_seconds"]:
         raise CodingError("job_seconds must be larger than agent_seconds")
-    if not isinstance(p.get("toolsets"), str) or not p["toolsets"].strip():
-        p["toolsets"] = "file,memory"  # memory is the only state that survives a run
     p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
+
+
+def memory_enabled(profile):
+    """Memory is opt-in: on only when the profile's `toolsets` string lists `memory` explicitly.
+
+    An absent toolsets, `file`, or anything else leaves the whole memory path inert: no directory
+    is created, nothing is mounted, the instruction is unchanged and nothing is ingested."""
+    toolsets = profile.get("toolsets")
+    return isinstance(toolsets, str) and "memory" in [t.strip() for t in toolsets.split(",")]
 
 
 def memory_root(profile):
@@ -237,7 +253,7 @@ def archive_home(profile):
 
 def memory_mount(profile):
     """Mount the repository's memory buffer where Hermes looks for it, when memory is enabled."""
-    if "memory" not in str(profile.get("toolsets", "")).split(","):
+    if not memory_enabled(profile):
         return []
     return ["--volume", str(memory_home(profile)) + ":" + MEMORY_DIR]
 
@@ -422,7 +438,7 @@ def _archive_memory(profile):
 
     The buffer is agent-writable, so every entry read from it goes through Hermes' scanner before
     it can be archived, and if the scan cannot run nothing is archived at all."""
-    if "memory" not in str(profile.get("toolsets", "")).split(","):
+    if not memory_enabled(profile):
         return
     try:
         archive = Archive(archive_home(profile))
@@ -1014,7 +1030,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
             extra += lessons.mount(profile)
             harness = None
-            memory = "memory" in str(profile.get("toolsets", "")).split(",")
+            memory = memory_enabled(profile)
             cover = _cover(profile) if memory else ""
             warned = False
             started = time.monotonic()

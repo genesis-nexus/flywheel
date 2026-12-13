@@ -26,7 +26,7 @@ In the tables, **runner** means [`runner/hermes_coding.py`](../runner/hermes_cod
 | `job_seconds` | Integer | `agent_seconds` + 600 | Runner rejects values outside 60–43200 (12 hours) inclusive, and any value not larger than `agent_seconds`. It caps the whole step, from checkout through verifier and patch collection. |
 | `harness_timeout_seconds` | Integer | `570` | Harnesses reject booleans, non-integers, and values outside 30–585 inclusive. This is the guest harness's own limit for the non-Hermes agents, `acp`, and `metered`; it is separate from `agent_seconds`, which still bounds the stage. A guest stopped by its time limit cannot report a pass. `mini.wall_time_limit_seconds` must stay below it. |
 | `metered` | Boolean | `false` | Harnesses reject non-booleans. `true` routes native Hermes through the same metered guest as the other harnesses. |
-| `toolsets` | String | `file,memory` | Subscriptions and harnesses pass this through to the native Hermes command. No profile-level validation; unusable values can fail agent launch. Hermes ACP uses its own file-only tool configuration. Flywheel can set `toolsets` when building the run's extension bundle. `memory` turns on the per-repository store described below; a profile that says `file` alone gets no store, no instruction and no mounted directory. |
+| `toolsets` | String | `file` | Subscriptions and harnesses pass this through to the native Hermes command. No profile-level validation; unusable values can fail agent launch. Hermes ACP uses its own file-only tool configuration. Flywheel can set `toolsets` when building the run's extension bundle. `memory` turns on the per-repository store described below; memory is off unless the profile lists it explicitly, e.g. `"toolsets": "file,memory"`; without it there is no store, no instruction, no mounted directory and no ingestion. |
 | `bundle` | String directory path | Unset in the file; the launcher’s worker supplies a per-run bundle | Runner mounts it read-only in the Hermes agent container via `runner/activity.py`. The native, unmetered Hermes command in subscriptions uses its `skills`, `plugins`, and `config.yaml`. The generated bundle overrides any file value during normal launcher use. A manually supplied value is not validated or resolved relative to the profile; if used, a bad value can fail mounting or Hermes setup. |
 | `lessons` | Boolean | `false` | Runner rejects non-booleans at load. `true` turns on per-repository lessons: the runner captures a lesson after a fail-then-pass retry, mounts the library read-only at `/opt/flywheel-lessons` and adds the pointer line to the step instruction (`runner/lessons.py` supplies the mount and pointer). `false` or omitted: no lesson is written, no directory is created, nothing is mounted and no line is added. |
 
@@ -119,7 +119,7 @@ Flywheel's.
 
 ## Per-repository memory
 
-With `memory` in `toolsets`, a repository's runs share one memory store across runs, so what one run learns is available to the next. It is on by default for coding profiles and costs no model calls.
+Memory is opt-in and off by default. With `memory` listed in the profile's `toolsets` (for example `"toolsets": "file,memory"`), a repository's runs share one memory store across runs, so what one run learns is available to the next. It costs no model calls. Without it, none of what follows happens.
 
 The store is two directories beside the checkout, under `.hermes-memory/<owner>__<name>/`:
 
