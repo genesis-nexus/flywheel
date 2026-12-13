@@ -1,5 +1,10 @@
 """Start a persistent development workspace with separate UI and runtime processes. Python 3.12+, standard library."""
 
+import sys
+
+if sys.version_info < (3, 12):
+    sys.exit("Flywheel needs Python 3.12 or newer. On macOS, run: brew install python")
+
 import argparse
 import hashlib
 from contextlib import contextmanager
@@ -363,6 +368,18 @@ def launch(args, parser):
     servers = []
     stop = threading.Event()
 
+    def wait_ready(origin):
+        for _ in range(50):
+            if any(proc.poll() is not None for proc in procs):
+                raise SystemExit("A service exited during startup. Check the log and port settings.")
+            try:
+                with urlopen(origin + "/mode", timeout=1) as response:
+                    response.read()
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise SystemExit("Service readiness timed out.")
+
     def start(command, **env):
         procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
 
@@ -439,6 +456,7 @@ def launch(args, parser):
             FLYWHEEL_BIND=f"127.0.0.1:{local_backend}",
             FLYWHEEL_CENTRAL_URL=internal,
         )
+        wait_ready(internal)  # runtimes poll the hub; starting them first prints queue errors
         worker_tokens = [u[k] for u in users for k in ("worker_token", "central_token") if u.get(k)]
         for worker_token in worker_tokens:
             start([str(binary), "runtime"], **runtime_env,
@@ -446,19 +464,7 @@ def launch(args, parser):
                   FLYWHEEL_WORKER_TOKEN=worker_token,
                   FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"))
         for origin in [internal, f"http://127.0.0.1:{local_backend}"]:
-            for _ in range(50):
-                if any(proc.poll() is not None for proc in procs):
-                    raise SystemExit(
-                        "A service exited during startup. Check the log and port settings."
-                    )
-                try:
-                    with urlopen(origin + "/mode", timeout=1) as response:
-                        response.read()
-                    break
-                except OSError:
-                    time.sleep(0.1)
-            else:
-                raise SystemExit("Service readiness timed out.")
+            wait_ready(origin)
         intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal,
                        issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None,
                        connection_file=None if deployment else STATE/"intake-credentials.json")

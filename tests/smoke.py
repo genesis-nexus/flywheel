@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -157,8 +158,36 @@ def check_cli_shims():
         assert dev.resolve_hermes(["hermes"], None, "local-model", {}) == "cli"
 
 
+def check_clean_launch():
+    """A clean start prints no runtime queue errors: the runtimes wait for the hub."""
+    with tempfile.TemporaryDirectory() as temp:
+        copy = Path(temp) / "repo"
+        shutil.copytree(ROOT, copy, ignore=shutil.ignore_patterns(".git", "target", ".flywheel", "node_modules", "__pycache__"))
+        p = subprocess.Popen(
+            [sys.executable, str(copy / "scripts/dev.py"), "--bin", str(BIN), "--hub-port", str(port()),
+             "--local-port", str(port()), "--adapter-port", str(port())],
+            cwd=copy, env=dict(os.environ, HOME=temp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            lines = []
+            while not any("Ctrl+C" in line for line in lines):
+                line = p.stdout.readline()
+                assert line, "".join(lines)
+                lines.append(line)
+            time.sleep(1)
+        finally:
+            p.send_signal(signal.SIGINT)
+            try:
+                tail = p.communicate(timeout=15)[0]
+            except subprocess.TimeoutExpired:
+                p.kill()
+                tail = p.communicate()[0]
+        output = "".join(lines) + tail
+        assert "could not reach its queue" not in output, output
+
+
 def main():
     check_cli_shims()
+    check_clean_launch()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         hub_port = port()
