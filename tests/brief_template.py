@@ -5,6 +5,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE = ROOT / ".github/ISSUE_TEMPLATE/flywheel-brief.md"
+LESSONS = ROOT / "docs/Self-Build-Lessons.md"
 REQUIRED_SECTIONS = (
     "Why",
     "What to change",
@@ -13,6 +14,7 @@ REQUIRED_SECTIONS = (
     "Files in scope",
 )
 REQUIRED_GUIDANCE = {
+    "Why": "Read `docs/Self-Build-Lessons.md` first and follow it.",
     "What to change": (
         "Change only what this section names. Leave nearby text, commands and wording as they are."
     ),
@@ -85,6 +87,18 @@ class BriefTemplateTests(unittest.TestCase):
                     if line.rstrip("\n") != guidance
                 )
                 self.assertEqual(problems(broken), [f"Missing required guidance: {title}"])
+
+    def test_lessons_cite_an_issue_or_pr(self):
+        rules = [
+            (number, line)
+            for number, line in enumerate(LESSONS.read_text(encoding="utf-8").splitlines(), 1)
+            if line.strip() and not line.startswith("# ")
+        ]
+        self.assertTrue(rules, "Expected at least one self-build lesson")
+        self.assertLessEqual(len(rules), 12)
+        for number, rule in rules:
+            with self.subTest(line=number):
+                self.assertRegex(rule, r"(?<!\w)#[1-9][0-9]*\b", "Missing issue or PR number")
 
     def test_fenced_headings_do_not_count(self):
         text = TEMPLATE.read_text(encoding="utf-8")
