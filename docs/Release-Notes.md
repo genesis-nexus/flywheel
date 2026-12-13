@@ -58,7 +58,6 @@ New profile fields, documented in [Coding-Profile](Coding-Profile.md): `agent_se
 ### Known limits
 
 - Nothing in this release is merged to `main`; it lands when the release owner merges `release/2`.
-- The per-repository memory store (#206) is built and tested but not merged: it changes what is mounted into the agent container, which is a security decision for the maintainer.
-- The lesson library (#209) is separate from memory and can land on its own.
+- Per-repository memory (#206) and the lesson library (#209) are merged but **off by default**. Memory runs only when a coding profile's `toolsets` lists `memory`; lessons are captured, mounted and pointed at only when the profile sets `lessons: true`. With the defaults, neither creates a directory, mounts anything, changes the instruction or ingests anything. Turning memory on lets a repository's agent write text that a later run of the same repository reads back into its prompt, with Hermes' strict scanner as the only barrier between the two, so enabling it is a deliberate operator decision.
 - Rust core changes in this release were reviewed by a second model, not by a person.
 - Continuous integration runs the matrix in `.github/workflows/check.yml`; the release archives in this release were built and smoke-tested on the release host, not by CI.
