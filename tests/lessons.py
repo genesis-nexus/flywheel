@@ -54,6 +54,21 @@ class LibraryTests(unittest.TestCase):
         self.assertIn("when the verifier fails on a missing fixture",
                       library.index.read_text(encoding="utf-8"))
 
+    def test_the_lesson_paragraph_reaches_the_entry(self):
+        # The lesson is what a later run reads; nothing checked it survived the write.
+        library = self.library()
+        directory = library.add(adopted())
+        body = (directory / lessons.EXPERIENCE).read_text(encoding="utf-8")
+        self.assertIn("Add the fixture the check reads before changing the code it exercises.", body)
+
+    def test_each_evidence_line_carries_its_outcome(self):
+        # The passed/failed contrast is the reason an entry exists at all.
+        library = self.library()
+        directory = library.add(adopted())
+        body = (directory / lessons.EXPERIENCE).read_text(encoding="utf-8")
+        self.assertIn("- `run-a#1` — failed", body)
+        self.assertIn("- `run-a#2` — passed", body)
+
     def test_a_rejected_verdict_is_a_lesson_too(self):
         library = self.library()
         library.add(adopted(verdict="rejected"))
@@ -106,6 +121,20 @@ class LibraryTests(unittest.TestCase):
         library.rebuild_index()
         self.assertNotIn("second lesson", library.index.read_text(encoding="utf-8"))
 
+    def test_the_index_row_carries_the_entrys_own_fields(self):
+        # The index is the one page a run reads first, so it has to say what the entry says.
+        # Asserted as a block, not as loose substrings: a decorated or reordered line is a
+        # different page even when the words are all still in it.
+        library = self.library()
+        library.add(adopted())
+        text = library.index.read_text(encoding="utf-8")
+        block = ("## `entries/fix__the__fixture/` — fix the fixture\n"
+                 "- verdict: adopted (confidence: high; attempts: 2)\n"
+                 "- when: when the verifier fails on a missing fixture\n"
+                 "- read: `entries/fix__the__fixture/EXPERIENCE.md`"
+                 " · change: `entries/fix__the__fixture/change/`\n")
+        self.assertIn(block, text)
+
     def test_forget_drops_the_entry_and_its_row(self):
         library = self.library()
         library.add(adopted())
@@ -136,6 +165,22 @@ class LibraryTests(unittest.TestCase):
         self.assertIn("answer-key", str(caught.exception))
         lessons.assert_no_leak_paths({"tests/other.json": "{}"}, ["expected.json"])
 
+    def test_an_answer_key_pattern_matches_whatever_separator_it_uses(self):
+        # A change carries the paths its author's machine produced, so one file can arrive as
+        # either spelling. Normalising one side only left the tripwire blind to the other.
+        cases = (
+            ({"tests/expected.json": "{}"}, ["tests/expected.json"]),
+            ({"tests\\expected.json": "{}"}, ["tests/expected.json"]),
+            ({"tests/expected.json": "{}"}, ["tests\\expected.json"]),
+            ({"tests\\expected.json": "{}"}, ["tests\\expected.json"]),
+            ({"tests\\golden/expected.json": "{}"}, ["tests/golden\\expected.json"]),
+        )
+        for files, patterns in cases:
+            with self.subTest(files=files, patterns=patterns):
+                with self.assertRaises(ValueError) as caught:
+                    lessons.assert_no_leak_paths(files, patterns)
+                self.assertIn("answer-key", str(caught.exception))
+
     def test_add_enforces_the_answer_key_tripwire(self):
         library = self.library()
         with self.assertRaises(ValueError) as caught:
@@ -160,6 +205,17 @@ class LibraryTests(unittest.TestCase):
                 self.library().add(adopted(change={"notes.md": text}))
         with self.assertRaises(ValueError):
             self.library().add(adopted(change={"Verifier_Exit.txt": "x"}))
+
+    def test_every_grader_marker_is_refused_on_its_own(self):
+        # Each marker by itself: a list that loses one entry is a tripwire with a hole in it.
+        markers = ("verifier_exit", "patch_verified", "deterministic_eval_summary",
+                   "FLYWHEEL_HARNESS_RESULT", "pass_rate", "passed_count")
+        for marker in markers:
+            with self.subTest(marker=marker):
+                with self.assertRaises(ValueError) as caught:
+                    self.library().add(adopted(change={"notes.md": f"{marker}: 1\n"}))
+                self.assertIn(marker, str(caught.exception))
+        self.assertEqual(sorted(markers), sorted(lessons.GRADER_MARKERS))
 
     def test_the_index_is_replaced_atomically_and_locked_writes_leave_no_temp(self):
         library = self.library()
@@ -186,6 +242,30 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(order(), ["gamma", "beta", "alpha"])
         library.add(adopted(task="alpha", cue="when alpha happens again"))  # re-adding makes it newest
         self.assertEqual(order()[0], "alpha")
+
+    def test_index_order_follows_the_sequence_not_the_name(self):
+        # Names that sort against their insertion order, so alphabetical order cannot pass for
+        # newest-first: alpha goes in first, zulu second, and the index has to say zulu first.
+        library = self.library()
+        library.add(adopted(task="alpha", cue="when alpha happens again"))
+        library.add(adopted(task="zulu", cue="when zulu happens again"))
+        self.assertEqual(library._sequence(library.entry_dir("alpha")), 1)
+        self.assertEqual(library._sequence(library.entry_dir("zulu")), 2)
+        text = library.index.read_text(encoding="utf-8")
+        self.assertLess(text.index("entries/zulu/"), text.index("entries/alpha/"))
+        library.add(adopted(task="alpha", cue="when alpha happens again"))  # re-adding makes it newest
+        self.assertEqual(library._sequence(library.entry_dir("alpha")), 3)
+        text = library.index.read_text(encoding="utf-8")
+        self.assertLess(text.index("entries/alpha/"), text.index("entries/zulu/"))
+
+    def test_an_entry_without_a_sequence_sorts_as_the_oldest(self):
+        # An entry written before the counter existed has no sequence line and must not jump.
+        library = self.library()
+        library.add(adopted())
+        experience = library.entry_dir("fix the fixture") / lessons.EXPERIENCE
+        experience.write_text("\n".join(line for line in experience.read_text(encoding="utf-8").splitlines()
+                                        if "**sequence**" not in line), encoding="utf-8")
+        self.assertEqual(library._sequence(library.entry_dir("fix the fixture")), 0)
 
     def test_a_path_outside_the_change_is_refused(self):
         for rel in ("../escape.txt", "/etc/passwd"):
@@ -229,6 +309,15 @@ class LibraryTests(unittest.TestCase):
                          ["--volume", str(lessons.home(profile)) + ":" + lessons.LESSONS_DIR + ":ro"])
         self.assertIn(lessons.LESSONS_DIR, lessons.pointer(profile))
 
+    def test_the_state_directory_carries_the_repositorys_own_name(self):
+        # Two repositories must not share one memory directory, and the layout an existing
+        # single-repository deployment already has must not move.
+        one = lessons.home({"checkout": "/srv/one", "repository": "acme/one"})
+        two = lessons.home({"checkout": "/srv/two", "repository": "acme/two"})
+        self.assertEqual(one, Path("/srv") / lessons.STATE_ROOT / "acme__one" / lessons.LESSONS)
+        self.assertEqual(two.parts[-2], "acme__two")
+        self.assertNotEqual(one, two)
+
 
 class OptInTests(unittest.TestCase):
     def test_the_switch_is_a_validated_boolean_off_by_default(self):
@@ -271,6 +360,27 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn("goose", body)
         for word in ("benchmark", "evaluation", "grader", "rubric", "score"):
             self.assertNotIn(word, body.lower())
+
+    def test_every_evaluation_word_is_refused_on_its_own(self):
+        # One word per prompt: a list that loses an entry is a prompt that can carry a scoreboard.
+        words = ("benchmark", "evaluation", "evaluator", "grader", "grading", "rubric",
+                 "score", "scored", "scoring")
+        for word in words:
+            with self.subTest(word=word):
+                with self.assertRaises(ValueError) as caught:
+                    lessons.choice_prompt([dict(label="a", description=f"Wins on the {word}.")], seed="x")
+                self.assertIn(word, str(caught.exception))
+        self.assertEqual(sorted(words), sorted(lessons.VOCABULARY))
+
+    def test_the_choice_prompt_lists_every_candidate(self):
+        # A prompt that lists one candidate is a prompt that compares nothing.
+        body, ids = lessons.choice_prompt(
+            [dict(label="hermes", description="Adds a fixture before changing the code."),
+             dict(label="goose", description="Edits the check instead.")], seed="issue-12")
+        self.assertIn("Adds a fixture before changing the code.", body)
+        self.assertIn("Edits the check instead.", body)
+        for anon in ids:
+            self.assertIn(f"Candidate {anon}:", body)
 
     def test_a_description_with_grader_words_is_refused(self):
         with self.assertRaises(ValueError) as caught:
