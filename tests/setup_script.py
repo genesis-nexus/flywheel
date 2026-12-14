@@ -121,17 +121,29 @@ class SetupScriptTests(unittest.TestCase):
 class CopilotModelTests(unittest.TestCase):
     def test_the_model_is_the_one_the_bridge_reports(self):
         setup = load_setup()
-        lines = ["Copilot CLI connected \u00b7 gpt-5.1-codex", "ready"]
-        self.assertEqual(setup.copilot_model(lines, ""), "gpt-5.1-codex")
-        self.assertEqual(setup.copilot_model(lines, "gpt-5.1-codex"), "gpt-5.1-codex")
+        lines = ["Copilot CLI connected \u00b7 gpt-5.3-codex", "ready"]
+        self.assertEqual(setup.connected_model(lines), "gpt-5.3-codex")
+        self.assertEqual(setup.connected_model(["Run copilot login, then start Flywheel again with --copilot-cli."]), "")
 
-    def test_a_named_model_the_account_lacks_is_one_sentence(self):
+    def test_the_offered_list_comes_from_either_sentence_copilot_prints(self):
         setup = load_setup()
-        lines = ["Pass --copilot-cli MODEL. Available models: auto, gpt-5.1"]
+        self.assertEqual(setup.offered_models(["Pass --copilot-cli MODEL. Available models: auto, fusion"]),
+                         ["auto", "fusion"])
+        self.assertEqual(setup.offered_models(["The selected model is unavailable. Choose one of: auto, Fusion, claude-opus-5.5"]),
+                         ["auto", "Fusion", "claude-opus-5.5"])
+        self.assertEqual(setup.offered_models(["ready"]), [])
+
+    def test_a_model_name_is_matched_without_case(self):
+        setup = load_setup()
+        self.assertEqual(setup.pick_model(["auto", "Fusion", "claude-opus-5.5"], "fusion"), "Fusion")
+        self.assertEqual(setup.pick_model(["auto", "Fusion"], "FUSION"), "Fusion")
+
+    def test_a_name_the_account_lacks_stops_with_copilots_own_list(self):
+        setup = load_setup()
         with self.assertRaises(setup.SetupError) as caught:
-            setup.copilot_model(lines, "fusion")
-        self.assertIn("does not offer fusion", str(caught.exception))
-        self.assertIn("auto, gpt-5.1", str(caught.exception))
+            setup.pick_model(["auto", "fusion"], "gpt-9")
+        self.assertIn("does not offer gpt-9", str(caught.exception))
+        self.assertIn("auto, fusion", str(caught.exception))
 
 
 if __name__ == "__main__":

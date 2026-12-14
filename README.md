@@ -50,7 +50,7 @@ With Docker or Podman running, one command clones the repository, writes the Her
 python3 scripts/setup.py --repo owner/repository --github-token "$GITHUB_TOKEN"
 ```
 
-Pass `--checkout ~/code/your-project` instead of `--repo` to use a folder you already cloned. For a GitHub Copilot seat, use `--model copilot`: the Copilot CLI signs in once, Flywheel uses the model Copilot picks on its own, and `--copilot-model NAME` pins a different one.
+Pass `--checkout ~/code/your-project` instead of `--repo` to use a folder you already cloned. For a GitHub Copilot seat, use `--model copilot`: the Copilot CLI signs in once, Flywheel uses the model Copilot picks on its own, and `--copilot-model NAME` pins a different one. `--list-models` prints what the signed-in account offers.
 
 It prints the console links when the console is up, and stops with one sentence naming the fix when something is missing. `--check` lists the steps without changing anything, `--model endpoint` uses a model server instead of a ChatGPT plan, and `--help` covers the rest. The click-by-click path is below.
 

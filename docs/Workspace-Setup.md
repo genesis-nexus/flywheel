@@ -10,7 +10,8 @@
 | `--check` | Lists the steps and the values it would use, and changes nothing. |
 | `--model chatgpt --account NAME` | Connects a ChatGPT plan through a printed sign-in link. `NAME` is a short account label. |
 | `--model copilot` | Connects a GitHub Copilot seat. If the token cannot sign in to Copilot, the script prints a GitHub device code and waits for the approval. |
-| `--copilot-model NAME` | Pins the Copilot model. Omit it to use whatever Copilot picks with no model argument. |
+| `--copilot-model NAME` | Pins the Copilot model, matched without regard to case. Omit it to use whatever Copilot picks with no model argument. |
+| `--list-models` | Prints the models this Copilot account offers, as Copilot reports them, then stops. |
 | `--model endpoint --endpoint-url URL --api-key KEY` | Uses an OpenAI-compatible model server you run yourself. |
 | `--no-publish` | Configures the Hermes worker only, with no GitHub publishing or intake. |
 | `--configure-only` | Writes the settings and stops instead of starting the console. |

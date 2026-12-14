@@ -159,6 +159,7 @@ def read_checkout(args):
 
 
 COPILOT_SDK = ROOT / "desktop" / "copilot-cli"
+LIST_SENTINEL = "__flywheel_list_models__"
 
 
 def copilot_probe(model=""):
@@ -199,61 +200,91 @@ def copilot_install():
                          "then run this command again")
 
 
-def copilot_model(lines, preferred):
-    """Pick the model the bridge serves, from what the probe printed."""
+def copilot_sign_in(args):
+    """Use the repository token when Copilot accepts it, otherwise a device code in this terminal."""
+    if args.github_token:
+        signed = run(["copilot", "login", "--with-token"], input=args.github_token,
+                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if signed.returncode:
+            reason = next((line.strip() for line in reversed(signed.stdout.splitlines()) if line.strip()), "")
+            note("the repository token cannot sign in to Copilot"
+                 + (": " + reason.removeprefix("Login failed: Error: ")[:160] if reason else ""))
+    print("      Finish this sign-in in the browser, then this command continues on its own:", flush=True)
+    if subprocess.run(["copilot", "login", "--device-code"]).returncode:
+        raise SetupError("The Copilot sign-in did not finish. Run copilot login, "
+                         "then run this command again")
+
+
+def copilot_lines(args, model=""):
+    """Probe the bridge, installing the SDK or signing in when it asks for one."""
+    lines = copilot_probe(model)
+    if "install-runtime" in lines:
+        copilot_install()
+        lines = copilot_probe(model)
+    if any("Run copilot login" in line for line in lines):
+        copilot_sign_in(args)
+        lines = copilot_probe(model)
+    return lines
+
+
+def connected_model(lines):
     for line in lines:
         if line.startswith("Copilot CLI connected"):
             return line.split("\u00b7")[-1].strip()
+    return ""
+
+
+def offered_models(lines):
+    """The models Copilot itself lists when it needs a choice, or when a name is not offered."""
     for line in lines:
-        if "Available models:" in line:
-            offered = [name.strip() for name in line.split("Available models:")[-1].split(",") if name.strip()]
-            if preferred:
-                if preferred not in offered:
-                    raise SetupError(f"Copilot does not offer {preferred} on this account. It offers: "
-                                     + ", ".join(offered))
-                return preferred
-            print("      This account offers: " + ", ".join(offered), flush=True)
-            chosen = input(f"      Model for this worker [{offered[0]}]: ").strip() or offered[0]
-            if chosen not in offered:
-                raise SetupError(f"{chosen} is not in that list. Run this command again and pick one of them")
-            return chosen
-    return preferred
+        for marker in ("Available models:", "Choose one of:"):
+            if marker in line:
+                return [name.strip() for name in line.split(marker)[-1].split(",") if name.strip()]
+    return []
+
+
+def pick_model(offered, preferred):
+    """Copilot names are case insensitive; return the account's spelling or stop with its list."""
+    match = next((name for name in offered if name.lower() == preferred.lower()), "")
+    if not match:
+        raise SetupError(f"Copilot does not offer {preferred} on this account. It offers: "
+                         + ", ".join(offered))
+    return match
+
+
+def copilot_list(args):
+    """Print the models this account offers, as Copilot reports them."""
+    lines = copilot_lines(args, LIST_SENTINEL)
+    model = connected_model(lines)
+    if model:
+        print(model, flush=True)
+        return
+    offered = offered_models(lines)
+    if not offered:
+        detail = next((line for line in lines if line and line != "ready"), "")
+        raise SetupError("Copilot listed no models" + (f": {detail}" if detail else "") +
+                         ". Check Copilot access, then run this command again")
+    print("\n".join(offered), flush=True)
 
 
 def connect_copilot(args):
     preferred = args.copilot_model or args.model_id or ""
-    lines = copilot_probe(preferred)
-    if "install-runtime" in lines:
-        copilot_install()
-        lines = copilot_probe(preferred)
-    if any("Run copilot login" in line for line in lines):
-        if args.github_token:
-            signed = run(["copilot", "login", "--with-token"], input=args.github_token,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-            if signed.returncode == 0:
-                lines = copilot_probe(preferred)
-            else:
-                reason = next((line.strip() for line in reversed(signed.stdout.splitlines()) if line.strip()), "")
-                note("the repository token cannot sign in to Copilot"
-                     + (": " + reason.removeprefix("Login failed: Error: ")[:160] if reason else ""))
-        if any("Run copilot login" in line for line in lines):
-            print("      Finish this sign-in in the browser, then this command continues on its own:", flush=True)
-            login = subprocess.run(["copilot", "login", "--device-code"])
-            if login.returncode:
-                raise SetupError("The Copilot sign-in did not finish. Run copilot login, "
-                                 "then run this command again")
-            lines = copilot_probe(preferred)
-    unavailable = next((line for line in lines if "unavailable. Choose one of:" in line), "")
-    if unavailable:
-        raise SetupError(unavailable)
-    if not any(line.startswith("Copilot CLI connected") or "Available models:" in line for line in lines):
+    lines = copilot_lines(args, preferred)
+    offered = offered_models(lines)
+    if preferred and offered and preferred not in offered:
+        preferred = pick_model(offered, preferred)
+        lines = copilot_lines(args, preferred)
+    model = connected_model(lines)
+    if not model and offered:
+        if not preferred:
+            print("      This account offers: " + ", ".join(offered), flush=True)
+            chosen = input(f"      Model for this worker [{offered[0]}]: ").strip() or offered[0]
+            preferred = pick_model(offered, chosen)
+        model = preferred
+    if not model:
         detail = next((line for line in lines if line and line != "ready"), "")
         raise SetupError("Copilot did not connect" + (f": {detail}" if detail else "") +
                          ". Run copilot login, then run this command again")
-    model = copilot_model(lines, preferred)
-    if not model:
-        raise SetupError("Copilot listed no model for this account. Check Copilot access, "
-                         "then run this command again")
     note(f"GitHub Copilot is signed in and serves {model}")
     return dict(provider="copilot-cli", owner="developer"), model, None
 
@@ -474,6 +505,8 @@ def main():
     parser.add_argument("--endpoint-url", help="OpenAI-compatible base URL for --model endpoint")
     parser.add_argument("--api-key", help="API key for --model endpoint")
     parser.add_argument("--model-id", help="Model name to send to --model endpoint")
+    parser.add_argument("--list-models", action="store_true",
+                        help="Print the models this Copilot account offers, then stop")
     parser.add_argument("--copilot-model", metavar="NAME",
                         help="Model for --model copilot, exactly as Copilot names it (for example auto). "
                              "Omit to let Copilot choose")
@@ -489,6 +522,12 @@ def main():
     parser.add_argument("--hub-port", type=int, default=7400, help="Console port for the central workspace")
     args = parser.parse_args()
     try:
+        if args.list_models:
+            if not shutil.which("node") or not shutil.which("copilot"):
+                raise SetupError("Install Node.js 20.19 or newer and the Copilot CLI "
+                                 "(npm install -g @github/copilot), then run this command again")
+            copilot_list(args)
+            return 0
         engine = preflight(args)
         path, repository, revision = read_checkout(args)
         if args.check:
