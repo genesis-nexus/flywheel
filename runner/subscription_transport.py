@@ -97,6 +97,16 @@ def reset_window(payload, now=None):
     return None
 
 
+PROBE_PROMPT = "Reply with the single word: ok"
+
+
+def probe(provider, account, model):
+    """Ask the account's bridge for one tiny completion and return the HTTP status. It never touches the account
+    pool: what the status means is the caller's decision."""
+    data = json.dumps({"model": model, "messages": [{"role": "user", "content": PROBE_PROMPT}]}).encode()
+    return desktop(connection(provider, account), "POST", "/" + provider + "/v1/chat/completions", data)[0]
+
+
 def selected_model(provider, account=None):
     status, _, payload = desktop(connection(provider, account), "GET", "/" + provider + "/status")
     model = json.loads(payload).get("model") if status == 200 else None

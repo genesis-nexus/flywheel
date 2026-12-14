@@ -10,6 +10,7 @@ for a holder that never releases), and is dropped at once when the process is go
 """
 import contextlib
 import fcntl
+import http.client
 import json
 import math
 import os
@@ -216,6 +217,19 @@ class Pool:
     def clear(self, name):
         with self._state() as state:
             self._entry(state, name).update(until=0, needs_login=False, reason="")
+
+
+def bridge_answers(provider, name, model):
+    """The probe the coding path gives acquire_wait: True when the account's bridge answers one tiny completion with
+    a 2xx. Any other status, a missing descriptor or a bridge that is not running means the account is still out."""
+    try:
+        from . import subscription_transport as transport
+    except ImportError:  # loaded as a script next to the transport
+        import subscription_transport as transport
+    try:
+        return 200 <= transport.probe(provider, name, model) < 300
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
 
 
 def for_profile(profile, **overrides):

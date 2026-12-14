@@ -496,6 +496,30 @@ class Production(unittest.TestCase):
                      b"<html>502</html>", b"\xff\xfe", None):
             self.assertEqual(hint(junk), (None, None), junk)
 
+    def test_the_probe_asks_the_bridge_and_reports_the_status(self):
+        bridge, pool_file = self.bridges["a1"], account_pool.for_profile(self.profile).path
+        self.assertEqual(subscription_transport.probe("chatgpt", "a1", "m"), 200)
+        bridge.status = 429
+        self.assertEqual(subscription_transport.probe("chatgpt", "a1", "m"), 429)
+        ask = {"model": "m", "messages": [{"role": "user", "content": "Reply with the single word: ok"}]}
+        self.assertEqual(bridge.requests, [ask, ask])  # one tiny completion each time, for the pinned model
+        # The pool's callback: only a 2xx answers; no bridge at all is "still limited", not an error.
+        self.assertFalse(account_pool.bridge_answers("chatgpt", "a1", "m"))
+        bridge.status = 200
+        self.assertTrue(account_pool.bridge_answers("chatgpt", "a1", "m"))
+        self.assertFalse(account_pool.bridge_answers("chatgpt", "a9", "m"))
+        self.assertFalse(pool_file.exists())  # nothing above read or wrote pool.json
+        # The coding path hands acquire_wait a probe that asks that account's own bridge.
+        answered = {}
+
+        def acquire_wait(pool, lease, skip=(), max_wait=480, probe=None):
+            answered["a2"] = probe("a2")
+            return "a3"
+        with patch.object(account_pool.Pool, "acquire_wait", autospec=True, side_effect=acquire_wait), \
+                patch.object(hermes_coding, "_coding_artifact", return_value=dict(label="ok")):
+            hermes_coding.coding_artifact(self.profile, dict(lease_id="p1"))
+        self.assertEqual((answered, self.bridges["a2"].requests), ({"a2": True}, [ask]))
+
     def test_a_pooled_transport_marks_the_account_unpooled_ones_do_not(self):
         code, _ = self.transport("a3")
         self.assertEqual(code, 0)
