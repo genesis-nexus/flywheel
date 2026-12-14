@@ -35,24 +35,48 @@
 
 Install Python 3.12. Download a native archive for your platform from [the releases page](https://github.com/genesis-nexus/flywheel/releases), extract it into a writable folder, then open a terminal in that folder. Each release lists the platforms it includes: v0.1.0 shipped macOS archives only, so the Linux and Windows archives for this version are not published yet. If the newest release has no archive for your platform, build from source: check out the release tag and install Rust 1.90 or later, Cargo and a C compiler.
 
-| Platform | Start command |
+| Platform | Command |
 | --- | --- |
-| macOS or Linux | `./run.sh` |
-| Windows | `.\run.cmd` |
+| macOS or Linux | `./flywheel status` |
+| Windows | `.\flywheel.cmd status` |
 
-Open the **Local developer** sign-in link printed in the terminal. Keep the terminal running while you use Flywheel. To try a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
+`flywheel doctor` checks this machine and this install and names the fix for anything missing.
+`flywheel setup` does the whole first run below in one command, and `flywheel start` starts the
+consoles. `run.sh` and `run.cmd` still work if you are used to them. Open the **Local developer**
+sign-in link printed in the terminal, and keep the terminal running while you use Flywheel. To try
+a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
+Every command is in [the command reference](docs/CLI.md).
+
+### Install with one line
+
+On macOS or Linux with Python 3.12 installed:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
+```
+
+While this repository is private, the same command needs a token that can read it:
+
+```sh
+curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
+  https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
+```
+
+That downloads the newest published archive for your platform, checks it against its published
+checksum, unpacks it into `~/.local/share/flywheel`, and puts `flywheel` on `PATH` in `~/.local/bin`.
+`flywheel upgrade` moves an install onto a newer release and carries the workspace across.
 
 ### Set up in one command
 
 With Docker or Podman running, one command clones the repository, writes the Hermes worker, connects the model, pulls the Hermes image, and connects GitHub publishing and intake:
 
 ```sh
-python3 scripts/setup.py --repo owner/repository --github-token "$GITHUB_TOKEN"
+./flywheel setup --repo owner/repository --github-token "$GITHUB_TOKEN"
 ```
 
 Pass `--checkout ~/code/your-project` instead of `--repo` to use a folder you already cloned. For a GitHub Copilot seat, use `--model copilot`: the Copilot CLI signs in once, Flywheel uses the model Copilot picks on its own, and `--copilot-model NAME` pins a different one. `--list-models` prints what the signed-in account offers.
 
-It prints the console links when the console is up, and stops with one sentence naming the fix when something is missing. `--check` lists the steps without changing anything, `--model endpoint` uses a model server instead of a ChatGPT plan, and `--help` covers the rest. The click-by-click path is below.
+It prints the console links when the console is up, and stops with one sentence naming the fix when something is missing. `flywheel setup --check` lists the steps without changing anything, `--model endpoint` uses a model server instead of a ChatGPT plan, and `flywheel setup --help` covers the rest. The click-by-click path is below.
 
 ### If macOS refuses to run it
 
@@ -60,16 +84,16 @@ The macOS archives are built without an Apple developer certificate, so the firs
 
 | What you see | What to do |
 | --- | --- |
-| "cannot be opened because the developer cannot be verified" | `xattr -dr com.apple.quarantine .` then run `./run.sh` again, or use System Settings → Privacy & Security → Open Anyway |
+| "cannot be opened because the developer cannot be verified" | `xattr -dr com.apple.quarantine .` then run `./flywheel start` again, or use System Settings → Privacy & Security → Open Anyway |
 | "bad CPU type in executable" | Wrong archive: `macos-arm64` is for Apple silicon, `macos-x64` is for Intel |
-| `Killed: 9` with no other message on Apple silicon | `codesign --force --sign - bin/flywheel`, then run `./run.sh` again |
+| `Killed: 9` with no other message on Apple silicon | `codesign --force --sign - bin/flywheel`, then run `./flywheel start` again |
 | `Flywheel needs Python 3.12 or newer` | `brew install python`, then open a new terminal |
 
 If none of that works, build it on the machine instead. That needs the Xcode command line tools (`xcode-select --install`) and Rust 1.90 or later (`curl https://sh.rustup.rs -sSf | sh`), then:
 
 ```sh
 cargo build --release --locked
-./run.sh --bin target/release/flywheel
+./flywheel start --bin target/release/flywheel
 ```
 
 ## Set up your first coding workflow
@@ -110,7 +134,7 @@ The built-in demo runs locally and needs no AI account or cloud credentials.
 2. In the local **Workflow library**, select **Delivery review**. The panel shows the run ceiling, attempt limit and workflow steps. Choose **Configure run**, enter a **Run brief**, select `reviewer` under **Assigned reviewer**, and choose **Start run**.
 3. In the central console, open **Approvals → Review outcome**. Enter a **Reviewer note** and choose **Request changes**. Open the next attempt to inspect the revised evidence, then **Approve**.
 
-Press **Ctrl+C** to stop. Restart from the same folder to resume with your credentials and run history in `.flywheel/`. Use `./run.sh --help` or `.\run.cmd --help` for ports, adapters and other launch options.
+Press **Ctrl+C** to stop. Restart from the same folder to resume with your credentials and run history in `.flywheel/`. Use `./flywheel start --help` or `.\flywheel.cmd start --help` for ports, adapters and other launch options.
 
 ## Review an incoming pull request
 

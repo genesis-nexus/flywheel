@@ -24,7 +24,7 @@ python3 scripts/package_release.py --output dist
 python3 tests/release_package.py dist
 ```
 
-The builder packages the runtime, setup guides and compiled executable under `bin/`. The archive smoke test checks its contents, starts both consoles and exercises a review through restart. CI tests and fixtures remain available in a Git checkout. Extract the package in a writable folder for the local workspace. The two launchers also work directly from a source checkout.
+The builder packages the runtime, the `flywheel` command, setup guides and the compiled executable under `bin/`. The archive smoke test checks its contents, starts both consoles and exercises a review through restart. CI tests and fixtures remain available in a Git checkout. Extract the package in a writable folder for the local workspace. The two launchers also work directly from a source checkout.
 
 ## Publish after feature sign-off
 
