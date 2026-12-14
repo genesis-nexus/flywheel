@@ -3,7 +3,7 @@
 **Agent workflows you can audit.** Flywheel runs a coding agent against a scoped brief, records the evidence the run produced, and gives a named reviewer the final say. Publishing is the last step and you decide what it does: today it stops at a draft pull request and the merge stays with the reviewer.
 
 [![Check](https://github.com/genesis-nexus/flywheel/actions/workflows/check.yml/badge.svg?branch=release/2)](https://github.com/genesis-nexus/flywheel/actions/workflows/check.yml)
-[![Release](https://img.shields.io/github/v/release/genesis-nexus/flywheel)](https://github.com/genesis-nexus/flywheel/releases/latest)
+[![Release](https://img.shields.io/github/v/release/genesis-nexus/flywheel)](https://github.com/genesis-nexus/flywheel/releases)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/hero-dark.png">
@@ -33,7 +33,7 @@
 
 ## Start Flywheel
 
-Install Python 3.12. Download a native archive for your platform from [the latest release](https://github.com/genesis-nexus/flywheel/releases/latest), extract it into a writable folder, then open a terminal in that folder. To build from source, check out the release tag and install Rust 1.90 or later, Cargo and a C compiler.
+Install Python 3.12. Download a native archive for your platform from [the releases page](https://github.com/genesis-nexus/flywheel/releases), extract it into a writable folder, then open a terminal in that folder. Each release lists the platforms it includes: v0.1.0 shipped macOS archives only, so the Linux and Windows archives for this version are not published yet. If the newest release has no archive for your platform, build from source: check out the release tag and install Rust 1.90 or later, Cargo and a C compiler.
 
 | Platform | Start command |
 | --- | --- |
@@ -41,6 +41,18 @@ Install Python 3.12. Download a native archive for your platform from [the lates
 | Windows | `.\run.cmd` |
 
 Open the **Local developer** sign-in link printed in the terminal. Keep the terminal running while you use Flywheel. To try a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
+
+### Set up in one command
+
+With Docker or Podman running, one command clones the repository, writes the Hermes worker, connects the model, pulls the Hermes image, and connects GitHub publishing and intake:
+
+```sh
+python3 scripts/setup.py --repo owner/repository --github-token "$GITHUB_TOKEN"
+```
+
+Pass `--checkout ~/code/your-project` instead of `--repo` to use a folder you already cloned. For a GitHub Copilot seat, use `--model copilot`: the Copilot CLI signs in once, Flywheel uses the model Copilot picks on its own, and `--copilot-model NAME` pins a different one. `--list-models` prints what the signed-in account offers.
+
+It prints the console links when the console is up, and stops with one sentence naming the fix when something is missing. `--check` lists the steps without changing anything, `--model endpoint` uses a model server instead of a ChatGPT plan, and `--help` covers the rest. The click-by-click path is below.
 
 ### If macOS refuses to run it
 
