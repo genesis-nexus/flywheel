@@ -38,9 +38,11 @@ class GitHub:
         self.profile = profile
         self.opener = build_opener(NoRedirect)
         self.token = None
+        self.last_request = ""
 
     def request(self, method, path, body=None, token=None):
         payload = json.dumps(body).encode() if body is not None else None
+        self.last_request = method + " https://api.github.com" + path
         req = Request("https://api.github.com"+path, data=payload, method=method, headers={
             "Authorization":"Bearer "+(token or self.token), "Accept":"application/vnd.github+json",
             "Content-Type":"application/json","User-Agent":"Flywheel-Draft-Publisher"})
@@ -215,8 +217,15 @@ def discover_publisher(repository, body, saved):
         raise ValueError("Install OpenSSL on the computer running Flywheel") from None
     except subprocess.SubprocessError:
         raise ValueError("OpenSSL could not sign with this key. Choose the private key for this GitHub App") from None
-    except (OSError, KeyError):
-        raise ValueError("Could not verify the publishing connection with GitHub. Check connectivity and try again") from None
+    except (OSError, KeyError) as error:
+        # The status code is not the problem here: the request never completed, or the reply was
+        # not the object expected. Name both the failure and the call that hit it, otherwise this
+        # reads as "check your network" when it may be a TLS interception or a proxy.
+        raise ValueError(f"Could not verify the publishing connection with GitHub: "
+                         f"{type(error).__name__}: {error}"
+                         + (f" (while asking {api.last_request})" if api.last_request else "")
+                         + ". Check connectivity, any HTTPS proxy, and that this machine trusts "
+                           "GitHub's certificate, then run this command again") from None
     return cfg
 
 
