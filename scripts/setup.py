@@ -1,0 +1,377 @@
+"""Set up a downloaded Flywheel from one command.
+
+Takes a fresh archive from "I unzipped this" to a console that already has a Hermes worker, a
+model connection, draft-pull-request publishing and a GitHub work source, so the first thing left
+to do is label an issue.
+
+    python3 scripts/setup.py --checkout ~/code/widgets --github-token "$GITHUB_TOKEN"
+
+Every step says what it needs and stops with one sentence when something is missing. Run it again
+after fixing a step: finished steps are skipped. `--check` prints the same steps and changes
+nothing.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import sys
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+if sys.version_info < (3, 12):
+    sys.exit("Flywheel needs Python 3.12 or newer. On macOS, run: brew install python")
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / ".flywheel"
+sys.path.insert(0, str(ROOT))
+
+from intake.connections import local_profile  # noqa: E402
+from runner.console_service import (  # noqa: E402
+    DEFAULT_HERMES_IMAGE, DEFAULT_MODEL_NETWORK, WORKER_KEY_ENV, default_engine,
+)
+from runner.hermes_coding import CodingError, validate_profile  # noqa: E402
+from runner.publisher import discover_publisher  # noqa: E402
+from runtime.private_files import write_private_json  # noqa: E402
+
+USERS = [
+    {"id": "developer", "role": "editor"},
+    {"id": "reviewer", "role": "reviewer"},
+    {"id": "operator", "role": "admin"},
+]
+ACCOUNT_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_-"
+STEPS = 7
+
+
+class SetupError(Exception):
+    """A step that cannot finish, with the one sentence that names the fix."""
+
+
+def say(step, text):
+    print(f"{step}/{STEPS} {text}", flush=True)
+
+
+def note(text):
+    print("      " + text, flush=True)
+
+
+def run(command, **kwargs):
+    return subprocess.run(command, text=True, **kwargs)
+
+
+def preflight(args):
+    say(1, "Checking this machine")
+    if not shutil.which("git"):
+        raise SetupError("Install Git, then run this command again")
+    engine = args.engine or default_engine()
+    if not shutil.which(engine):
+        raise SetupError("Install Docker or Podman and start it, then run this command again")
+    if run([engine, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        raise SetupError(f"Start {engine} and run this command again")
+    note(f"{engine} is running")
+    if args.model == "chatgpt" and not shutil.which("node"):
+        raise SetupError("Install Node.js 20.19 or newer to connect a ChatGPT plan, "
+                         "or pass --model endpoint with a model server URL")
+    if shutil.disk_usage(ROOT).free < 4 * 1024**3:
+        raise SetupError("Free at least 4 GB for the Hermes image, then run this command again")
+    return engine
+
+
+def read_checkout(args):
+    say(2, "Reading the Git checkout")
+    if not args.checkout:
+        raise SetupError("Pass --checkout with the folder of a Git repository to work on")
+    path = Path(args.checkout).expanduser().resolve()
+    if not (path / ".git").exists():
+        raise SetupError(f"{path} is not a Git checkout. Clone the repository first, then pass its folder")
+    head = run(["git", "-C", str(path), "rev-parse", "--verify", "HEAD^{commit}"],
+               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    if head.returncode or len(head.stdout.strip()) != 40:
+        raise SetupError(f"{path} has no commit. Check out a branch with a commit, then run this command again")
+    repository = args.repository or ""
+    if not repository:
+        origin = run(["git", "-C", str(path), "config", "--get", "remote.origin.url"],
+                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip()
+        for prefix in ("https://github.com/", "ssh://git@github.com/", "git@github.com:"):
+            if origin.startswith(prefix):
+                repository = origin[len(prefix):].removesuffix(".git")
+    if not repository:
+        raise SetupError("Pass --repository owner/repository: this checkout has no GitHub origin")
+    revision = head.stdout.strip()
+    note(f"{repository} at {revision[:12]}")
+    return path, repository, revision
+
+
+def connect_model(args):
+    """Return (subscription, model, bridge process). A model server needs no bridge."""
+    say(3, "Connecting the model")
+    if args.model == "endpoint":
+        if not args.endpoint_url or not args.api_key:
+            raise SetupError("Pass --endpoint-url and --api-key for a model server, "
+                             "or use --model chatgpt to connect a plan")
+        note(f"{args.model_id or 'default'} at {args.endpoint_url}")
+        return None, args.model_id or "default", None
+    account = args.account
+    if not account or any(char not in ACCOUNT_CHARS for char in account):
+        raise SetupError("Use a short account name for --account: letters, digits, _ and -")
+    headless = ROOT / "desktop" / "subscriptions" / "headless.js"
+    if not headless.is_file():
+        raise SetupError("This archive has no ChatGPT bridge. Pass --model endpoint with a model server")
+    started = run(["node", str(headless), "start", account], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    link = next((line.strip() for line in started.stdout.splitlines() if line.strip().startswith("http")), "")
+    if started.returncode or not link:
+        raise SetupError("The ChatGPT sign-in did not start. Run this command again")
+    print(flush=True)
+    print("      Open this link in a private window on any device, sign in and approve plan usage:", flush=True)
+    print("      " + link, flush=True)
+    print("      The page then fails to load. Copy its whole address-bar URL and paste it here.", flush=True)
+    pasted = input("      Paste the URL: ").strip()
+    if not pasted:
+        raise SetupError("No URL was pasted, so the ChatGPT sign-in is unfinished. Run this command again")
+    finished = run(["node", str(headless), "finish", account], input=pasted,
+                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if finished.returncode:
+        raise SetupError("The pasted URL was not accepted. Run this command again and copy the whole address")
+    listing = run(["node", str(headless), "status", account], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    models = [line.strip() for line in listing.stdout.splitlines()
+              if line.strip() and not line.startswith(("http", "error"))]
+    model = next((name for name in models if "codex" in name.lower()), models[0] if models else "")
+    if not model:
+        raise SetupError("That account listed no models. Check its plan and run this command again")
+    bridge = subprocess.Popen(["node", str(headless), "serve", account, model],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    note(f"account {account} is serving {model}")
+    return dict(provider="chatgpt", owner="developer", account=account), model, bridge
+
+
+def write_profile(args, engine, path, repository, revision, subscription, model):
+    say(4, "Writing the Hermes worker")
+    settings = {
+        "repository": repository, "checkout": str(path), "revision": revision,
+        "container_engine": engine, "hermes_image": DEFAULT_HERMES_IMAGE,
+        "verifier_image": DEFAULT_HERMES_IMAGE, "network": DEFAULT_MODEL_NETWORK,
+        "verification": "patch", "check": "", "agent": "hermes", "model": model,
+    }
+    if subscription:
+        settings["subscription"] = subscription
+    else:
+        settings.update(base_url=args.endpoint_url, key_env=WORKER_KEY_ENV)
+    try:
+        settings = validate_profile(settings, STATE)
+    except (CodingError, ValueError, OSError) as error:
+        raise SetupError(str(error)) from None
+    if not subscription:
+        settings["api_key"] = args.api_key
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private_json(STATE / "hermes-worker.json", settings)
+    note(f"worker saved to {STATE / 'hermes-worker.json'}")
+    return settings
+
+
+def prepare_engine(engine, settings):
+    say(5, "Preparing the Hermes image")
+    image = settings["hermes_image"]
+    if run([engine, "image", "inspect", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        note("downloading the Hermes image, about 1.2 GB; this is the longest step")
+        pulled = run([engine, "pull", image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if pulled.returncode or run([engine, "image", "inspect", image],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            tail = pulled.stdout.strip().splitlines()[-1] if pulled.stdout.strip() else ""
+            raise SetupError("Could not download the Hermes image from Docker Hub. Check registry access"
+                             + (f" ({tail})" if tail else "") + ", then run this command again")
+    network = settings["network"]
+    missing = run([engine, "network", "inspect", network],
+                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+    if network == DEFAULT_MODEL_NETWORK and missing:
+        if run([engine, "network", "create", "--driver", "bridge", network],
+               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            raise SetupError(f"Could not create the {network} network in {engine}. Run this command again")
+    note("Hermes image and model network are ready")
+
+
+def write_publisher(args, repository):
+    say(6, "Connecting GitHub draft pull requests")
+    if not args.github_token:
+        raise SetupError("Pass --github-token with a token that can write contents and pull requests "
+                         "on this repository, or pass --no-publish")
+    try:
+        saved = discover_publisher(repository, {"auth_method": "pat", "pat": args.github_token}, {})
+    except (ValueError, OSError) as error:
+        raise SetupError(str(error)) from None
+    except Exception as error:  # RemoteError and the GitHub client's own failures
+        raise SetupError(str(error) or "GitHub refused the token for this repository") from None
+    workspace_id = hashlib.sha256(os.fsencode(STATE.resolve())).hexdigest()
+    target = Path.home() / ".flywheel" / "publishers" / (workspace_id + ".json")
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    write_private_json(target, saved)
+    note(f"draft pull requests target {saved.get('base_branch', 'the default branch')}")
+    return saved
+
+
+def write_intake(args, repository):
+    say(7, "Connecting GitHub work intake")
+    key = "github-" + repository.replace("/", "-").replace(".", "-").lower()
+    try:
+        profile = local_profile("developer", {"provider": "github", "auth_method": "pat", "name": "GitHub",
+                                              "token": args.github_token, "repositories": repository,
+                                              "audience": [args.reviewer]},
+                                USERS, {})
+    except (ValueError, OSError) as error:
+        raise SetupError(str(error)) from None
+    file = STATE / "intake-credentials.json"
+    existing = {}
+    if file.is_file():
+        try:
+            existing = json.loads(file.read_text(encoding="utf-8"))
+        except ValueError:
+            existing = {}
+    existing[key] = profile
+    write_private_json(file, existing)
+    note(f"connection {key} covers {repository}")
+    return key
+
+
+def console_link(console):
+    for _ in range(1200):
+        line = console.stdout.readline()
+        if not line:
+            break
+        print("      " + line.rstrip(), flush=True)
+        if line.startswith("Local developer"):
+            return line.split()[2]
+    raise SetupError("The console did not start. Fix the message above and run this command again")
+
+
+def api(url, token, body=None):
+    request = Request(url, method="POST" if body is not None else "GET",
+                      data=json.dumps(body).encode() if body is not None else None,
+                      headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
+    try:
+        with urlopen(request, timeout=60) as response:
+            return json.loads(response.read() or b"{}")
+    except HTTPError as error:
+        payload = error.read() or b"{}"
+        try:
+            message = json.loads(payload).get("error", "")
+        except ValueError:
+            message = ""
+        raise SetupError(message or f"The console refused the request (HTTP {error.code})") from None
+    except URLError as error:
+        raise SetupError(f"The console stopped answering: {error.reason}") from None
+
+
+def enable_source(link, connection, args):
+    token = link.split("token=")[-1]
+    origin = link.split("#")[0].rstrip("/")
+    state = api(origin + "/api/intake/state", token)
+    for source in state.get("sources", []):
+        if source["spec"].get("family") == "github-issue-to-pr":
+            note("the GitHub work source already exists")
+            return source["id"], token, origin
+    created = api(origin + "/api/intake/create", token, {
+        "kind": "issue_to_pr", "reviewer": args.reviewer, "target": "local", "ready": args.label,
+        "connection": connection, "automatic": not args.manual, "minutes": 15, "max_in_flight": 1,
+    })
+    state = api(origin + "/api/intake/state", token)
+    source = next(item for item in state["sources"] if item["id"] == created["id"])
+    if not source["enabled"]:
+        api(origin + "/api/intake/toggle", token, {"source": created["id"]})
+    note(f"issues labelled {args.label} now become draft pull requests")
+    return created["id"], token, origin
+
+
+def stop(console):
+    """Ask the launcher to stop so it takes its own services down with it."""
+    if console.poll() is not None:
+        return
+    print("\nStopping the console", flush=True)
+    try:
+        group = os.getpgid(console.pid)
+    except ProcessLookupError:
+        return
+    for sig, wait in ((signal.SIGINT, 20), (signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+        try:
+            os.killpg(group, sig)
+        except ProcessLookupError:
+            return
+        try:
+            console.wait(timeout=wait)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--checkout", help="Folder of the Git repository Hermes should work on")
+    parser.add_argument("--repository", help="owner/repository, when the checkout has no GitHub origin")
+    parser.add_argument("--github-token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
+                        help="GitHub token with contents and pull requests write access")
+    parser.add_argument("--model", choices=["chatgpt", "endpoint"], default="chatgpt",
+                        help="Connect a ChatGPT plan, or a model server you run yourself")
+    parser.add_argument("--account", default="main", help="Short name for the ChatGPT account")
+    parser.add_argument("--endpoint-url", help="OpenAI-compatible base URL for --model endpoint")
+    parser.add_argument("--api-key", help="API key for --model endpoint")
+    parser.add_argument("--model-id", help="Model name to send to --model endpoint")
+    parser.add_argument("--engine", choices=["docker", "podman"], help="Container engine to use")
+    parser.add_argument("--label", default="flywheel-ready", help="Issue label that starts a run")
+    parser.add_argument("--reviewer", default="reviewer", help="Flywheel user who reviews the draft")
+    parser.add_argument("--manual", action="store_true", help="Wait for inbox review instead of starting runs")
+    parser.add_argument("--no-publish", action="store_true", help="Configure the worker only")
+    parser.add_argument("--check", action="store_true", help="Print the steps and change nothing")
+    parser.add_argument("--configure-only", action="store_true",
+                        help="Write the settings and stop instead of starting the console")
+    parser.add_argument("--local-port", type=int, default=7401, help="Console port for the local workspace")
+    parser.add_argument("--hub-port", type=int, default=7400, help="Console port for the central workspace")
+    args = parser.parse_args()
+    try:
+        engine = preflight(args)
+        path, repository, revision = read_checkout(args)
+        if args.check:
+            say(3, f"Would connect {args.model} and read the model it serves")
+            say(4, f"Would write the Hermes worker for {repository} at {revision[:12]}")
+            say(5, "Would download the Hermes image and create the model network")
+            say(6, "Would connect GitHub draft pull requests" if not args.no_publish else "Publishing skipped")
+            say(7, "Would enable a GitHub work source" if not args.no_publish else "Intake skipped")
+            print("\nThese steps can run. Drop --check to apply them.", flush=True)
+            return 0
+        subscription, model, bridge = connect_model(args)
+        settings = write_profile(args, engine, path, repository, revision, subscription, model)
+        prepare_engine(engine, settings)
+        publisher = None if args.no_publish else write_publisher(args, repository)
+        connection = None if args.no_publish else write_intake(args, repository)
+        if args.configure_only:
+            print("\nConfigured. Start the console with ./run.sh, then label an issue "
+                  f"{args.label} in GitHub.", flush=True)
+            return 0
+        print("Starting the console", flush=True)
+        console = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "dev.py"),
+                                    "--local-port", str(args.local_port), "--hub-port", str(args.hub_port)],
+                                   cwd=ROOT, env=os.environ.copy(), stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        try:
+            link = console_link(console)
+            if publisher and connection:
+                source, token, origin = enable_source(link, connection, args)
+                api(origin + "/api/intake/pull", token, {"source": source})
+            print(flush=True)
+            print(f"Ready. Open the Local developer link above and label an issue {args.label} "
+                  "in GitHub; the run appears on the task board.", flush=True)
+            print("Ctrl+C stops the console.", flush=True)
+            return console.wait()
+        finally:
+            stop(console)
+            if bridge is not None:
+                bridge.terminate()
+    except SetupError as error:
+        print(f"\nSetup stopped: {error}", file=sys.stderr, flush=True)
+        return 1
+    except KeyboardInterrupt:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

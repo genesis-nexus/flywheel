@@ -42,6 +42,16 @@ Install Python 3.12. Download a native archive for your platform from [the lates
 
 Open the **Local developer** sign-in link printed in the terminal. Keep the terminal running while you use Flywheel. To try a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
 
+### Set up in one command
+
+With Docker or Podman running, one command writes the Hermes worker, connects the model, pulls the Hermes image, and connects GitHub publishing and intake:
+
+```sh
+python3 scripts/setup.py --checkout ~/code/your-project --github-token "$GITHUB_TOKEN"
+```
+
+It prints the console links when the console is up, and stops with one sentence naming the fix when something is missing. `--check` lists the steps without changing anything, `--model endpoint` uses a model server instead of a ChatGPT plan, and `--help` covers the rest. The click-by-click path is below.
+
 ### If macOS refuses to run it
 
 The macOS archives are built without an Apple developer certificate, so the first launch can be blocked. Each case has a one-line fix, run in the terminal from the folder you extracted.
