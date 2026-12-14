@@ -306,8 +306,17 @@ async function connect(ctx, openBrowser) {
   try { catalog = await models(); }
   catch (err) {
     if (![400,401,403].includes(err.status)) throw err;
-    saved = await signIn(ctx, openBrowser, saved);
-    catalog = await models();
+    // Try one refresh first; only when that also fails does this need a person to sign in.
+    if (saved.refresh) {
+      try {
+        await refresh();
+        catalog = await models();
+      } catch { /* Fall through to the sign-in, exactly as before this retry existed. */ }
+    }
+    if (!catalog) {
+      saved = await signIn(ctx, openBrowser, saved);
+      catalog = await models();
+    }
   }
   return {models:catalog, complete:async (body,signal) => {
     const payload = JSON.stringify(responsesInput(body));

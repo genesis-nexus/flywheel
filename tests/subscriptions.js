@@ -742,3 +742,32 @@ test('a 401 on a completion refreshes once and retries', async t => {
     assert.deepEqual(browser, []);
   } finally { global.fetch = native; }
 });
+
+test('a 401 on the catalog refreshes before asking anyone to sign in', async t => {
+  const native = global.fetch, grants = [], browser = [], catalog = [];
+  let modelAnswers, grantStatus = 200;
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/oauth/token')) {
+      grants.push(new URLSearchParams(options.body));
+      return grantStatus === 200 ? grantReply(grants.length)
+        : new Response('{"error":"invalid_grant"}', {status:grantStatus, headers:{'Content-Type':'application/json'}});
+    }
+    assert.ok(url.endsWith('/models'), url);
+    catalog.push(options.headers.Authorization);
+    return modelAnswers.shift() === 401 ? new Response('{}', {status:401}) : catalogReply();
+  };
+  try {
+    modelAnswers = [401, 200];
+    const connection = await connect((await seat(t)).ctx, noBrowser(browser));
+    assert.deepEqual(connection.models, [{label:'Fixture', id:'fixture'}]);
+    assert.deepEqual(catalog, ['Bearer synthetic-access-0', 'Bearer synthetic-access-1']);
+    assert.equal(grants.length, 1);
+    assert.deepEqual(browser, []);
+    // Only when the refresh is refused does the catalog fall back to a sign-in.
+    modelAnswers = [401];
+    grantStatus = 400;
+    await assert.rejects(connect((await seat(t)).ctx, noBrowser(browser)), /Could not open ChatGPT sign-in/);
+    assert.equal(grants.length, 2);
+    assert.deepEqual(browser, ['openBrowser']);
+  } finally { global.fetch = native; }
+});
