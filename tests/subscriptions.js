@@ -640,3 +640,30 @@ test('headless sign-in: link, pasted redirect, account separation, private files
     await fs.rm(root, {recursive:true, force:true});
   }
 });
+
+// Track A: the refresh half. Every provider below is a stub on global.fetch; tokens are synthetic.
+test('a rejected request keeps the provider reset window on the error', async () => {
+  const {request} = require('../desktop/subscriptions/chatgpt');
+  const native = global.fetch;
+  let reply;
+  global.fetch = async () => reply();
+  try {
+    reply = () => new Response(JSON.stringify({error:{resets_in_seconds:90}}),
+      {status:429, headers:{'Retry-After':'120', 'Content-Type':'application/json'}});
+    let err = await request('https://provider.invalid/x').catch(e => e);
+    assert.equal(err.status, 429);
+    assert.equal(err.message, 'OpenAI declined the request (429).');
+    assert.equal(err.retryAfterSeconds, 120);
+    assert.ok(Math.abs(err.resetAt - (Date.now() / 1000 + 90)) < 5, String(err.resetAt));
+    reply = () => new Response(JSON.stringify({error:{resets_in_seconds:90}}), {status:429});
+    err = await request('https://provider.invalid/x').catch(e => e);
+    assert.equal(err.status, 429);
+    assert.equal(err.retryAfterSeconds, null);
+    assert.ok(Math.abs(err.resetAt - (Date.now() / 1000 + 90)) < 5, String(err.resetAt));
+    reply = () => new Response('not json at all', {status:429});
+    err = await request('https://provider.invalid/x').catch(e => e);
+    assert.equal(err.status, 429);
+    assert.equal(err.retryAfterSeconds, null);
+    assert.equal(err.resetAt, null);
+  } finally { global.fetch = native; }
+});

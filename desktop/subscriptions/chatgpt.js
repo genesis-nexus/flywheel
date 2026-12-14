@@ -91,8 +91,39 @@ async function request(url, options = {}, probeDir) {
       }
     } catch { /* A probe failure must not change the provider response. */ }
   }
-  if (!response.ok) throw Object.assign(new Error('OpenAI declined the request (' + response.status + ').'), {status:response.status});
+  if (!response.ok) throw Object.assign(new Error('OpenAI declined the request (' + response.status + ').'),
+    {status:response.status, ...await rejection(response)});
   return response;
+}
+
+const finite = value => typeof value === 'number' ? (Number.isFinite(value) ? value : null)
+  : typeof value === 'string' && value.trim() && Number.isFinite(Number(value)) ? Number(value) : null;
+
+// The reset window and the provider's error code from a rejected reply, read from a clone so the
+// original body stays intact. Only numbers and a short code leave here, never the body text.
+async function rejection(response) {
+  let retryAfterSeconds = null, resetAt = null, providerCode = null;
+  const header = response.headers.get('retry-after');
+  if (header !== null) {
+    const seconds = finite(header);
+    const date = seconds === null ? Date.parse(header) : NaN;
+    retryAfterSeconds = seconds !== null && seconds >= 0 ? seconds
+      : Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : null;
+  }
+  try {
+    const text = await Promise.race([response.clone().text(),
+      new Promise((_, reject) => setTimeout(reject, 2000).unref())]);
+    if (text.length <= 65536) {
+      const body = JSON.parse(text);
+      const error = body?.error && typeof body.error === 'object' ? body.error : body;
+      const at = finite(error?.resets_at), inSeconds = finite(error?.resets_in_seconds);
+      if (at !== null && at > 0) resetAt = at > 1e12 ? at / 1000 : at;
+      else if (inSeconds !== null && inSeconds >= 0) resetAt = Date.now() / 1000 + inSeconds;
+      const code = typeof body?.error === 'string' ? body.error : error?.code ?? error?.type;
+      if (typeof code === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(code)) providerCode = code;
+    }
+  } catch { /* A body that is not JSON carries no window. */ }
+  return {retryAfterSeconds, resetAt, providerCode};
 }
 
 function identity(token, keys, client, nonce) {
