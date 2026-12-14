@@ -159,10 +159,13 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None, *, 
                                                                                          reset_seconds=window)
                     except AccountsUnavailable:
                         pass  # a broken pool state stops later runs from starting; this reply still goes back
-                print("FW_EVENT " + json.dumps({
+                event = {
                     "id": uuid.uuid4().hex, "kind": "subscription", "name": provider, "account": account,
                     "status": "ok" if 200 <= status < 300 else "error", "http_status": status,
-                }), file=sys.stderr, flush=True)
+                }
+                if window is not None and window > 0:
+                    event["retry_after_seconds"] = window  # as the provider sent it, before the pool's clamp
+                print("FW_EVENT " + json.dumps(event), file=sys.stderr, flush=True)
                 answer = {"status":status, "mime":mime, "data":base64.b64encode(payload).decode("ascii")}
                 child.stdin.write(json.dumps(answer).encode() + b"\n")
                 child.stdin.flush()

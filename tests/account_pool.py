@@ -520,6 +520,21 @@ class Production(unittest.TestCase):
             hermes_coding.coding_artifact(self.profile, dict(lease_id="p1"))
         self.assertEqual((answered, self.bridges["a2"].requests), ({"a2": True}, [ask]))
 
+    def test_the_subscription_event_carries_the_reset_window(self):
+        keys = {"id", "kind", "name", "account", "status", "http_status"}
+        self.bridges["a1"].body = self.envelope(retry_after_seconds=600)
+        _, events = self.transport_many("a1", [429])
+        self.assertEqual(set(events[0]), keys | {"retry_after_seconds"})
+        self.assertEqual((events[0]["status"], events[0]["http_status"], events[0]["retry_after_seconds"]), ("error", 429, 600))
+        self.bridges["a2"].body = self.envelope(reset_at=time.time() + 300)
+        _, events = self.transport_many("a2", [429])
+        self.assertTrue(298 <= events[0]["retry_after_seconds"] <= 300, events[0])
+        # No window, or one already past: exactly today's keys.
+        for body in ({}, self.envelope(), self.envelope(reset_at=time.time() - 60)):
+            self.bridges["a3"].body = body
+            _, events = self.transport_many("a3", [502])
+            self.assertEqual(set(events[0]), keys, body)
+
     def test_a_pooled_transport_marks_the_account_unpooled_ones_do_not(self):
         code, _ = self.transport("a3")
         self.assertEqual(code, 0)
