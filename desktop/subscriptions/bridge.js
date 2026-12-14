@@ -80,7 +80,9 @@ function respond(res, model, stream, {usage, ...message}, includeUsage) {
   res.end('data: [DONE]\n\n');
 }
 
-async function listen(directory, provider, model, complete, account = null) {
+// `refresh` is optional and injected: only a process that owns the account's refresh token passes one
+// (headless serve). Without it the refresh route does not exist and answers 404 like any unknown route.
+async function listen(directory, provider, model, complete, account = null, refresh = null) {
   await fs.mkdir(directory, {recursive:true,mode:0o700});
   const info = await fs.lstat(directory);
   if (!info.isDirectory() || (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077))))
@@ -90,6 +92,13 @@ async function listen(directory, provider, model, complete, account = null) {
   const active = new Set();
   const usageFile = path.resolve(directory, USAGE_FILE);
   let finishClosing;
+  const idleWaiters = new Set();
+  const settled = () => {
+    if (active.size) return;
+    if (finishClosing) finishClosing();
+    for (const done of idleWaiters) done();
+    idleWaiters.clear();
+  };
   const server = http.createServer(async (req, res) => {
     const completionRoute = req.method === 'POST' && req.url === '/' + provider + '/v1/chat/completions';
     let logged = false;
@@ -98,14 +107,14 @@ async function listen(directory, provider, model, complete, account = null) {
       logged = true;
       await recordUsage(usageFile, provider, account, model, status, usage);
     };
-    const reply = (status, message) => {
+    const reply = (status, message, extra) => {
       if (res.destroyed) return;
       res.writeHead(status, {'Content-Type':'application/json'});
-      res.end(JSON.stringify({error:{message}}));
+      res.end(JSON.stringify({error:{message, ...extra}}));
     };
-    const meteredReply = async (status, message) => {
+    const meteredReply = async (status, message, extra) => {
       await meter(status);
-      reply(status, message);
+      reply(status, message, extra);
     };
     const supplied = Buffer.from(req.headers.authorization || '');
     if (req.headers.origin || supplied.length !== auth.length || !timingSafeEqual(supplied,auth))
@@ -114,6 +123,8 @@ async function listen(directory, provider, model, complete, account = null) {
       res.writeHead(200, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
       return res.end(JSON.stringify({model}));
     }
+    if (typeof refresh === 'function' && req.method === 'POST' && req.url === '/' + provider + '/refresh')
+      return refreshRoute(res, reply);
     if (!completionRoute) return reply(404, 'Unknown subscription route');
     if (active.size >= 4) return meteredReply(429, 'This desktop connection is busy');
     const controller = new AbortController();
@@ -141,14 +152,46 @@ async function listen(directory, provider, model, complete, account = null) {
       const status = err?.status ?? err?.response?.status;
       const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
       const kind = [err?.code, err?.name].filter(v => typeof v === 'string' && v).join('/') || 'Error';
+      // Additive fields only: `message` stays byte-identical so older readers keep working.
+      const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
       await meteredReply(code, 'Subscription request failed (provider ' + (code === status ? 'status ' + status : 'error, no status') +
-        ', ' + kind + '). Check sign-in, selected model and plan allowance.');
+        ', ' + kind + '). Check sign-in, selected model and plan allowance.', {provider_status:Number.isInteger(status) ? status : null,
+        retry_after_seconds:number(err?.retryAfterSeconds), reset_at:number(err?.resetAt)});
     } finally {
       clearTimeout(timer);
       active.delete(controller);
-      if (!active.size && finishClosing) finishClosing();
+      settled();
     }
   });
+  // Same abort discipline as a completion: one controller in `active`, a 150-second limit, and a `finally`
+  // that always clears it, so a hung grant can neither outlive stop() nor hold a slot forever. The reply
+  // carries the lifetime only; error replies use fixed text and never the error's own message.
+  async function refreshRoute(res, reply) {
+    const controller = new AbortController();
+    active.add(controller);
+    const timer = setTimeout(() => controller.abort(), 150000);
+    res.on('close', () => controller.abort());
+    try {
+      const aborted = new Promise((_, reject) => controller.signal.addEventListener('abort',
+        () => reject(Object.assign(new Error('Refresh aborted'), {name:'AbortError'})), {once:true}));
+      const pending = Promise.resolve().then(() => refresh(controller.signal));
+      pending.catch(() => {});
+      const result = await Promise.race([pending, aborted]);
+      const expiry = result?.expiry, expiresIn = result?.expires_in;
+      if (!Number.isFinite(expiry) || !Number.isFinite(expiresIn)) throw new Error('Refresh returned no lifetime');
+      if (res.destroyed) return;
+      res.writeHead(200, {'Content-Type':'application/json', 'Cache-Control':'no-store'});
+      res.end(JSON.stringify({refreshed:true, expiry, expires_in:expiresIn}));
+    } catch (err) {
+      if (err?.needsLogin === true || err?.code === 'invalid_grant')
+        reply(401, 'The refresh grant was rejected. Sign in to this account again.', {code:'needs_login'});
+      else reply(502, 'The subscription could not be refreshed. Try again later.', {code:'provider_error'});
+    } finally {
+      clearTimeout(timer);
+      active.delete(controller);
+      settled();
+    }
+  }
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
   const stop = () => {
     for (const c of active) c.abort();
@@ -168,6 +211,8 @@ async function listen(directory, provider, model, complete, account = null) {
     await fs.rm(temporary,{force:true});
     throw err;
   }
-  return {stop};
+  // Resolves once no request is in flight, so a caller can let the last reply go out before stop().
+  const idle = () => active.size ? new Promise(resolve => idleWaiters.add(resolve)) : Promise.resolve();
+  return {stop, idle};
 }
 module.exports = {listen, messageText, validate};

@@ -640,3 +640,362 @@ test('headless sign-in: link, pasted redirect, account separation, private files
     await fs.rm(root, {recursive:true, force:true});
   }
 });
+
+// Track A: the refresh half. Every provider below is a stub on global.fetch; tokens are synthetic.
+test('a rejected request keeps the provider reset window on the error', async () => {
+  const {request} = require('../desktop/subscriptions/chatgpt');
+  const native = global.fetch;
+  let reply;
+  global.fetch = async () => reply();
+  try {
+    reply = () => new Response(JSON.stringify({error:{resets_in_seconds:90}}),
+      {status:429, headers:{'Retry-After':'120', 'Content-Type':'application/json'}});
+    let err = await request('https://provider.invalid/x').catch(e => e);
+    assert.equal(err.status, 429);
+    assert.equal(err.message, 'OpenAI declined the request (429).');
+    assert.equal(err.retryAfterSeconds, 120);
+    assert.ok(Math.abs(err.resetAt - (Date.now() / 1000 + 90)) < 5, String(err.resetAt));
+    reply = () => new Response(JSON.stringify({error:{resets_in_seconds:90}}), {status:429});
+    err = await request('https://provider.invalid/x').catch(e => e);
+    assert.equal(err.status, 429);
+    assert.equal(err.retryAfterSeconds, null);
+    assert.ok(Math.abs(err.resetAt - (Date.now() / 1000 + 90)) < 5, String(err.resetAt));
+    reply = () => new Response('not json at all', {status:429});
+    err = await request('https://provider.invalid/x').catch(e => e);
+    assert.equal(err.status, 429);
+    assert.equal(err.retryAfterSeconds, null);
+    assert.equal(err.resetAt, null);
+  } finally { global.fetch = native; }
+});
+
+// A synthetic seat: an in-memory credential store and a private temp directory for the header probe.
+async function seat(t, saved = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-seat-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const secret = new Map([['chatgpt', JSON.stringify({scope:'resource.invoke chatgpt.tokens.use.direct',
+    access:'synthetic-access-0', refresh:'synthetic-refresh-0', expiry:Date.now() + 45000, client:'oaiapp_1', ...saved})]]);
+  const state = new Map();
+  const ctx = {dir, globalState:{get:k => state.get(k), update:async (k, v) => state.set(k, v)},
+    secrets:{get:async k => secret.get(k), store:async (k, v) => secret.set(k, v)}};
+  return {ctx, secret, stored:() => JSON.parse(secret.get('chatgpt'))};
+}
+const grantReply = n => Response.json({access_token:'synthetic-access-' + n, refresh_token:'synthetic-refresh-' + n,
+  expires_in:60, token_type:'bearer', scope:'resource.invoke chatgpt.tokens.use.direct'});
+const catalogReply = () => Response.json({models:[{visibility:'list', slug:'fixture', display_name:'Fixture'}]});
+const sseReply = text => new Response('data: ' + JSON.stringify({type:'response.completed', response:{output:[
+  {type:'message', content:[{type:'output_text', text}]}]}}) + '\n\n');
+const noBrowser = calls => async () => { calls.push('openBrowser'); return false; };
+
+test('connect exposes a refresh that forces a grant and returns only the lifetime', async t => {
+  const {ctx, stored} = await seat(t);
+  const native = global.fetch, grants = [], browser = [];
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/oauth/token')) { grants.push(new URLSearchParams(options.body)); return grantReply(grants.length); }
+    if (url.endsWith('/models')) return catalogReply();
+    throw new Error('unexpected ' + url);
+  };
+  try {
+    const before = stored().expiry;
+    const connection = await connect(ctx, noBrowser(browser));
+    assert.equal(grants.length, 0, 'a fresh token is not refreshed at connect');
+    assert.equal(typeof connection.refresh, 'function');
+    const result = await connection.refresh();
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].get('grant_type'), 'refresh_token');
+    assert.equal(grants[0].get('refresh_token'), 'synthetic-refresh-0');
+    const after = stored();
+    assert.ok(after.expiry > before, 'stored expiry moved forward');
+    assert.deepEqual([after.access, after.refresh], ['synthetic-access-1', 'synthetic-refresh-1']);
+    assert.deepEqual(Object.keys(result).sort(), ['expires_in', 'expiry']);
+    assert.deepEqual(result, {expiry:after.expiry, expires_in:60});
+    assert.doesNotMatch(JSON.stringify(result), /synthetic/);
+    assert.deepEqual(browser, []);
+  } finally { global.fetch = native; }
+});
+
+test('a 401 on a completion refreshes once and retries', async t => {
+  const {ctx} = await seat(t);
+  const native = global.fetch, grants = [], browser = [], bearers = [];
+  let answers;
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/oauth/token')) { grants.push(new URLSearchParams(options.body)); return grantReply(grants.length); }
+    if (url.endsWith('/models')) return catalogReply();
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    bearers.push(options.headers.Authorization);
+    return answers.shift() === 401 ? new Response('{"error":{"code":"token_expired"}}', {status:401}) : sseReply('ok');
+  };
+  try {
+    const connection = await connect(ctx, noBrowser(browser));
+    answers = [401, 200];
+    assert.equal((await connection.complete(body, new AbortController().signal)).content, 'ok');
+    assert.equal(bearers.length, 2);
+    assert.deepEqual(bearers, ['Bearer synthetic-access-0', 'Bearer synthetic-access-1']);
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].get('grant_type'), 'refresh_token');
+    // A second 401 propagates after exactly one more refresh: no loop.
+    answers = [401, 401, 200];
+    bearers.length = 0;
+    await assert.rejects(connection.complete(body, new AbortController().signal),
+      {status:401, message:'OpenAI declined the request (401).'});
+    assert.equal(bearers.length, 2);
+    assert.equal(grants.length, 2);
+    assert.deepEqual(browser, []);
+  } finally { global.fetch = native; }
+});
+
+test('a 401 on the catalog refreshes before asking anyone to sign in', async t => {
+  const native = global.fetch, grants = [], browser = [], catalog = [];
+  let modelAnswers, grantStatus = 200;
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/oauth/token')) {
+      grants.push(new URLSearchParams(options.body));
+      return grantStatus === 200 ? grantReply(grants.length)
+        : new Response('{"error":"invalid_grant"}', {status:grantStatus, headers:{'Content-Type':'application/json'}});
+    }
+    assert.ok(url.endsWith('/models'), url);
+    catalog.push(options.headers.Authorization);
+    return modelAnswers.shift() === 401 ? new Response('{}', {status:401}) : catalogReply();
+  };
+  try {
+    modelAnswers = [401, 200];
+    const connection = await connect((await seat(t)).ctx, noBrowser(browser));
+    assert.deepEqual(connection.models, [{label:'Fixture', id:'fixture'}]);
+    assert.deepEqual(catalog, ['Bearer synthetic-access-0', 'Bearer synthetic-access-1']);
+    assert.equal(grants.length, 1);
+    assert.deepEqual(browser, []);
+    // Only when the refresh is refused does the catalog fall back to a sign-in.
+    modelAnswers = [401];
+    grantStatus = 400;
+    await assert.rejects(connect((await seat(t)).ctx, noBrowser(browser)), /Could not open ChatGPT sign-in/);
+    assert.equal(grants.length, 2);
+    assert.deepEqual(browser, ['openBrowser']);
+  } finally { global.fetch = native; }
+});
+
+test('the bridge serves a refresh route that never leaks a token', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-refresh-route-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  let server, other, outcome, calls = 0;
+  const leak = 'synthetic-refresh-leak';
+  const refreshStub = async signal => { calls++; assert.ok(signal instanceof AbortSignal); return outcome(); };
+  try {
+    server = await listen(dir, 'chatgpt', 'fixture', async () => ({role:'assistant', content:'ok'}), null, refreshStub);
+    const {token, port} = JSON.parse(await fs.readFile(path.join(dir, 'chatgpt.json')));
+    const url = 'http://127.0.0.1:' + port + '/chatgpt/refresh';
+    const post = (bearer, headers = {}) => fetch(url, {method:'POST', headers:{Authorization:'Bearer ' + bearer, ...headers}});
+    outcome = () => ({expiry:1234567890123, expires_in:60, access:leak, refresh:leak});
+    let res = await post(token);
+    assert.equal(res.status, 200);
+    let text = await res.text();
+    assert.deepEqual(JSON.parse(text), {refreshed:true, expiry:1234567890123, expires_in:60});
+    assert.ok(!text.includes(leak) && !text.includes(token), 'refresh reply leaked a token');
+    assert.equal(calls, 1);
+    assert.equal((await post('wrong')).status, 401);
+    assert.equal((await post(token, {Origin:'https://wrong.invalid'})).status, 401);
+    assert.equal((await fetch(url, {headers:{Authorization:'Bearer ' + token}})).status, 404);
+    assert.equal(calls, 1, 'a rejected caller never reaches the refresh');
+    outcome = () => { throw Object.assign(new Error(leak + ' rejected'), {status:400, code:'invalid_grant'}); };
+    res = await post(token);
+    assert.equal(res.status, 401);
+    text = await res.text();
+    assert.equal(JSON.parse(text).error.code, 'needs_login');
+    assert.ok(!text.includes(leak), 'error reply leaked the error text');
+    outcome = () => { throw new Error(leak + ' boom'); };
+    res = await post(token);
+    assert.equal(res.status, 502);
+    text = await res.text();
+    assert.equal(JSON.parse(text).error.code, 'provider_error');
+    assert.ok(!text.includes(leak), 'error reply leaked the error text');
+    // A bridge without a refresh callback (copilot, the VS Code extension) has no such route.
+    other = await listen(path.join(dir, 'other'), 'copilot', 'fixture', async () => ({role:'assistant', content:'ok'}));
+    const record = JSON.parse(await fs.readFile(path.join(dir, 'other', 'copilot.json')));
+    res = await fetch('http://127.0.0.1:' + record.port + '/copilot/refresh', {method:'POST', headers:{Authorization:'Bearer ' + record.token}});
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error.message, 'Unknown subscription route');
+    // A hung grant cannot hold a controller in `active`: stop() still finishes.
+    outcome = () => new Promise(() => {});
+    const started = calls;
+    const hung = post(token).catch(e => e);
+    for (let i = 0; calls === started && i < 400; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(calls, started + 1, 'the hung refresh was reached');
+    let timer;
+    await Promise.race([server.stop(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('stop() hung')), 2000); })]);
+    clearTimeout(timer);
+    server = null;
+    await hung;
+  } finally { await server?.stop(); await other?.stop(); }
+});
+
+test('a provider error carries its reset window through the bridge', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-envelope-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  let failure, server;
+  try {
+    server = await listen(dir, 'chatgpt', 'fixture', async () => { throw failure; }, 'a1');
+    const {token, port} = JSON.parse(await fs.readFile(path.join(dir, 'chatgpt.json')));
+    const post = () => fetch('http://127.0.0.1:' + port + '/chatgpt/v1/chat/completions', {method:'POST',
+      headers:{Authorization:'Bearer ' + token}, body:JSON.stringify(body)});
+    failure = Object.assign(new Error('synthetic'), {status:429, retryAfterSeconds:120});
+    let res = await post();
+    assert.equal(res.status, 429);
+    assert.deepEqual(await res.json(), {error:{
+      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model and plan allowance.',
+      provider_status:429, retry_after_seconds:120, reset_at:null}});
+    failure = Object.assign(new Error('synthetic'), {status:429, resetAt:1800000000});
+    res = await post();
+    assert.equal(res.status, 429);
+    assert.deepEqual((await res.json()).error, {
+      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model and plan allowance.',
+      provider_status:429, retry_after_seconds:null, reset_at:1800000000});
+    failure = new Error('synthetic');
+    res = await post();
+    assert.equal(res.status, 502);
+    assert.deepEqual((await res.json()).error, {
+      message:'Subscription request failed (provider error, no status, Error). Check sign-in, selected model and plan allowance.',
+      provider_status:null, retry_after_seconds:null, reset_at:null});
+  } finally { await server?.stop(); }
+});
+
+test('a rejected refresh is recorded and stops the bridge', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-dead-seat-'));
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  const headless = require('../desktop/subscriptions/headless');
+  const native = global.fetch, grants = [];
+  let grantStatus = 400, responses = 200;
+  const listening = new Set(process.listeners('SIGTERM'));
+  global.fetch = async (url, options = {}) => {
+    if (String(url).startsWith('http://127.0.0.1:')) return native(url, options);  // the bridge under test
+    if (url.endsWith('/oauth/token')) {
+      grants.push(new URLSearchParams(options.body));
+      return grantStatus === 200 ? grantReply(grants.length) : new Response(
+        '{"error":"invalid_grant","error_description":"synthetic-refresh token was already used"}',
+        {status:400, headers:{'Content-Type':'application/json'}});
+    }
+    if (url.endsWith('/models')) return catalogReply();
+    if (url.endsWith('/responses')) return responses === 401 ? new Response('{}', {status:401}) : sseReply('ok');
+    throw new Error('unexpected ' + url);
+  };
+  const dir = headless.accountDir('a1');
+  const marker = path.join(dir, 'session.json'), lock = path.join(dir, 'serve.lock'), descriptor = path.join(dir, 'chatgpt.json');
+  const writeCredential = expiry => fs.writeFile(path.join(dir, 'credential.json'), JSON.stringify({
+    scope:'resource.invoke chatgpt.tokens.use.direct', access:'synthetic-access-0', refresh:'synthetic-refresh-0',
+    expiry, client:'oaiapp_1', subject:'subject-one'}), {mode:0o600});
+  // Runs serve in this process until it exits, handing the caller the descriptor once the bridge is up.
+  async function serving(poke) {
+    await fs.rm(descriptor, {force:true});
+    const running = headless.serve('a1', 'fixture');
+    running.catch(() => {});
+    let record;
+    for (let i = 0; !record && i < 400; i++) {
+      record = await fs.readFile(descriptor, 'utf8').then(JSON.parse, () => null);
+      if (!record) await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.ok(record, 'serve wrote its descriptor');
+    const res = await poke('http://127.0.0.1:' + record.port + '/chatgpt/', {Authorization:'Bearer ' + record.token});
+    return {res, running};
+  }
+  const signInLine = /^Account "a1" needs a new sign-in: run `node headless\.js start a1`, then `node headless\.js finish a1`\.$/;
+  try {
+    await fs.mkdir(dir, {recursive:true, mode:0o700});
+    await writeCredential(Date.now() + 3600000);
+    // The grant is refused: the helper rejects and leaves a private, durable marker without any token in it.
+    await assert.rejects(headless.refreshFor('a1'), {status:400, needsLogin:true});
+    const session = JSON.parse(await fs.readFile(marker, 'utf8'));
+    assert.deepEqual(Object.keys(session).sort(), ['at', 'needs_login', 'reason']);
+    assert.equal(session.needs_login, true);
+    assert.equal(session.reason, 'status 400, invalid_grant');
+    assert.ok(Number.isFinite(Date.parse(session.at)));
+    assert.equal((await fs.stat(marker)).mode & 0o777, 0o600);
+    assert.doesNotMatch(await fs.readFile(marker, 'utf8'), /synthetic/);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+    // serve refuses a dead seat, after the lock, with one line naming the sign-in commands.
+    await assert.rejects(headless.serve('a1'), {message:signInLine});
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+    // A second process cannot refresh an account that is being served.
+    await fs.writeFile(lock, String(process.pid), {mode:0o600});
+    await assert.rejects(headless.refreshFor('a1'), /already served by process/);
+    await fs.rm(lock);
+    // A good grant clears the marker and rotates the stored credential.
+    grantStatus = 200;
+    assert.deepEqual(Object.keys(await headless.refreshFor('a1')).sort(), ['expires_in', 'expiry']);
+    await assert.rejects(fs.stat(marker), {code:'ENOENT'});
+    assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'credential.json'), 'utf8')).refresh, 'synthetic-refresh-' + grants.length);
+    assert.equal((await fs.stat(path.join(dir, 'credential.json'))).mode & 0o777, 0o600);
+
+    // Serving: the route refreshes inside the lock holder, and a rejection stops the bridge with exit status.
+    let {res, running} = await serving((base, auth) => fetch(base + 'refresh', {method:'POST', headers:auth}));
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(await res.json()).sort(), ['expires_in', 'expiry', 'refreshed']);
+    await assert.rejects(fs.stat(marker), {code:'ENOENT'});
+    grantStatus = 400;
+    const {token} = JSON.parse(await fs.readFile(descriptor, 'utf8'));
+    res = await fetch(res.url, {method:'POST', headers:{Authorization:'Bearer ' + token}});
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error.code, 'needs_login');
+    await assert.rejects(running, {message:signInLine});
+    assert.equal(JSON.parse(await fs.readFile(marker, 'utf8')).needs_login, true);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+
+    // The same holds when the rejected refresh comes from a completion's 401 retry.
+    grantStatus = 200;
+    await headless.refreshFor('a1');
+    responses = 401;
+    ({res, running} = await serving(async (base, auth) => {
+      grantStatus = 400;
+      return fetch(base + 'v1/chat/completions', {method:'POST', headers:auth, body:JSON.stringify(body)});
+    }));
+    assert.equal(res.status, 400);
+    await res.text();
+    await assert.rejects(running, {message:signInLine});
+    assert.equal(JSON.parse(await fs.readFile(marker, 'utf8')).needs_login, true);
+
+    // An expired credential whose refresh is refused costs one grant at startup, not two, and is recorded.
+    await fs.rm(marker);
+    await writeCredential(Date.now() - 1000);
+    const before = grants.length;
+    await assert.rejects(headless.serve('a1', 'fixture'), {message:signInLine});
+    assert.equal(grants.length, before + 1);
+    assert.equal(JSON.parse(await fs.readFile(marker, 'utf8')).needs_login, true);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+  } finally {
+    // A serve still running after a failed assertion is ended through its own SIGTERM listener.
+    for (const listener of process.listeners('SIGTERM')) if (!listening.has(listener)) listener();
+    global.fetch = native;
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
+test('two 401s in flight share one refresh', async t => {
+  const native = global.fetch;
+  for (const staggered of [false, true]) {
+    const {ctx} = await seat(t);
+    const grants = [], browser = [], bearers = [];
+    let granted, arrivals = 0;
+    const grantDone = new Promise(resolve => { granted = resolve; });
+    global.fetch = async (url, options = {}) => {
+      if (url.endsWith('/oauth/token')) {
+        grants.push(new URLSearchParams(options.body));
+        setImmediate(granted);
+        return grantReply(grants.length);
+      }
+      if (url.endsWith('/models')) return catalogReply();
+      const bearer = options.headers.Authorization, order = arrivals++;
+      bearers.push(bearer);
+      if (bearer !== 'Bearer synthetic-access-0') return sseReply('ok');
+      // Staggered: the second request's 401 lands only after the first one's refresh has finished.
+      if (staggered && order === 1) { await grantDone; await new Promise(resolve => setTimeout(resolve, 20)); }
+      return new Response('{}', {status:401});
+    };
+    try {
+      const connection = await connect(ctx, noBrowser(browser));
+      const results = await Promise.all([1, 2].map(() => connection.complete(body, new AbortController().signal)));
+      assert.deepEqual(results.map(r => r.content), ['ok', 'ok'], 'staggered=' + staggered);
+      assert.equal(grants.length, 1, 'one grant, staggered=' + staggered);
+      assert.deepEqual(bearers.slice(0, 2), ['Bearer synthetic-access-0', 'Bearer synthetic-access-0']);
+      assert.deepEqual(bearers.slice(2), ['Bearer synthetic-access-1', 'Bearer synthetic-access-1']);
+      assert.deepEqual(browser, []);
+    } finally { global.fetch = native; }
+  }
+});

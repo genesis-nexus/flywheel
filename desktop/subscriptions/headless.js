@@ -106,6 +106,7 @@ async function finish(account, pasted, now = Date.now()) {
   }
   const saved = {...chatgpt.credential(data), client, subject, id:data.id_token};
   await writeJson(path.join(dir, 'credential.json'), saved);
+  await fs.rm(path.join(dir, 'session.json'), {force:true});  // a fresh sign-in revives a seat marked needs_login
   return {account, subject_prefix:subject.slice(0, 6), expires_in:data.expires_in};
 }
 
@@ -133,8 +134,40 @@ async function open(account) {
   const ctx = fileContext(account);
   if (!(await readJson(path.join(ctx.dir, 'credential.json')))) throw new Error('Account "' + account + '" has no credential. Run start and finish.');
   await ctx.init();
-  const needsLogin = async () => { throw new Error('Account "' + account + '" needs a new sign-in (start/finish).'); };
+  const needsLogin = async () => { throw Object.assign(new Error('Account "' + account + '" needs a new sign-in (start/finish).'), {needsLogin:true}); };
   return {ctx, ...await chatgpt.connect(ctx, needsLogin)};
+}
+
+// A refresh the provider rejected needs a person, so it is recorded next to the credential (0600) and stays
+// until a refresh or a sign-in succeeds. serve refuses to start past it instead of serving a dead seat.
+const sessionFile = account => path.join(accountDir(account), 'session.json');
+const needsSignIn = account => new Error('Account "' + account + '" needs a new sign-in: run `node headless.js start ' + account +
+  '`, then `node headless.js finish ' + account + '`.');
+
+async function recordSession(account, err) {
+  if (!err) return fs.rm(sessionFile(account), {force:true});
+  const code = [err.providerCode, err.code].find(v => typeof v === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(v)) || 'rejected';
+  await writeJson(sessionFile(account), {needs_login:true,
+    reason:(Number.isInteger(err.status) ? 'status ' + err.status : 'no status') + ', ' + code, at:new Date().toISOString()});
+}
+
+// The grant, the store and the marker in one place. Inside serve it uses the serving connection's refresh;
+// called on its own it takes the account lock first, so it can never rotate a token a bridge is serving.
+async function refreshFor(account, refresh = null) {
+  const unlock = refresh ? null : await lockAccount(account);
+  try {
+    if (!refresh) ({refresh} = await open(account));
+    let result;
+    try { result = await refresh(); }
+    catch (err) {
+      if (err?.needsLogin) await recordSession(account, err);
+      throw err;
+    }
+    await recordSession(account, null);
+    return result;
+  } finally {
+    await unlock?.();
+  }
 }
 
 // Every command that can refresh the credential takes this lock first: refresh tokens rotate, so two processes
@@ -162,15 +195,47 @@ async function lockAccount(account) {
 
 async function serve(account, wanted) {
   const unlock = await lockAccount(account);
+  let onSignal;
   try {
-    const {ctx, models, complete} = await open(account);
+    if ((await readJson(sessionFile(account)))?.needs_login) throw needsSignIn(account);
+    let opened;
+    try { opened = await open(account); }
+    catch (err) {
+      if (!err?.needsLogin) throw err;
+      await recordSession(account, err);
+      throw needsSignIn(account);
+    }
+    const {ctx, models, complete, refresh} = opened;
     const model = wanted || models.find(m => /codex/i.test(m.id))?.id || models[0]?.id;
     if (!model || (wanted && !models.some(m => m.id === wanted))) throw new Error('Model not available to this account: ' + (wanted || '(none)'));
-    const connection = await bridge.listen(ctx.dir, 'chatgpt', model, complete, account);
+    let finish;
+    const finished = new Promise(resolve => { finish = resolve; });
+    onSignal = () => finish(null);
+    process.once('SIGINT', onSignal); process.once('SIGTERM', onSignal);
+    // A rejected refresh, from the route or from a completion's 401 retry, ends this process once the
+    // reply has gone out: a dead seat should stop its unit, not answer 502 for ever.
+    const dead = err => {
+      if (err?.needsLogin) finish(err);
+      throw err;
+    };
+    const served = (body, signal) => complete(body, signal).catch(async err => {
+      if (err?.needsLogin) await recordSession(account, err);
+      return dead(err);
+    });
+    const renew = () => refreshFor(account, refresh).catch(dead);
+    const connection = await bridge.listen(ctx.dir, 'chatgpt', model, served, account, renew);
     console.error('ChatGPT account ' + account + ' ready · ' + model);
-    await new Promise(resolve => { process.once('SIGINT', resolve); process.once('SIGTERM', resolve); });
+    const reason = await finished;
+    if (reason) {
+      // Let the reply that carried the rejection go out first, but never wait long on a dead seat.
+      let timer;
+      await Promise.race([connection.idle(), new Promise(resolve => { timer = setTimeout(resolve, 5000); })]);
+      clearTimeout(timer);
+    }
     await connection.stop();
+    if (reason) throw needsSignIn(account);
   } finally {
+    if (onSignal) { process.removeListener('SIGINT', onSignal); process.removeListener('SIGTERM', onSignal); }
     await unlock();
   }
 }
@@ -275,5 +340,5 @@ async function main(argv) {
   }
 }
 
-module.exports = {accountDir, start, finish, authorizeUrl, fileContext, lockAccount, serve, inspect, base};
+module.exports = {accountDir, start, finish, authorizeUrl, fileContext, lockAccount, serve, inspect, refreshFor, base};
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exitCode = 1; });
