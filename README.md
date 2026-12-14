@@ -47,6 +47,25 @@ sign-in link printed in the terminal, and keep the terminal running while you us
 a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
 Every command is in [the command reference](docs/CLI.md).
 
+### Install with one line
+
+On macOS or Linux with Python 3.12 installed:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
+```
+
+While this repository is private, the same command needs a token that can read it:
+
+```sh
+curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
+  https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
+```
+
+That downloads the newest published archive for your platform, checks it against its published
+checksum, unpacks it into `~/.local/share/flywheel`, and puts `flywheel` on `PATH` in `~/.local/bin`.
+`flywheel upgrade` moves an install onto a newer release and carries the workspace across.
+
 ### Set up in one command
 
 With Docker or Podman running, one command clones the repository, writes the Hermes worker, connects the model, pulls the Hermes image, and connects GitHub publishing and intake:

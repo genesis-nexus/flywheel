@@ -11,11 +11,12 @@ command cannot drift from it. Everything else reads the install and says what it
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import types
 
-from . import commands, status as inspection
-from .context import CommandError, version as installed_version
+from . import commands, install as installation, status as inspection
+from .context import DEFAULT_HUB_PORT, DEFAULT_LOCAL_PORT, CommandError, version as installed_version
 
 PASSTHROUGH = {"setup": commands.setup, "start": commands.start}
 
@@ -25,6 +26,7 @@ examples:
   flywheel setup --checkout ~/code/widgets --model endpoint --endpoint-url http://127.0.0.1:11434/v1
   flywheel status
   flywheel doctor
+  flywheel install
   flywheel start
 
 Anything after `setup` or `start` goes to the script that runs it, so `flywheel setup --help`
@@ -51,17 +53,31 @@ def parser():
     passthrough("start", "Start the local and central consoles in this folder.")
 
     status = subcommands.add_parser("status", help="Show what is configured and what is running.")
-    status.add_argument("--local-port", type=int, default=7401, help="Port of the local console")
-    status.add_argument("--hub-port", type=int, default=7400, help="Port of the central console")
+    status.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_PORT, help="Port of the local console")
+    status.add_argument("--hub-port", type=int, default=DEFAULT_HUB_PORT, help="Port of the central console")
     status.add_argument("--links", action="store_true", help="Print the sign-in links, with their tokens")
     status.add_argument("--json", action="store_true", help="Print the same facts as JSON")
     status.set_defaults(handler=inspection.status)
 
     doctor = subcommands.add_parser("doctor", help="Check this machine and this install, with one fix per problem.")
     doctor.add_argument("--engine", choices=["docker", "podman"], help="Only look for this container engine")
-    doctor.add_argument("--local-port", type=int, default=7401, help="Port the local console will use")
-    doctor.add_argument("--hub-port", type=int, default=7400, help="Port the central console will use")
+    doctor.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_PORT, help="Port the local console will use")
+    doctor.add_argument("--hub-port", type=int, default=DEFAULT_HUB_PORT, help="Port the central console will use")
     doctor.set_defaults(handler=inspection.doctor)
+
+    install = subcommands.add_parser("install", help="Put the flywheel command on PATH.")
+    install.add_argument("--dir", help="Folder for the launcher (default: ~/.local/bin)")
+    install.add_argument("--force", action="store_true", help="Replace a launcher that is already there")
+    install.set_defaults(handler=installation.install)
+
+    upgrade = subcommands.add_parser("upgrade", help="Download and install the newest published release.")
+    upgrade.add_argument("--check", action="store_true", help="Report the newest release without installing it")
+    upgrade.add_argument("--force", action="store_true", help="Install even when this version is already here")
+    upgrade.add_argument("--dir", help="Folder for the unpacked release (default: ~/.local/share/flywheel)")
+    upgrade.add_argument("--launcher-dir", help="Folder for the launcher (default: ~/.local/bin)")
+    upgrade.add_argument("--github-token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
+                         help="Token for a private repository, or a higher GitHub rate limit")
+    upgrade.set_defaults(handler=installation.upgrade)
 
     subcommands.add_parser("pause", help="Stop starting new runs; the console keeps running.").set_defaults(
         handler=commands.pause)

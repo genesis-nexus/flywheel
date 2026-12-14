@@ -1,6 +1,7 @@
 @echo off
 setlocal
 set "PYTHONPATH=%~dp0;%PYTHONPATH%"
+set "PYTHONSAFEPATH=1"
 where py.exe >nul 2>&1
 if errorlevel 1 goto python
 py -3 -m cli %*

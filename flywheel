@@ -10,4 +10,7 @@ if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>
     echo "Flywheel needs Python 3.12 or newer. On macOS, run: brew install python" >&2
     exit 1
 fi
-PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}" exec python3 -m cli "$@"
+PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
+PYTHONSAFEPATH=1
+export PYTHONPATH PYTHONSAFEPATH
+exec python3 -m cli "$@"
