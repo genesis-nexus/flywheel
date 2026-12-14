@@ -286,10 +286,12 @@ def mid_flight(base):
               f"child statuses {seen['statuses']}, envelope provider_status {envelope.get('provider_status')}, "
               f"retry_after_seconds {envelope.get('retry_after_seconds')}, reset_at {envelope.get('reset_at')}; "
               f"FW_EVENT {[{k: v for k, v in e.items() if k != 'id'} for e in events]}")
-        check("after a 429 with Retry-After: 600, a1 rests ten minutes, not forty-five, and is not needs_login",
-              abs((entry["until"] - limited_at) - 600) <= 5 + (settled - limited_at) and not entry["needs_login"],
-              f"until - now = {out:.1f} s ({out / 60:.1f} min), needs_login {entry['needs_login']}, "
-              f"reason {entry['reason']!r}",
+        check("a 429 rests a1 without marking it needs_login",
+              entry["until"] > settled and not entry["needs_login"],
+              f"needs_login {entry['needs_login']}, resting: {entry['until'] > settled}, reason {entry['reason']!r}")
+        check("after a 429 with Retry-After: 600, pool.get('a1')['until'] is ten minutes out, not forty-five",
+              abs((entry["until"] - limited_at) - 600) <= 5 + (settled - limited_at),
+              f"until - now = {out:.1f} s ({out / 60:.1f} min), reason {entry['reason']!r}",
               pending=None if has_window else "Pool.rest(name, status, reset_seconds=None) is Track B "
               "(feat/pool-reset-window); this branch is stacked on Track A only, so the pool still rests the "
               "flat COOLDOWN_MINUTES = 45")
