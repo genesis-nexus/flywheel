@@ -145,8 +145,11 @@ async function listen(directory, provider, model, complete, account = null, refr
       const status = err?.status ?? err?.response?.status;
       const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
       const kind = [err?.code, err?.name].filter(v => typeof v === 'string' && v).join('/') || 'Error';
+      // Additive fields only: `message` stays byte-identical so older readers keep working.
+      const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
       await meteredReply(code, 'Subscription request failed (provider ' + (code === status ? 'status ' + status : 'error, no status') +
-        ', ' + kind + '). Check sign-in, selected model and plan allowance.');
+        ', ' + kind + '). Check sign-in, selected model and plan allowance.', {provider_status:Number.isInteger(status) ? status : null,
+        retry_after_seconds:number(err?.retryAfterSeconds), reset_at:number(err?.resetAt)});
     } finally {
       clearTimeout(timer);
       active.delete(controller);

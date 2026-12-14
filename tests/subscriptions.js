@@ -825,3 +825,33 @@ test('the bridge serves a refresh route that never leaks a token', async t => {
     await hung;
   } finally { await server?.stop(); await other?.stop(); }
 });
+
+test('a provider error carries its reset window through the bridge', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-envelope-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  let failure, server;
+  try {
+    server = await listen(dir, 'chatgpt', 'fixture', async () => { throw failure; }, 'a1');
+    const {token, port} = JSON.parse(await fs.readFile(path.join(dir, 'chatgpt.json')));
+    const post = () => fetch('http://127.0.0.1:' + port + '/chatgpt/v1/chat/completions', {method:'POST',
+      headers:{Authorization:'Bearer ' + token}, body:JSON.stringify(body)});
+    failure = Object.assign(new Error('synthetic'), {status:429, retryAfterSeconds:120});
+    let res = await post();
+    assert.equal(res.status, 429);
+    assert.deepEqual(await res.json(), {error:{
+      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model and plan allowance.',
+      provider_status:429, retry_after_seconds:120, reset_at:null}});
+    failure = Object.assign(new Error('synthetic'), {status:429, resetAt:1800000000});
+    res = await post();
+    assert.equal(res.status, 429);
+    assert.deepEqual((await res.json()).error, {
+      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model and plan allowance.',
+      provider_status:429, retry_after_seconds:null, reset_at:1800000000});
+    failure = new Error('synthetic');
+    res = await post();
+    assert.equal(res.status, 502);
+    assert.deepEqual((await res.json()).error, {
+      message:'Subscription request failed (provider error, no status, Error). Check sign-in, selected model and plan allowance.',
+      provider_status:null, retry_after_seconds:null, reset_at:null});
+  } finally { await server?.stop(); }
+});
