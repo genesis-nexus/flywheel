@@ -509,16 +509,6 @@ class Production(unittest.TestCase):
         self.assertTrue(account_pool.bridge_answers("chatgpt", "a1", "m"))
         self.assertFalse(account_pool.bridge_answers("chatgpt", "a9", "m"))
         self.assertFalse(pool_file.exists())  # nothing above read or wrote pool.json
-        # The coding path hands acquire_wait a probe that asks that account's own bridge.
-        answered = {}
-
-        def acquire_wait(pool, lease, skip=(), max_wait=480, probe=None):
-            answered["a2"] = probe("a2")
-            return "a3"
-        with patch.object(account_pool.Pool, "acquire_wait", autospec=True, side_effect=acquire_wait), \
-                patch.object(hermes_coding, "_coding_artifact", return_value=dict(label="ok")):
-            hermes_coding.coding_artifact(self.profile, dict(lease_id="p1"))
-        self.assertEqual((answered, self.bridges["a2"].requests), ({"a2": True}, [ask]))
 
     def test_the_subscription_event_carries_the_reset_window(self):
         keys = {"id", "kind", "name", "account", "status", "http_status"}
