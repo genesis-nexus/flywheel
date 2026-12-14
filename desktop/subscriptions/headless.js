@@ -76,38 +76,46 @@ async function start(account, now = Date.now()) {
   return authorizeUrl(pending);
 }
 
+// Storing a credential replaces the refresh token, so finish takes the account lock like serve and refreshFor:
+// a sign-in can never rotate a token while a bridge serves this account. The lock comes before pending.json is
+// read, so a refused finish leaves the waiting sign-in intact.
 async function finish(account, pasted, now = Date.now()) {
   const dir = accountDir(account);
-  const pending = await readJson(path.join(dir, 'pending.json'));
-  if (!pending || now - pending.created > PENDING_SECONDS * 1000) throw new Error('No sign-in is waiting for this account, or it expired. Run start again.');
-  let url;
-  try { url = new URL(String(pasted).trim()); } catch { throw new Error('That is not a URL. Paste the full address-bar text.'); }
-  const expected = new URL(pending.redirect);
-  if (url.protocol !== expected.protocol || url.hostname !== '127.0.0.1' || url.port !== expected.port || url.pathname !== expected.pathname)
-    throw new Error('This URL is not the redirect for the waiting sign-in. Run start again and use the new link.');
-  const query = url.searchParams;
-  if (query.get('state') !== pending.state) throw new Error('Sign-in state does not match. Run start again.');
-  await fs.rm(path.join(dir, 'pending.json'), {force:true});  // a code is single use
-  if (query.has('error') || !query.get('code')) throw new Error('ChatGPT sign-in was declined or expired.');
-  const client = query.get('client_id') || pending.client;
-  if (!client || client === 'dynamic_agent_client' || (pending.client && client !== pending.client))
-    throw new Error('ChatGPT returned a different registration.');
-  const data = await chatgpt.grant({grant_type:'authorization_code', client_id:client, code:query.get('code'),
-    code_verifier:pending.verifier, redirect_uri:pending.redirect});
-  const jwks = await (await chatgpt.request(chatgpt.issuer + '/.well-known/jwks.json')).json();
-  const subject = chatgpt.identity(data.id_token, jwks.keys, client, pending.nonce);
-  const previous = await readJson(path.join(dir, 'credential.json'));
-  if (previous?.client === client && previous.subject !== subject) throw new Error('ChatGPT account changed for this registration.');
-  // Another account name must not hold the same ChatGPT identity.
-  for (const name of await fs.readdir(path.join(base, 'accounts')).catch(() => [])) {
-    if (name === account) continue;
-    const other = await readJson(path.join(base, 'accounts', name, 'credential.json'));
-    if (other?.subject === subject) throw new Error('This ChatGPT account is already stored as "' + name + '".');
+  const unlock = await lockAccount(account);
+  try {
+    const pending = await readJson(path.join(dir, 'pending.json'));
+    if (!pending || now - pending.created > PENDING_SECONDS * 1000) throw new Error('No sign-in is waiting for this account, or it expired. Run start again.');
+    let url;
+    try { url = new URL(String(pasted).trim()); } catch { throw new Error('That is not a URL. Paste the full address-bar text.'); }
+    const expected = new URL(pending.redirect);
+    if (url.protocol !== expected.protocol || url.hostname !== '127.0.0.1' || url.port !== expected.port || url.pathname !== expected.pathname)
+      throw new Error('This URL is not the redirect for the waiting sign-in. Run start again and use the new link.');
+    const query = url.searchParams;
+    if (query.get('state') !== pending.state) throw new Error('Sign-in state does not match. Run start again.');
+    await fs.rm(path.join(dir, 'pending.json'), {force:true});  // a code is single use
+    if (query.has('error') || !query.get('code')) throw new Error('ChatGPT sign-in was declined or expired.');
+    const client = query.get('client_id') || pending.client;
+    if (!client || client === 'dynamic_agent_client' || (pending.client && client !== pending.client))
+      throw new Error('ChatGPT returned a different registration.');
+    const data = await chatgpt.grant({grant_type:'authorization_code', client_id:client, code:query.get('code'),
+      code_verifier:pending.verifier, redirect_uri:pending.redirect});
+    const jwks = await (await chatgpt.request(chatgpt.issuer + '/.well-known/jwks.json')).json();
+    const subject = chatgpt.identity(data.id_token, jwks.keys, client, pending.nonce);
+    const previous = await readJson(path.join(dir, 'credential.json'));
+    if (previous?.client === client && previous.subject !== subject) throw new Error('ChatGPT account changed for this registration.');
+    // Another account name must not hold the same ChatGPT identity.
+    for (const name of await fs.readdir(path.join(base, 'accounts')).catch(() => [])) {
+      if (name === account) continue;
+      const other = await readJson(path.join(base, 'accounts', name, 'credential.json'));
+      if (other?.subject === subject) throw new Error('This ChatGPT account is already stored as "' + name + '".');
+    }
+    const saved = {...chatgpt.credential(data), client, subject, id:data.id_token};
+    await writeJson(path.join(dir, 'credential.json'), saved);
+    await fs.rm(path.join(dir, 'session.json'), {force:true});  // a fresh sign-in revives a seat marked needs_login
+    return {account, subject_prefix:subject.slice(0, 6), expires_in:data.expires_in};
+  } finally {
+    await unlock();
   }
-  const saved = {...chatgpt.credential(data), client, subject, id:data.id_token};
-  await writeJson(path.join(dir, 'credential.json'), saved);
-  await fs.rm(path.join(dir, 'session.json'), {force:true});  // a fresh sign-in revives a seat marked needs_login
-  return {account, subject_prefix:subject.slice(0, 6), expires_in:data.expires_in};
 }
 
 // The bridge was written for VS Code SecretStorage and globalState. Back both with this account's files.

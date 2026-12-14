@@ -193,15 +193,24 @@ async function listen(directory, provider, model, complete, account = null, refr
     }
   }
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
+  const filename = path.join(directory, provider + '.json');
+  // A stopped bridge takes its descriptor with it, best-effort and only while the file is still its own: a run
+  // that started later (a model switch listens before it stops the old one) has replaced it and keeps it.
+  const forget = async () => {
+    try {
+      const current = JSON.parse(await fs.readFile(filename, 'utf8'));
+      if (current?.token === token) await fs.rm(filename, {force:true});
+    } catch {}
+  };
   const stop = () => {
     for (const c of active) c.abort();
     server.close();
     server.closeAllConnections();
-    return active.size ? new Promise(resolve => { finishClosing = resolve; }) : Promise.resolve();
+    const closed = active.size ? new Promise(resolve => { finishClosing = resolve; }) : Promise.resolve();
+    return Promise.all([closed, forget()]).then(() => {});
   };
   // Replace the descriptor atomically. A concurrent run keeps its original
   // ephemeral port and token and cannot be switched to another session.
-  const filename = path.join(directory, provider + '.json');
   const temporary = path.join(directory, randomUUID() + '.tmp');
   try {
     await fs.writeFile(temporary, JSON.stringify({port:server.address().port,token}), {mode:0o600,flag:'wx'});

@@ -362,6 +362,38 @@ test('loopback bridge requires its session token, pins the model, and stops on d
   } finally { server?.stop(); await fs.rm(dir,{recursive:true,force:true}); }
 });
 
+test('stop() deletes its own descriptor and a failed descriptor write leaves no temporary file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'fw-descriptor-'));
+  const reply = async () => ({role:'assistant',content:'ok'});
+  const descriptor = path.join(dir,'copilot.json');
+  const read = async () => JSON.parse(await fs.readFile(descriptor,'utf8'));
+  const servers = [];
+  try {
+    const first = await listen(dir,'copilot','fixture',reply); servers.push(first);
+    const firstToken = (await read()).token;
+    await first.stop();
+    await assert.rejects(fs.stat(descriptor),{code:'ENOENT'});
+    await first.stop();  // already gone: still resolves
+    // A later run replaces the descriptor (a model switch listens before it stops the old bridge);
+    // stopping the earlier run must leave the live one's descriptor in place.
+    const older = await listen(dir,'copilot','fixture',reply); servers.push(older);
+    const newer = await listen(dir,'copilot','fixture',reply); servers.push(newer);
+    const live = await read();
+    assert.notEqual(live.token,firstToken);
+    await older.stop();
+    assert.deepEqual(await read(),live);
+    await newer.stop();
+    await assert.rejects(fs.stat(descriptor),{code:'ENOENT'});
+    // The descriptor cannot be written (its name is taken by a directory): listen fails, removes its
+    // temporary file, and stop() on that path leaves what was there alone.
+    await fs.mkdir(path.join(dir,'chatgpt.json'));
+    await assert.rejects(listen(dir,'chatgpt','fixture',reply));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual((await fs.readdir(dir)).filter(name => name.endsWith('.tmp')),[]);
+    assert.ok((await fs.stat(path.join(dir,'chatgpt.json'))).isDirectory());
+  } finally { await Promise.all(servers.map(s => s.stop())); await fs.rm(dir,{recursive:true,force:true}); }
+});
+
 test('ChatGPT sign-in exercises PKCE, loopback state, signed identity, consent, and account-specific models', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-sign-in-'));
   t.after(() => fs.rm(dir, {recursive:true, force:true}));
@@ -635,6 +667,52 @@ test('headless sign-in: link, pasted redirect, account separation, private files
     assert.equal(ctx.globalState.get('chatgptRegistration'), 'oaiapp_1');
     assert.match(ctx.globalState.get('chatgptHost'), /^urn:uuid:/);
   } finally {
+    Object.assign(chatgpt, originals);
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});
+
+test('headless: finish refuses while a bridge serves the account', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-headless-finish-lock-'));
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  const headless = require('../desktop/subscriptions/headless');
+  const chatgpt = require('../desktop/subscriptions/chatgpt');
+  const originals = {grant:chatgpt.grant, request:chatgpt.request, identity:chatgpt.identity};
+  let unlock;
+  try {
+    const dir = headless.accountDir('a1');
+    const credentialFile = path.join(dir, 'credential.json'), pendingFile = path.join(dir, 'pending.json');
+    const lock = path.join(dir, 'serve.lock');
+    await headless.start('a1');
+    const pending = JSON.parse(await fs.readFile(pendingFile));
+    const redirect = new URL(pending.redirect);
+    const pasted = redirect.origin + redirect.pathname + '?code=the-code&state=' + pending.state + '&client_id=oaiapp_1';
+    let grants = 0;
+    chatgpt.grant = async () => { grants++; return {access_token:'acc', refresh_token:'ref', token_type:'Bearer', expires_in:3600,
+      scope:'openid chatgpt.tokens.use.direct resource.invoke offline_access', id_token:'id'}; };
+    chatgpt.request = async () => ({json:async () => ({keys:[]})});
+    chatgpt.identity = () => 'subject-one';
+    // Held exactly as serve holds it: lockAccount in this (live) process.
+    unlock = await headless.lockAccount('a1');
+    await assert.rejects(headless.finish('a1', pasted), new RegExp('^Error: Account "a1" is already served by process ' + process.pid + '$'));
+    await assert.rejects(fs.stat(credentialFile), {code:'ENOENT'});
+    assert.equal(grants, 0, 'no code exchange while the account is served');
+    assert.equal(await fs.readFile(lock, 'utf8'), String(process.pid), 'the holder keeps its lock');
+    assert.deepEqual(JSON.parse(await fs.readFile(pendingFile)), pending, 'the waiting sign-in is not used up');
+    // Once the bridge lets go, the same pasted URL completes the sign-in and releases the lock again.
+    await unlock(); unlock = null;
+    const done = await headless.finish('a1', pasted);
+    assert.equal(done.account, 'a1');
+    assert.equal(grants, 1);
+    assert.equal(JSON.parse(await fs.readFile(credentialFile)).refresh, 'ref');
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+    // A finish that fails after taking the lock still releases it.
+    await assert.rejects(headless.finish('a1', pasted), /No sign-in is waiting/);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+  } finally {
+    await unlock?.();
     Object.assign(chatgpt, originals);
     delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
     await fs.rm(root, {recursive:true, force:true});
