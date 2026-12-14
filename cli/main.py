@@ -11,10 +11,11 @@ command cannot drift from it. Everything else reads the install and says what it
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import types
 
-from . import commands, status as inspection
+from . import commands, install as installation, status as inspection
 from .context import CommandError, version as installed_version
 
 PASSTHROUGH = {"setup": commands.setup, "start": commands.start}
@@ -25,6 +26,7 @@ examples:
   flywheel setup --checkout ~/code/widgets --model endpoint --endpoint-url http://127.0.0.1:11434/v1
   flywheel status
   flywheel doctor
+  flywheel install
   flywheel start
 
 Anything after `setup` or `start` goes to the script that runs it, so `flywheel setup --help`
@@ -62,6 +64,20 @@ def parser():
     doctor.add_argument("--local-port", type=int, default=7401, help="Port the local console will use")
     doctor.add_argument("--hub-port", type=int, default=7400, help="Port the central console will use")
     doctor.set_defaults(handler=inspection.doctor)
+
+    install = subcommands.add_parser("install", help="Put the flywheel command on PATH.")
+    install.add_argument("--dir", help="Folder for the launcher (default: ~/.local/bin)")
+    install.add_argument("--force", action="store_true", help="Replace a launcher that is already there")
+    install.set_defaults(handler=installation.install)
+
+    upgrade = subcommands.add_parser("upgrade", help="Download and install the newest published release.")
+    upgrade.add_argument("--check", action="store_true", help="Report the newest release without installing it")
+    upgrade.add_argument("--force", action="store_true", help="Install even when this version is already here")
+    upgrade.add_argument("--dir", help="Folder for the unpacked release (default: ~/.local/share/flywheel)")
+    upgrade.add_argument("--launcher-dir", help="Folder for the launcher (default: ~/.local/bin)")
+    upgrade.add_argument("--github-token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
+                         help="Token for a private repository, or a higher GitHub rate limit")
+    upgrade.set_defaults(handler=installation.upgrade)
 
     subcommands.add_parser("pause", help="Stop starting new runs; the console keeps running.").set_defaults(
         handler=commands.pause)

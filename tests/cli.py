@@ -15,7 +15,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = ("__init__.py", "__main__.py", "main.py", "commands.py", "context.py", "status.py")
+MODULES = ("__init__.py", "__main__.py", "main.py", "commands.py", "context.py", "install.py", "status.py")
 ECHO = """import json, sys
 print(json.dumps(sys.argv[1:]))
 """
@@ -185,6 +185,71 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("doctor", "--local-port", "7491", "--hub-port", "7492", path=binaries)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Ready.", result.stdout)
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.install = build_install(self.folder / "install")
+        self.home = self.folder / "home"
+        self.home.mkdir()
+        self.bin = self.folder / "bin"
+
+    def run_command(self, *arguments):
+        environment = dict(os.environ, HOME=str(self.home), PYTHONPATH=str(self.install))
+        return subprocess.run([sys.executable, "-m", "cli", *arguments], cwd=str(self.install),
+                              env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_install_writes_a_launcher_that_runs_this_install(self):
+        result = self.run_command("install", "--dir", str(self.bin))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        launcher = self.bin / "flywheel"
+        self.assertTrue(launcher.is_file())
+        self.assertTrue(os.access(launcher, os.X_OK))
+        ran = subprocess.run([str(launcher), "version"], text=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, cwd=str(self.home))
+        self.assertEqual(ran.returncode, 0, ran.stdout)
+        self.assertIn(str(self.install), ran.stdout)
+
+    def test_install_refuses_to_replace_a_launcher_without_force(self):
+        self.run_command("install", "--dir", str(self.bin))
+        again = self.run_command("install", "--dir", str(self.bin))
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn("--force", again.stdout)
+
+
+class InstallerTests(unittest.TestCase):
+    """The parts of upgrade that do not need GitHub."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT))
+        import cli.install as module
+        cls.installer = module
+
+    def test_checksum_is_read_for_the_named_asset(self):
+        text = "abc123  flywheel-0.2.0-linux-x64.tar.gz\nfff999  other.tar.gz\n"
+        self.assertEqual(self.installer.expected_checksum(text, "flywheel-0.2.0-linux-x64.tar.gz"), "abc123")
+        with self.assertRaises(self.installer.CommandError):
+            self.installer.expected_checksum(text, "missing.tar.gz")
+
+    def test_platform_tag_names_this_machine(self):
+        if (sys.platform, os.uname().machine) not in (("darwin", "arm64"), ("darwin", "x86_64"), ("linux", "x86_64")):
+            self.skipTest("no published archive for this platform")
+        self.assertIn(self.installer.platform_tag(), ("macos-arm64", "macos-x64", "linux-x64"))
+
+    def test_workspace_moves_once(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, True)
+        old, new = folder / "old", folder / "new"
+        (old / ".flywheel").mkdir(parents=True)
+        (old / ".flywheel" / "hub.json").write_text("{}", encoding="utf-8")
+        new.mkdir()
+        moved = self.installer.carry_workspace(old, new)
+        self.assertEqual(moved, new / ".flywheel")
+        self.assertTrue((new / ".flywheel" / "hub.json").is_file())
+        self.assertIsNone(self.installer.carry_workspace(old, new))
 
 
 if __name__ == "__main__":

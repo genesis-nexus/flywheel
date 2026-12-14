@@ -21,6 +21,8 @@ Run it from the folder you extracted; it works from any directory once it is on 
 | `doctor` | Checks this machine and this install, and prints one fix for each problem. Exits non-zero when something blocks a run. |
 | `pause` | Stops new runs starting. Running runs, intake polling and the console keep going. |
 | `resume` | Allows new runs again. |
+| `install` | Puts the `flywheel` command on `PATH`, pointing at this install. |
+| `upgrade` | Downloads the newest published release, checks its published checksum, and moves this install onto it. |
 | `version` | Prints the installed version and where it lives. |
 
 `setup` and `start` hand every option to the script that owns the step: `scripts/setup.py` and
@@ -80,6 +82,43 @@ not done yet, such as connecting a work source.
 `pause` writes `.flywheel/PAUSE`, the same switch the console and `FLYWHEEL_PAUSE=1` use. New runs
 stop starting; running runs finish and intake keeps recording items. `resume` removes the file.
 Sources paused individually in the console still need **Resume** there.
+
+## install and upgrade
+
+`install` writes one small launcher, by default `~/.local/bin/flywheel`, that runs the install it
+sits in. The code, the native binary and the workspace stay where they are, so nothing is copied.
+
+```sh
+./flywheel install                    # ~/.local/bin/flywheel
+./flywheel install --dir /usr/local/bin --force
+```
+
+`upgrade` fetches the newest published release for this platform, checks the download against the
+release's `.sha256` file before unpacking anything, unpacks beside the current install, moves
+`.flywheel/` across, and repoints the launcher. The old folder is left in place; remove it yourself
+once the new one works.
+
+```sh
+flywheel upgrade --check     # say what is published, change nothing
+flywheel upgrade             # install it
+```
+
+Both need the release assets to exist. If the newest release has no archive for your platform, the
+command says so instead of installing something else.
+
+## Installing with one line
+
+`scripts/install.sh` does the same job for a machine that has no Flywheel yet: it resolves the
+newest release, downloads the archive and its checksum, verifies it, unpacks it into
+`~/.local/share/flywheel`, and then runs `flywheel install`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
+curl -fsSL ... | sh -s -- --version v0.2.0 --dir ~/opt/flywheel --dry-run
+```
+
+It needs `curl` or `wget` and Python 3.12. Windows installs from the `.zip` archive and runs
+`flywheel.cmd` from the folder it extracted into.
 
 ## Where things live
 
