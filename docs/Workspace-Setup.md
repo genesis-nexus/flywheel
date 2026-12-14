@@ -19,7 +19,7 @@
 
 The sections below describe the same steps in the console, for a workspace you set up by hand or want to change later.
 
-Start Flywheel with `./run.sh` on macOS or Linux, or `run.cmd` on Windows. Open the **Local developer** sign-in link printed by the launcher and choose **Setup**.
+Start Flywheel with `./flywheel start` on macOS or Linux, or `.\flywheel.cmd start` on Windows (`run.sh` and `run.cmd` still work). Open the **Local developer** sign-in link printed by the launcher and choose **Setup**.
 
 Choose **Hermes** to let Flywheel work on a local project. Choose **Work intake** to bring in issues from GitHub or stories from Jira. You can set up either one first. The screenshots use an example project named `acme/storefront`.
 
