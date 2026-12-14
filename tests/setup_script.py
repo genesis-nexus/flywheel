@@ -91,6 +91,30 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn("Pass --repo owner/repository and Flywheel clones it", result.stdout)
         self.assertNotIn("Traceback", result.stdout)
 
+    def test_a_ca_bundle_is_trusted_by_every_client(self):
+        module = load_setup()
+        bundle = self.root / "corp-root.pem"
+        bundle.write_text("-----BEGIN CERTIFICATE-----\n", encoding="ascii")
+        saved = {name: os.environ.get(name) for name in module.CA_VARIABLES}
+        try:
+            module.use_ca_bundle(str(bundle))
+            for name in module.CA_VARIABLES:
+                self.assertEqual(os.environ.get(name), str(bundle))
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+    def test_a_missing_ca_bundle_is_one_sentence(self):
+        result = self.setup("--check", "--checkout", str(self.checkout), *self.endpoint(),
+                            "--ca-bundle", str(self.root / "absent.pem"))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("is not a file", result.stdout)
+        self.assertIn("--ca-bundle", result.stdout)
+        self.assertNotIn("Traceback", result.stdout)
+
     def test_a_plan_connection_writes_an_offline_worker(self):
         module = load_setup()
         module.STATE = self.root / "state"
