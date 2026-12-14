@@ -19,6 +19,8 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
+import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -72,9 +74,21 @@ def preflight(args):
     if run([engine, "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         raise SetupError(f"Start {engine} and run this command again")
     note(f"{engine} is running")
-    if args.model == "chatgpt" and not shutil.which("node"):
-        raise SetupError("Install Node.js 20.19 or newer to connect a ChatGPT plan, "
+    if args.model in ("chatgpt", "copilot") and not shutil.which("node"):
+        raise SetupError("Install Node.js 20.19 or newer to connect a plan, "
                          "or pass --model endpoint with a model server URL")
+    if args.model == "copilot":
+        if not shutil.which("copilot"):
+            raise SetupError("Install GitHub Copilot CLI with npm install -g @github/copilot, "
+                             "then run this command again")
+        version = run(["node", "-v"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout.strip().lstrip("v")
+        try:
+            major, minor = (int(part) for part in version.split(".")[:2])
+        except ValueError:
+            major, minor = 0, 0
+        if (major, minor) < (20, 19):
+            raise SetupError("Install Node.js 20.19 or newer for the Copilot CLI, then run this command again")
+        note("the Copilot CLI is installed")
     if shutil.disk_usage(ROOT).free < 4 * 1024**3:
         raise SetupError("Free at least 4 GB for the Hermes image, then run this command again")
     return engine
@@ -144,15 +158,117 @@ def read_checkout(args):
     return path, repository, revision
 
 
+COPILOT_SDK = ROOT / "desktop" / "copilot-cli"
+
+
+def copilot_probe(model=""):
+    """Start the launcher's Copilot bridge once and read what it says, then stop it."""
+    connect = COPILOT_SDK / "connect.mjs"
+    process = subprocess.Popen(["node", str(connect), *([model] if model else [])], cwd=COPILOT_SDK,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+    lines = []
+    ready = threading.Event()
+
+    def reader():
+        for line in process.stdout:
+            lines.append(line.strip())
+            if line.strip() in ("ready", "install-runtime"):
+                ready.set()
+
+    threading.Thread(target=reader, daemon=True).start()
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        if ready.wait(0.5) or process.poll() is not None:
+            break
+    process.terminate()
+    try:
+        process.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+    return lines
+
+
+def copilot_install():
+    note("installing the Copilot SDK, about 465 MB; this happens once")
+    installed = run(["npm", "ci", "--include=optional", "--ignore-scripts", "--no-audit", "--no-fund"],
+                    cwd=COPILOT_SDK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if installed.returncode:
+        raise SetupError("Could not install the Copilot SDK from npm. Check npm registry access, "
+                         "then run this command again")
+
+
+def copilot_model(lines, preferred):
+    """Pick the model the bridge serves, from what the probe printed."""
+    for line in lines:
+        if line.startswith("Copilot CLI connected"):
+            return line.split("\u00b7")[-1].strip()
+    for line in lines:
+        if "Available models:" in line:
+            offered = [name.strip() for name in line.split("Available models:")[-1].split(",") if name.strip()]
+            if preferred:
+                if preferred not in offered:
+                    raise SetupError(f"Copilot does not offer {preferred} on this account. It offers: "
+                                     + ", ".join(offered))
+                return preferred
+            print("      This account offers: " + ", ".join(offered), flush=True)
+            chosen = input(f"      Model for this worker [{offered[0]}]: ").strip() or offered[0]
+            if chosen not in offered:
+                raise SetupError(f"{chosen} is not in that list. Run this command again and pick one of them")
+            return chosen
+    return preferred
+
+
+def connect_copilot(args):
+    preferred = args.copilot_model or args.model_id or ""
+    lines = copilot_probe(preferred)
+    if "install-runtime" in lines:
+        copilot_install()
+        lines = copilot_probe(preferred)
+    if any("Run copilot login" in line for line in lines):
+        if args.github_token:
+            signed = run(["copilot", "login", "--with-token"], input=args.github_token,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if signed.returncode == 0:
+                lines = copilot_probe(preferred)
+            else:
+                reason = next((line.strip() for line in reversed(signed.stdout.splitlines()) if line.strip()), "")
+                note("the repository token cannot sign in to Copilot"
+                     + (": " + reason.removeprefix("Login failed: Error: ")[:160] if reason else ""))
+        if any("Run copilot login" in line for line in lines):
+            print("      Finish this sign-in in the browser, then this command continues on its own:", flush=True)
+            login = subprocess.run(["copilot", "login", "--device-code"])
+            if login.returncode:
+                raise SetupError("The Copilot sign-in did not finish. Run copilot login, "
+                                 "then run this command again")
+            lines = copilot_probe(preferred)
+    unavailable = next((line for line in lines if "unavailable. Choose one of:" in line), "")
+    if unavailable:
+        raise SetupError(unavailable)
+    if not any(line.startswith("Copilot CLI connected") or "Available models:" in line for line in lines):
+        detail = next((line for line in lines if line and line != "ready"), "")
+        raise SetupError("Copilot did not connect" + (f": {detail}" if detail else "") +
+                         ". Run copilot login, then run this command again")
+    model = copilot_model(lines, preferred)
+    if not model:
+        raise SetupError("Copilot listed no model for this account. Check Copilot access, "
+                         "then run this command again")
+    note(f"GitHub Copilot is signed in and serves {model}")
+    return dict(provider="copilot-cli", owner="developer"), model, None
+
+
 def connect_model(args):
     """Return (subscription, model, bridge process). A model server needs no bridge."""
     say(3, "Connecting the model")
     if args.model == "endpoint":
         if not args.endpoint_url or not args.api_key:
             raise SetupError("Pass --endpoint-url and --api-key for a model server, "
-                             "or use --model chatgpt to connect a plan")
+                             "or use --model chatgpt or --model copilot")
         note(f"{args.model_id or 'default'} at {args.endpoint_url}")
         return None, args.model_id or "default", None
+    if args.model == "copilot":
+        return connect_copilot(args)
     account = args.account
     if not account or any(char not in ACCOUNT_CHARS for char in account):
         raise SetupError("Use a short account name for --account: letters, digits, _ and -")
@@ -352,12 +468,15 @@ def main():
                         help="GitHub repository to clone into ~/flywheel-projects when --checkout is not given")
     parser.add_argument("--github-token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
                         help="GitHub token with contents and pull requests write access")
-    parser.add_argument("--model", choices=["chatgpt", "endpoint"], default="chatgpt",
-                        help="Connect a ChatGPT plan, or a model server you run yourself")
+    parser.add_argument("--model", choices=["chatgpt", "copilot", "endpoint"], default="chatgpt",
+                        help="Connect a ChatGPT plan, a GitHub Copilot seat, or a model server you run yourself")
     parser.add_argument("--account", default="main", help="Short name for the ChatGPT account")
     parser.add_argument("--endpoint-url", help="OpenAI-compatible base URL for --model endpoint")
     parser.add_argument("--api-key", help="API key for --model endpoint")
     parser.add_argument("--model-id", help="Model name to send to --model endpoint")
+    parser.add_argument("--copilot-model", metavar="NAME",
+                        help="Model for --model copilot, exactly as Copilot names it (for example auto). "
+                             "Omit to let Copilot choose")
     parser.add_argument("--engine", choices=["docker", "podman"], help="Container engine to use")
     parser.add_argument("--label", default="flywheel-ready", help="Issue label that starts a run")
     parser.add_argument("--reviewer", default="reviewer", help="Flywheel user who reviews the draft")
@@ -387,12 +506,17 @@ def main():
         publisher = None if args.no_publish else write_publisher(args, repository)
         connection = None if args.no_publish else write_intake(args, repository)
         if args.configure_only:
-            print("\nConfigured. Start the console with ./run.sh, then label an issue "
+            start = "./run.sh" + (" --copilot-cli " + settings["model"]
+                                  if settings.get("subscription", {}).get("provider") == "copilot-cli" else "")
+            print(f"\nConfigured. Start the console with {start}, then label an issue "
                   f"{args.label} in GitHub.", flush=True)
             return 0
         print("Starting the console", flush=True)
-        console = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "dev.py"),
-                                    "--local-port", str(args.local_port), "--hub-port", str(args.hub_port)],
+        command = [sys.executable, str(ROOT / "scripts" / "dev.py"),
+                   "--local-port", str(args.local_port), "--hub-port", str(args.hub_port)]
+        if settings.get("subscription", {}).get("provider") == "copilot-cli":
+            command += ["--copilot-cli", settings["model"]]
+        console = subprocess.Popen(command,
                                    cwd=ROOT, env=os.environ.copy(), stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, text=True, start_new_session=True)
         try:

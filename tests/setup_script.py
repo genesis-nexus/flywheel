@@ -4,6 +4,7 @@ A stranger unzips an archive with no Python packages, no Rust and no checkout hi
 script may only use the standard library and the tools already on the machine. These tests use a
 stand-in container engine, so they run without Docker or Podman and without network access.
 """
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -25,6 +26,13 @@ case "$1" in
 esac
 exit 0
 """
+
+
+def load_setup():
+    spec = importlib.util.spec_from_file_location("flywheel_setup", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @unittest.skipIf(sys.version_info < (3, 12), "the setup command needs Python 3.12")
@@ -81,6 +89,13 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn("Pass --repo owner/repository and Flywheel clones it", result.stdout)
         self.assertNotIn("Traceback", result.stdout)
 
+    def test_copilot_without_the_cli_is_one_sentence(self):
+        result = self.setup("--check", "--checkout", str(self.checkout), "--model", "copilot",
+                            path=f"{self.bin}:/usr/bin:/bin")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Install GitHub Copilot CLI with npm install -g @github/copilot", result.stdout)
+        self.assertNotIn("Traceback", result.stdout)
+
     def test_check_reports_a_clone_without_making_one(self):
         result = self.setup("--check", "--repo", "acme/widgets", *self.endpoint())
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -100,6 +115,23 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn(self.git("rev-parse", "HEAD"), saved)
         self.assertIn("acme/widgets", saved)
         self.assertNotIn("sk-test", result.stdout)
+
+
+@unittest.skipIf(sys.version_info < (3, 12), "the setup command needs Python 3.12")
+class CopilotModelTests(unittest.TestCase):
+    def test_the_model_is_the_one_the_bridge_reports(self):
+        setup = load_setup()
+        lines = ["Copilot CLI connected \u00b7 gpt-5.1-codex", "ready"]
+        self.assertEqual(setup.copilot_model(lines, ""), "gpt-5.1-codex")
+        self.assertEqual(setup.copilot_model(lines, "gpt-5.1-codex"), "gpt-5.1-codex")
+
+    def test_a_named_model_the_account_lacks_is_one_sentence(self):
+        setup = load_setup()
+        lines = ["Pass --copilot-cli MODEL. Available models: auto, gpt-5.1"]
+        with self.assertRaises(setup.SetupError) as caught:
+            setup.copilot_model(lines, "fusion")
+        self.assertIn("does not offer fusion", str(caught.exception))
+        self.assertIn("auto, gpt-5.1", str(caught.exception))
 
 
 if __name__ == "__main__":
