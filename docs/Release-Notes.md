@@ -1,10 +1,10 @@
 # Release notes
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 The second release. It turns Flywheel from a workflow demo into something that can run a real coding loop unattended: the agent has a budget it can actually spend, the seats it runs on are pooled and survive failures, the harness is a choice rather than a fixed agent, and the self-build loop has a verifier, a rubric and a publisher it can trust.
 
-`release/2` is the branch. `main` still carries 0.1.0.
+`release/2` is the branch. This is the first release the repository ships publicly.
 
 ### Runs that can finish
 
@@ -57,7 +57,7 @@ New profile fields, documented in [Coding-Profile](Coding-Profile.md): `agent_se
 
 ### Known limits
 
-- Nothing in this release is merged to `main`; it lands when the release owner merges `release/2`.
+- `release/2` is merged to `main` before the release is tagged; both branches carry the same tree.
 - Per-repository memory (#206) and the lesson library (#209) are merged but **off by default**. Memory runs only when a coding profile's `toolsets` lists `memory`; lessons are captured, mounted and pointed at only when the profile sets `lessons: true`. With the defaults, neither creates a directory, mounts anything, changes the instruction or ingests anything. Turning memory on lets a repository's agent write text that a later run of the same repository reads back into its prompt, with Hermes' strict scanner as the only barrier between the two, so enabling it is a deliberate operator decision.
 - Rust core changes in this release were reviewed by a second model, not by a person.
 - Continuous integration runs the matrix in `.github/workflows/check.yml`; the release archives in this release were built and smoke-tested on the release host, not by CI.

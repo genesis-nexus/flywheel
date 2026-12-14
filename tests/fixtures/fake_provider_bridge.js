@@ -17,7 +17,7 @@
 // request then prints {"provider": {...}} before it is answered. stdin takes one JSON command per line:
 //   {"next_responses": [{"status": 429, "retry_after": 600}, ...]}   answer the next /v1/responses calls with these
 //   {"sync": N}                                                       print {"ack": N}; everything before it is out
-// When stdin closes the bridge stops, the descriptor is removed (bridge.stop() leaves it; see NOTES-C.md), the
+// When stdin closes the bridge stops, the descriptor is removed (bridge.stop() leaves it behind), the
 // account lock is released, and the process exits 0 after printing {"stopped": {...}}.
 'use strict';
 const crypto = require('node:crypto');
@@ -28,7 +28,7 @@ const path = require('node:path');
 const readline = require('node:readline');
 
 const account = process.argv[2] || 'a1';
-const LIFETIME = 3600;  // expires_in the provider grants; Track A measured 3600 s for a real seat (SEAT-DESIGN.md b)
+const LIFETIME = 3600;  // expires_in the provider grants; measured at 3600 s against a real seat
 const SCOPE = 'resource.invoke chatgpt.tokens.use.direct';
 const emit = value => process.stdout.write(JSON.stringify(value) + '\n');  // a pipe: synchronous on Linux
 
@@ -151,7 +151,7 @@ async function main() {
   const shutdown = () => stopping ||= (async () => {
     await connection.stop();
     const descriptorAfterStop = fsSync.existsSync(descriptorFile);
-    // Fixture-side cleanup: bridge.stop() does not delete the descriptor (handed over in NOTES-C.md).
+    // Fixture-side cleanup: bridge.stop() does not delete the descriptor.
     await fs.rm(descriptorFile, {force:true});
     await unlock();
     provider.close();

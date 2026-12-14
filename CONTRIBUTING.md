@@ -7,6 +7,7 @@ Thanks for looking. Bug reports and small, well-scoped pull requests are welcome
 - For a bug, open an issue with the version, your OS, and the steps that reproduce it.
 - For a change bigger than a fix, open an issue first so the scope is agreed before you write code.
 - For a security problem, do not open an issue. Follow [SECURITY.md](SECURITY.md).
+- This project follows the [Code of Conduct](CODE_OF_CONDUCT.md). Report unacceptable behaviour privately through the same Security tab channel.
 
 ## Development setup
 
