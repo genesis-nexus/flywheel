@@ -9,7 +9,13 @@ consoles, and says what is configured, so nobody has to remember a path to a Pyt
 | Windows | `.\flywheel.cmd` |
 
 Run it from the folder you extracted; it works from any directory once it is on your `PATH`.
-`run.sh` and `run.cmd` still start the consoles directly.
+`run.sh` and `run.cmd` still work: they hand over to `flywheel start`.
+
+The command finds the interpreter itself. It asks every `python3`, `python3.x` and `python` on
+`PATH` for its version and runs the newest one that is 3.12 or newer, so a machine whose `python3`
+is an old build, a stub, or missing entirely still works as long as a newer Python is installed
+under its own name. When nothing suitable is found, the message lists every interpreter it saw and
+the version each reported. Set `FLYWHEEL_PYTHON` to choose an interpreter yourself.
 
 ## Commands
 
