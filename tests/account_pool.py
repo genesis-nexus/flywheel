@@ -245,6 +245,52 @@ class PoolState(unittest.TestCase):
             entry = self.pool.get("a1")
             self.assertEqual((entry["until"] - self.clock.now, entry["reason"]), (45 * 60, "plan limit (429)"), bad)
 
+    def test_the_pool_probes_while_every_account_rests_and_stops_once_one_is_free(self):
+        self.assertEqual(account_pool.PROBE_SECONDS, 300)
+        for name in ("a1", "a2", "a3"):
+            self.pool.rest(name, 429)
+        start, answers, asked = self.clock.now, [False, False, True], []
+
+        def probe(name):
+            asked.append(name)
+            return answers.pop(0)
+        self.assertEqual(self.pool.acquire_wait("r1", max_wait=900, probe=probe), "a3")
+        # Every five minutes, not every ten seconds, and each account in turn rather than the same one three times.
+        self.assertEqual((self.clock.slept, asked), ([300, 300, 300], ["a1", "a2", "a3"]))
+        self.assertEqual(self.clock.now - start, 15 * 60)
+        entry = self.pool.get("a3")  # the one that answered was cleared and taken by this run
+        self.assertEqual((entry["until"], entry["reason"], entry["lease"]["id"]), (0, "", "r1"))
+        for name in ("a1", "a2"):  # the ones that did not keep their windows
+            self.assertEqual((self.pool.get(name)["until"], self.pool.get(name)["reason"]), (start + 2700, "plan limit (429)"))
+        # A rest that ends before the next probe is simply waited out: nobody is asked.
+        self.clock.slept.clear()
+        self.pool.release("a3", "r1")
+        for name in ("a1", "a2", "a3"):
+            self.pool.rest(name, 429, reset_seconds=120)
+        self.assertEqual(self.pool.acquire_wait("r2", max_wait=480, probe=probe), "a1")
+        self.assertEqual((self.clock.slept, answers), ([120], []))
+
+    def test_a_probe_that_never_answers_ends_with_todays_message(self):
+        for name in ("a1", "a2", "a3"):
+            self.pool.rest(name, 429)
+        asked = []
+        with self.assertRaises(account_pool.AccountsUnavailable) as probing:
+            self.pool.acquire_wait("r1", max_wait=480, probe=lambda name: asked.append(name) or False)
+        self.assertEqual((self.clock.slept, asked), ([300, 180], ["a1", "a2"]))
+        with self.assertRaises(account_pool.AccountsUnavailable) as today:
+            self.pool.acquire_wait("r2", max_wait=480)  # the same moment without a probe: today's path, no sleep
+        self.assertEqual(self.clock.slept, [300, 180])
+        self.assertEqual(str(probing.exception), str(today.exception))
+        self.assertRegex(str(probing.exception), r"^No ChatGPT account is available: a1 resting for 37 more minutes "
+                         r"\(plan limit \(429\)\); a2 resting .*; a3 resting .*\. The run can be started again once one is free\.$")
+        # While a live run holds an account, the wait is for that run, as today: nobody is probed.
+        self.pool.clear("a1")
+        self.pool.acquire("holder")
+        asked.clear()
+        with self.assertRaisesRegex(account_pool.AccountsUnavailable, "a1 is busy with another run"):
+            self.pool.acquire_wait("r3", max_wait=20, probe=lambda name: asked.append(name) or True)
+        self.assertEqual(asked, [])
+
 
 class Profiles(unittest.TestCase):
     def test_accounts_profile_validates(self):
