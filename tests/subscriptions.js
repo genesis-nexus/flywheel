@@ -712,3 +712,33 @@ test('connect exposes a refresh that forces a grant and returns only the lifetim
     assert.deepEqual(browser, []);
   } finally { global.fetch = native; }
 });
+
+test('a 401 on a completion refreshes once and retries', async t => {
+  const {ctx} = await seat(t);
+  const native = global.fetch, grants = [], browser = [], bearers = [];
+  let answers;
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/oauth/token')) { grants.push(new URLSearchParams(options.body)); return grantReply(grants.length); }
+    if (url.endsWith('/models')) return catalogReply();
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    bearers.push(options.headers.Authorization);
+    return answers.shift() === 401 ? new Response('{"error":{"code":"token_expired"}}', {status:401}) : sseReply('ok');
+  };
+  try {
+    const connection = await connect(ctx, noBrowser(browser));
+    answers = [401, 200];
+    assert.equal((await connection.complete(body, new AbortController().signal)).content, 'ok');
+    assert.equal(bearers.length, 2);
+    assert.deepEqual(bearers, ['Bearer synthetic-access-0', 'Bearer synthetic-access-1']);
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].get('grant_type'), 'refresh_token');
+    // A second 401 propagates after exactly one more refresh: no loop.
+    answers = [401, 401, 200];
+    bearers.length = 0;
+    await assert.rejects(connection.complete(body, new AbortController().signal),
+      {status:401, message:'OpenAI declined the request (401).'});
+    assert.equal(bearers.length, 2);
+    assert.equal(grants.length, 2);
+    assert.deepEqual(browser, []);
+  } finally { global.fetch = native; }
+});
