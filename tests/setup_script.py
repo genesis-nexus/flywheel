@@ -78,8 +78,14 @@ class SetupScriptTests(unittest.TestCase):
     def test_a_missing_checkout_is_one_sentence(self):
         result = self.setup("--check", *self.endpoint())
         self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("Pass --checkout with the folder of a Git repository", result.stdout)
+        self.assertIn("Pass --repo owner/repository and Flywheel clones it", result.stdout)
         self.assertNotIn("Traceback", result.stdout)
+
+    def test_check_reports_a_clone_without_making_one(self):
+        result = self.setup("--check", "--repo", "acme/widgets", *self.endpoint())
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("would clone acme/widgets", result.stdout)
+        self.assertFalse((self.home / "flywheel-projects").exists())
 
     def test_the_worker_is_written_pinned_to_the_checkout_commit(self):
         copy = self.root / "flywheel"

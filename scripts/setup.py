@@ -80,11 +80,50 @@ def preflight(args):
     return engine
 
 
+def clone_repository(repository, token):
+    """Clone into the user's projects folder without putting the token in the URL or the config."""
+    name = repository.split("/")[-1]
+    path = (Path.home() / "flywheel-projects" / name).resolve()
+    if (path / ".git").exists():
+        note(f"using the checkout already at {path}")
+        return path
+    if not token:
+        raise SetupError("Pass --github-token so Flywheel can clone the repository, or clone it yourself "
+                         "and pass --checkout with its folder")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    askpass = path.parent / ".flywheel-clone-askpass"
+    askpass.write_text('#!/bin/sh\ncase "$1" in *sername*) echo x-access-token ;; *) cat "$FLYWHEEL_CLONE_TOKEN" ;; esac\n',
+                       encoding="utf-8")
+    askpass.chmod(0o700)
+    secrets = path.parent / ".flywheel-clone-token"
+    secrets.write_text(token, encoding="utf-8")
+    secrets.chmod(0o600)
+    env = dict(os.environ, GIT_ASKPASS=str(askpass), GIT_TERMINAL_PROMPT="0",
+               FLYWHEEL_CLONE_TOKEN=str(secrets))
+    try:
+        note(f"cloning {repository} into {path}")
+        cloned = subprocess.run(["git", "clone", f"https://github.com/{repository}.git", str(path)],
+                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    finally:
+        askpass.unlink(missing_ok=True)
+        secrets.unlink(missing_ok=True)
+    if cloned.returncode:
+        raise SetupError(f"Could not clone {repository}. Check the token can read it, then run this command again")
+    return path
+
+
 def read_checkout(args):
     say(2, "Reading the Git checkout")
+    if not args.checkout and not args.repository:
+        raise SetupError("Pass --repo owner/repository and Flywheel clones it, "
+                         "or --checkout with a folder you already cloned")
     if not args.checkout:
-        raise SetupError("Pass --checkout with the folder of a Git repository to work on")
-    path = Path(args.checkout).expanduser().resolve()
+        if args.check:
+            note(f"would clone {args.repository} into {Path.home() / 'flywheel-projects' / args.repository.split('/')[-1]}")
+            return None, args.repository, ""
+        path = clone_repository(args.repository, args.github_token)
+    else:
+        path = Path(args.checkout).expanduser().resolve()
     if not (path / ".git").exists():
         raise SetupError(f"{path} is not a Git checkout. Clone the repository first, then pass its folder")
     head = run(["git", "-C", str(path), "rev-parse", "--verify", "HEAD^{commit}"],
@@ -306,8 +345,9 @@ def stop(console):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--checkout", help="Folder of the Git repository Hermes should work on")
-    parser.add_argument("--repository", help="owner/repository, when the checkout has no GitHub origin")
+    parser.add_argument("--checkout", help="Folder of a Git repository you already cloned")
+    parser.add_argument("--repo", "--repository", dest="repository", metavar="OWNER/REPOSITORY",
+                        help="GitHub repository to clone into ~/flywheel-projects when --checkout is not given")
     parser.add_argument("--github-token", default=os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"),
                         help="GitHub token with contents and pull requests write access")
     parser.add_argument("--model", choices=["chatgpt", "endpoint"], default="chatgpt",
@@ -332,7 +372,8 @@ def main():
         path, repository, revision = read_checkout(args)
         if args.check:
             say(3, f"Would connect {args.model} and read the model it serves")
-            say(4, f"Would write the Hermes worker for {repository} at {revision[:12]}")
+            say(4, f"Would write the Hermes worker for {repository} at {revision[:12]}" if revision
+                else f"Would write the Hermes worker for {repository}")
             say(5, "Would download the Hermes image and create the model network")
             say(6, "Would connect GitHub draft pull requests" if not args.no_publish else "Publishing skipped")
             say(7, "Would enable a GitHub work source" if not args.no_publish else "Intake skipped")

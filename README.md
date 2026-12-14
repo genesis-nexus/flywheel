@@ -44,11 +44,13 @@ Open the **Local developer** sign-in link printed in the terminal. Keep the term
 
 ### Set up in one command
 
-With Docker or Podman running, one command writes the Hermes worker, connects the model, pulls the Hermes image, and connects GitHub publishing and intake:
+With Docker or Podman running, one command clones the repository, writes the Hermes worker, connects the model, pulls the Hermes image, and connects GitHub publishing and intake:
 
 ```sh
-python3 scripts/setup.py --checkout ~/code/your-project --github-token "$GITHUB_TOKEN"
+python3 scripts/setup.py --repo owner/repository --github-token "$GITHUB_TOKEN"
 ```
+
+Pass `--checkout ~/code/your-project` instead of `--repo` to use a folder you already cloned.
 
 It prints the console links when the console is up, and stops with one sentence naming the fix when something is missing. `--check` lists the steps without changing anything, `--model endpoint` uses a model server instead of a ChatGPT plan, and `--help` covers the rest. The click-by-click path is below.
 

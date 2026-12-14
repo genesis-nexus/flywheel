@@ -2,10 +2,11 @@
 
 ## Set up from one command
 
-`python3 scripts/setup.py --checkout ~/code/your-project --github-token "$GITHUB_TOKEN"` does every step on this page: it pins the checkout commit, connects a ChatGPT plan or a model server, downloads the Hermes image, creates the model network, connects GitHub draft publishing, and enables a GitHub work source for issues labelled `flywheel-ready`. It prints the console links when the console is up. If a step cannot finish it stops with one sentence naming the fix, and running it again skips the steps that are done.
+`python3 scripts/setup.py --repo owner/repository --github-token "$GITHUB_TOKEN"` does every step on this page: it pins the checkout commit, connects a ChatGPT plan or a model server, downloads the Hermes image, creates the model network, connects GitHub draft publishing, and enables a GitHub work source for issues labelled `flywheel-ready`. It prints the console links when the console is up. If a step cannot finish it stops with one sentence naming the fix, and running it again skips the steps that are done.
 
 | Option | What it does |
 | --- | --- |
+| `--repo owner/repository` | Clones the repository into `~/flywheel-projects` and pins the clone. `--checkout PATH` uses a folder you already cloned instead. |
 | `--check` | Lists the steps and the values it would use, and changes nothing. |
 | `--model chatgpt --account NAME` | Connects a ChatGPT plan through a printed sign-in link. `NAME` is a short account label. |
 | `--model endpoint --endpoint-url URL --api-key KEY` | Uses an OpenAI-compatible model server you run yourself. |
