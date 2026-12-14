@@ -43,7 +43,7 @@ jobs:
         run: python scripts/package_release.py --output dist --expect-target ${{ matrix.target }}
       - name: Start the extracted package and verify both consoles
         run: python tests/release_package.py dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: flywheel-${{ matrix.target }}
           path: dist/*
