@@ -51,6 +51,24 @@ class SubscriptionTests(unittest.TestCase):
         self.assertEqual(local["base_url"],"subscription://chatgpt")
         self.assertEqual((local["model"], local["network"]), ("chosen","none"))
 
+    def test_transport_honors_the_subscriptions_directory_override(self):
+        from runner.subscription_transport import connection
+        with tempfile.TemporaryDirectory() as tmp:
+            home, root = Path(tmp) / "home", Path(tmp) / "custom"
+            for base, port in ((home / ".flywheel-subscriptions", 1111), (root, 2222)):
+                folder = base / "accounts" / "a1"
+                folder.mkdir(parents=True)
+                for d in (base, base / "accounts", folder):
+                    d.chmod(0o700)
+                record = folder / "chatgpt.json"
+                record.write_text(json.dumps({"port": port, "token": "a" * 64}))
+                record.chmod(0o600)
+            with patch.dict(os.environ, {"HOME": str(home)}):
+                os.environ.pop("FLYWHEEL_SUBSCRIPTIONS_DIR", None)
+                self.assertEqual(connection("chatgpt", "a1")["port"], 1111)
+                os.environ["FLYWHEEL_SUBSCRIPTIONS_DIR"] = str(root)
+                self.assertEqual(connection("chatgpt", "a1")["port"], 2222)
+
     def test_only_the_owners_live_local_lease_can_spend(self):
         db = self.home / "hub.sqlite"
         run = dict(owner="developer",target="local/developer",status="running",attempt=1,

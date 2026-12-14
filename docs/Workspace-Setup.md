@@ -1,5 +1,24 @@
 # Set up Hermes and work intake
 
+## Set up from one command
+
+`python3 scripts/setup.py --repo owner/repository --github-token "$GITHUB_TOKEN"` does every step on this page: it pins the checkout commit, connects a ChatGPT plan or a model server, downloads the Hermes image, creates the model network, connects GitHub draft publishing, and enables a GitHub work source for issues labelled `flywheel-ready`. It prints the console links when the console is up. If a step cannot finish it stops with one sentence naming the fix, and running it again skips the steps that are done.
+
+| Option | What it does |
+| --- | --- |
+| `--repo owner/repository` | Clones the repository into `~/flywheel-projects` and pins the clone. `--checkout PATH` uses a folder you already cloned instead. |
+| `--check` | Lists the steps and the values it would use, and changes nothing. |
+| `--model chatgpt --account NAME` | Connects a ChatGPT plan through a printed sign-in link. `NAME` is a short account label. |
+| `--model copilot` | Connects a GitHub Copilot seat. If the token cannot sign in to Copilot, the script prints a GitHub device code and waits for the approval. |
+| `--copilot-model NAME` | Pins the Copilot model, matched without regard to case. Omit it to use whatever Copilot picks with no model argument. |
+| `--list-models` | Prints the models this Copilot account offers, as Copilot reports them, then stops. |
+| `--model endpoint --endpoint-url URL --api-key KEY` | Uses an OpenAI-compatible model server you run yourself. |
+| `--no-publish` | Configures the Hermes worker only, with no GitHub publishing or intake. |
+| `--configure-only` | Writes the settings and stops instead of starting the console. |
+| `--label NAME`, `--reviewer USER` | The issue label that starts a run, and the reviewer who decides it. Default `flywheel-ready` and `reviewer`. |
+
+The sections below describe the same steps in the console, for a workspace you set up by hand or want to change later.
+
 Start Flywheel with `./run.sh` on macOS or Linux, or `run.cmd` on Windows. Open the **Local developer** sign-in link printed by the launcher and choose **Setup**.
 
 Choose **Hermes** to let Flywheel work on a local project. Choose **Work intake** to bring in issues from GitHub or stories from Jira. You can set up either one first. The screenshots use an example project named `acme/storefront`.

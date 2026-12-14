@@ -1,0 +1,30 @@
+{
+  "harnesses": [
+    "hermes",
+    "mini-swe-agent",
+    "pi",
+    "opencode",
+    "freehand",
+    "goose",
+    "pi@acp",
+    "opencode@acp",
+    "goose@acp",
+    "hermes@acp"
+  ],
+  "model": "REPLACE-WITH-MODEL-ID",
+  "subscription": {
+    "provider": "chatgpt",
+    "owner": "REPLACE_WITH_LOCAL_FLYWHEEL_OWNER",
+    "accounts": ["a1", "a2", "a3", "a4"]
+  },
+  "verifier_image": "flywheel-bench-verifier:local",
+  "images": {
+    "hermes": "REPLACE_WITH_YOUR_HERMES_IMAGE",
+    "mini-swe-agent": "flywheel-mini-swe-agent:2.4.6",
+    "pi": "flywheel-pi:local",
+    "opencode": "flywheel-opencode:local",
+    "freehand": "flywheel-freehand:local",
+    "goose": "flywheel-goose:local"
+  },
+  "repeats": 1
+}

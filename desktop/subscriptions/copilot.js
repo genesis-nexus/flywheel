@@ -1,6 +1,7 @@
 const {messageText} = require('./bridge');
+const {desktopProbeDir, probeEnabled, recordNames} = require('./chatgpt');
 
-function copilotComplete(vscode, model) {
+function copilotComplete(vscode, model, probeDir) {
   const {LanguageModelChatMessage: Msg, LanguageModelTextPart: Text,
     LanguageModelToolCallPart: Call, LanguageModelToolResultPart: Result} = vscode;
   return async (body, signal) => {
@@ -25,6 +26,12 @@ function copilotComplete(vscode, model) {
         name:f.name, description:f.description || f.name, inputSchema:f.parameters || {type:'object'}
       }));
       const response = await model.sendRequest(messages, tools.length ? {tools} : {}, cancel.token);
+      if (probeEnabled()) {
+        try {
+          await recordNames(probeDir || desktopProbeDir(), 'copilot', () =>
+            Object.getOwnPropertyNames(response).filter(name => name !== 'stream' && name !== 'text'));
+        } catch { /* Diagnostics must not interfere with the response stream. */ }
+      }
       const calls = [];
       let content = '';
       for await (const part of response.stream) {

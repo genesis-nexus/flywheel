@@ -1,6 +1,6 @@
 # Offline repository build fixture
 
-Run `python3 tests/build_fixture.py` with Python 3.9+ and Git. The fixture uses only local files, the Python standard library and Git. To create a reusable disposable checkout, run the following command from the project root with an empty or new directory.
+Run `python3 tests/build_fixture.py` with Python 3.12 and Git. The fixture uses only local files, the Python standard library and Git. To create a reusable disposable checkout, run the following command from the project root with an empty or new directory.
 
 ```sh
 python3 tests/fixtures/repository-builds/fixture.py /tmp/calendar-fixture

@@ -1,6 +1,6 @@
 # Work intake setup
 
-The development launcher serves both consoles and starts one scheduler for the hub. Python 3.9+ and the existing Rust toolchain or a compatible Flywheel binary are required. Intake persists in the hub SQLite database. Use one launcher per database.
+The development launcher serves both consoles and starts one scheduler for the hub. Python 3.12 and the existing Rust toolchain or a compatible Flywheel binary are required. Intake persists in the hub SQLite database. Use one launcher per database.
 
 For a first connection, follow the [illustrated Hermes and work intake setup guide](Workspace-Setup.md).
 
@@ -29,7 +29,7 @@ python3 scripts/dev.py --intake-connections ./connections.json
 | --- | --- |
 | Jira Cloud | Supply the site, allowlisted project keys, account email and API token. Include the cloud ID for a scoped API token. Enter a JQL condition such as `issuetype = Story`, the actual ready status, and the acceptance-criteria field ID. Flywheel observes other statuses in the selected collection so a later transition can trigger a build. |
 | QMetry in Jira Cloud | Configure the regional QMetry site and an Open API key. Define a named collection for each read operation, such as cases within a project or executions within a cycle. Verify its search path, method, project/cycle parameters, pagination, result list and field paths against your tenant's Open API response. The example mapping is illustrative. Set the ready value to the exact mapped status. Use a unique execution ID for an execution collection and include cycle, failure, steps or expected results in its evidence mapping. |
-| GitHub Issues | Choose a repository from a connection with Issues read access. Select a ready label or leave blank for all open issues. Pull requests are excluded. |
+| GitHub Issues | Choose a repository from a connection with Issues read access. A blank ready label brings every open issue into intake for review or launch. To limit intake to labeled issues, select a ready label. Pull requests are excluded. |
 | Dependabot and code scanning | Grant the token or App read access to the corresponding alert type. Select the repository, severity and optional ecosystem for Dependabot or ref, tool and rule for code scanning. Alerts retain their typed IDs and evidence. |
 | GitHub Projects | Allowlist the ProjectV2 node ID and use a token that can read the board and its underlying issues. Select its status field and ready option. Enter additional text, numeric, date, single-select or iteration fields by name. Board drafts enter review. |
 
@@ -42,6 +42,18 @@ Under **Advanced settings**, choose a polling interval or a daily time and IANA 
 Each source pins a template ID and a logical workflow family. To promote a new template, pause the old source and enable a new one with the same family. Automatic launch uniqueness spans sources within the same owner and family. Issues and Projects share issue node IDs. On-change mode fingerprints mapped build inputs. SQLite stores the accepted snapshot before dispatch and records the resulting run ID within the Rust hub's insert transaction. An ambiguous response can be retried using the same receipt. The normal runner enforces the template and owner budgets.
 
 Each poll reconciles a bounded collection. A failed page leaves the previous observations intact. Pull errors record the latest error and next retry. Narrow large collections before enabling them. QMetry profiles support page and size field names, initial value, stride, page size, total field and dot-separated response field mappings. Supply a separately scoped profile for each connection audience.
+
+### Stop everything at once
+
+Create `.flywheel/PAUSE` at the root of the Flywheel checkout, or start the intake launcher with `FLYWHEEL_PAUSE=1`. Either switch blocks new intake dispatch across all sources. It does not cancel running runs or stop the poller from recording items from enabled sources. Unlike the **Pause** button on a source, which disables that source and stops its scheduled polling, the global pause leaves source settings unchanged. To resume dispatch, remove `.flywheel/PAUSE` if it exists and, if the launcher was started with `FLYWHEEL_PAUSE=1`, unset the variable (or set it to `0`) and restart the launcher. If both switches are active, clear both; sources paused individually still need **Resume**.
+
+## Retrying a failed or blocked issue
+
+Once GitHub Issue-to-PR intake has launched a run, editing the issue body or removing and re-adding `flywheel-ready` won’t start another run for the same issue number. [`Intake.pull()`](../intake/service.py#L171) passes observations to [`observe()`](../intake/store.py#L153), which matches them by source and a key built from the repository ID, item kind and issue number. [`Intake.create()`](../intake/service.py#L73) disables rebuild-on-change for Issue-to-PR, so a body edit doesn’t create a new build revision.
+
+To start a new run, open a fresh issue in the same repository, link to the original, and apply the ready label. A Hermes patch over 24,000 bytes can leave the run `blocked`; if it does, split the brief into smaller issues and label each when it’s ready.
+
+Use **Retry launch** only if dispatch failed before a run was created. [`Intake.action()`](../intake/service.py#L330) clears the dispatch error only when there’s no run ID; it doesn’t rerun a failed build.
 
 ## Verification
 

@@ -1,6 +1,12 @@
-"""Start a persistent development workspace with separate UI and runtime processes. Python 3.9+, standard library."""
+"""Start a persistent development workspace with separate UI and runtime processes. Python 3.12+, standard library."""
+
+import sys
+
+if sys.version_info < (3, 12):
+    sys.exit("Flywheel needs Python 3.12 or newer. On macOS, run: brew install python")
 
 import argparse
+import errno
 import hashlib
 from contextlib import contextmanager
 import json
@@ -199,6 +205,14 @@ def launch(args, parser):
             / "debug"
             / ("flywheel.exe" if os.name == "nt" else "flywheel")
         ).resolve()
+    if not binary.is_file():
+        raise SystemExit(f"Flywheel cannot find the engine at {binary}.")
+    if not os.access(binary, os.X_OK):
+        raise SystemExit(
+            f"Flywheel cannot start {binary.name}: the file is not executable. "
+            f"If macOS blocked the download, run: xattr -dr com.apple.quarantine . "
+            f"and start again. See the macOS table in README.md."
+        )
     STATE.mkdir(mode=0o700,parents=True,exist_ok=True)
     keys = STATE / "dev-credentials.json"
     if not keys.exists():
@@ -272,12 +286,17 @@ def launch(args, parser):
             print("Saved Hermes worker setup needs attention. Open Configure worker in the local console.", file=sys.stderr)
             coding_profile = None
     if coding_profile:
+        from runner.hermes_coding import adapter_timeout
         registry["hermes-coding"] = {
             "type": "hermes_coding", "charge_cents": 10,
             "endpoint": f"http://127.0.0.1:{args.adapter_port}/hermes-coding",
             "key_env": "FLYWHEEL_SHIM_TOKEN",
+            "timeout_seconds": adapter_timeout(coding_profile),
         }
-        registry["hermes-pr-review"] = dict(registry["hermes-coding"],type="http",
+        # The review entry is an Http adapter: the coding timeout belongs to hermes-coding only.
+        registry["hermes-pr-review"] = {k: v for k, v in registry["hermes-coding"].items()
+                                        if k != "timeout_seconds"}
+        registry["hermes-pr-review"].update(type="http",
             endpoint=f"http://127.0.0.1:{args.adapter_port}/hermes-pr-review")
         shim_routes.extend(["hermes-coding","hermes-pr-review"])
     if args.with_browser:
@@ -358,8 +377,31 @@ def launch(args, parser):
     servers = []
     stop = threading.Event()
 
+    def wait_ready(origin):
+        for _ in range(50):
+            if any(proc.poll() is not None for proc in procs):
+                raise SystemExit("A service exited during startup. Check the log and port settings.")
+            try:
+                with urlopen(origin + "/mode", timeout=1) as response:
+                    response.read()
+                return
+            except OSError:
+                time.sleep(0.1)
+        raise SystemExit("Service readiness timed out.")
+
     def start(command, **env):
-        procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
+        try:
+            procs.append(subprocess.Popen(command, cwd=ROOT, env={**common, **env}))
+        except OSError as error:
+            reason = error.strerror or str(error)
+            if command[0] == str(binary):
+                raise SystemExit(
+                    f"Flywheel cannot run {binary.name}: {reason}. "
+                    "The bundled engine may be built for another platform or blocked by the operating system; "
+                    "use the archive for this machine (macos-arm64 for Apple silicon, macos-x64 for Intel Macs) "
+                    "and see the macOS table in README.md."
+                ) from None
+            raise SystemExit(f"Flywheel cannot start {command[0]}: {reason}.") from None
 
     from memory import metrics
     metrics_db = metrics.workspace_journal(STATE/"hub.sqlite")
@@ -434,6 +476,7 @@ def launch(args, parser):
             FLYWHEEL_BIND=f"127.0.0.1:{local_backend}",
             FLYWHEEL_CENTRAL_URL=internal,
         )
+        wait_ready(internal)  # runtimes poll the hub; starting them first prints queue errors
         worker_tokens = [u[k] for u in users for k in ("worker_token", "central_token") if u.get(k)]
         for worker_token in worker_tokens:
             start([str(binary), "runtime"], **runtime_env,
@@ -441,26 +484,23 @@ def launch(args, parser):
                   FLYWHEEL_WORKER_TOKEN=worker_token,
                   FLYWHEEL_LOCAL_ADAPTERS=str(STATE / "local-adapters.json"))
         for origin in [internal, f"http://127.0.0.1:{local_backend}"]:
-            for _ in range(50):
-                if any(proc.poll() is not None for proc in procs):
-                    raise SystemExit(
-                        "A service exited during startup. Check the log and port settings."
-                    )
-                try:
-                    with urlopen(origin + "/mode", timeout=1) as response:
-                        response.read()
-                    break
-                except OSError:
-                    time.sleep(0.1)
-            else:
-                raise SystemExit("Service readiness timed out.")
+            wait_ready(origin)
         intake = Intake(STATE/"hub.sqlite", {"users":users}, profiles, internal,
                        issue_repository=coding.publisher.cfg["repository"] if coding.publisher else None,
                        connection_file=None if deployment else STATE/"intake-credentials.json")
         for port,backend in [(args.hub_port,hub_backend),(args.local_port,local_backend)]:
-            servers.append(gateway(port,backend,intake,coding,identity,organization,
-                                   metrics_db=metrics_db,memory_service=hub_memory,
-                                   local_worker_setup=editable_worker and port==args.local_port))
+            try:
+                servers.append(gateway(port,backend,intake,coding,identity,organization,
+                                       metrics_db=metrics_db,memory_service=hub_memory,
+                                       local_worker_setup=editable_worker and port==args.local_port))
+            except OSError as error:
+                if error.errno != errno.EADDRINUSE:
+                    raise
+                raise SystemExit(
+                    f"Port {port} is already in use, so the console cannot start. "
+                    "Another Flywheel may still be running: stop it, or pick free ports "
+                    "with --hub-port and --local-port."
+                ) from None
         threading.Thread(target=intake.scheduler,args=(stop,),daemon=True).start()
         if deployment and deployment.get("auto_reviewer"):
             from enterprise.autopublish import run as publish_verified

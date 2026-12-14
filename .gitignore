@@ -1,8 +1,49 @@
+# Rust
 /target/
+**/*.rs.bk
+
+# Flywheel local state: run history, credentials, installed extensions
 /.flywheel/
+.flywheel-subscriptions/
+
+# Python
 __pycache__/
-*.pyc
-.env
-/desktop/copilot-cli/node_modules/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Node
+node_modules/
+npm-debug.log*
+desktop/copilot-cli/node_modules/
+
+# Build output and packages
 /dist/
+*.tar.gz
+*.zip
+*.sha256
+
+# Local configuration and secrets
+.env
+.env.*
+*.pem
+*.key
+*.p12
+
+# Logs and local databases
+*.log
+*.sqlite
+*.sqlite3
+*.db
+
+# Editors and OS
 .DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

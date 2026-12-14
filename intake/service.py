@@ -2,6 +2,7 @@
 import base64
 import hmac
 import json
+import logging
 import re
 import os
 import threading
@@ -16,8 +17,40 @@ from .connections import local_profile
 from .github_repositories import REPOSITORY
 from .files import extract
 from .providers import collect, digest, item, RemoteError
-from .board import cards
+from .board import RUN_STAGE, cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
+
+
+PAUSE_FILE = Path(__file__).resolve().parents[1] / ".flywheel" / "PAUSE"
+logger = logging.getLogger(__name__)
+
+
+def observe_source(c, source, rows, *, upload=False):
+    """Record observations and admit eligible work in the same write transaction."""
+    observe(c, source, rows, upload=upload)
+    spec = json.loads(source["spec"])
+    remaining = spec["cap"]
+    issue_recipe = spec.get("recipe") == "issue-to-pr"
+    if issue_recipe:
+        statuses = c.execute("""SELECT d.run, r.status FROM intake_dispatch d
+            JOIN intake_items i ON i.id=d.item
+            LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
+            WHERE i.source=?""", (source["id"],))
+        # Reuse the board's run-to-lane mapping. Pending receipts reserve slots too.
+        in_flight = sum(run is None or RUN_STAGE.get(status, ("blocked",))[0] not in ("done", "blocked")
+                        for run, status in statuses)
+        remaining = min(remaining, spec.get("max_in_flight", 1) - in_flight)
+    if remaining <= 0:
+        return
+    # GitHub issue numbers order creation, regardless of the provider's response order.
+    queued = c.execute("""SELECT * FROM intake_items WHERE source=? AND state='queued'
+        ORDER BY CASE WHEN ? THEN json_extract(snapshot,'$.evidence.issue_number') END, rowid""",
+        (source["id"], issue_recipe)).fetchall()
+    for row in queued:
+        if admit(c, source, row, brief(spec, json.loads(row["snapshot"])), "automatic", automatic=True):
+            remaining -= 1
+            if remaining == 0:
+                break
 
 
 class Intake:
@@ -76,12 +109,18 @@ class Intake:
             label = s.get("ready", "flywheel-ready")
             if not isinstance(label, str) or not 1 <= len(label.strip()) <= 50:
                 raise ValueError("Choose a ready label of 1 to 50 characters")
+            default_cap = 1
+            if not review_recipe:
+                limit = s.get("max_in_flight", 1)
+                if type(limit) is not int or limit < 1:
+                    raise ValueError("Use a positive integer for the in-flight limit")
+                default_cap = min(500, limit)
             s = {**s, "kind":"pulls" if review_recipe else "issues",
                  "template":"hermes-pr-review" if review_recipe else "hermes-coding",
                  "family":"github-pr-review" if review_recipe else "github-issue-to-pr",
                  "repository":self.issue_repository, "selector":self.issue_repository, "ready":label.strip(),
                  "target":s.get("target","central"), "on_change":False,
-                 "cap":s.get("cap",1), "automatic":s.get("automatic",True)}
+                 "cap":s.get("cap",default_cap), "automatic":s.get("automatic",True)}
         required = ("kind","template","reviewer","target","repository")
         if any(not isinstance(s.get(k),str) or not s[k].strip() for k in required):
             raise ValueError("Choose a source, workflow, reviewer, runner and repository")
@@ -91,6 +130,8 @@ class Intake:
             s.setdefault(k,"")
         if issue_recipe:
             s["recipe"] = "pr-review" if review_recipe else "issue-to-pr"
+            if not review_recipe:
+                s["max_in_flight"] = limit
         s["family"] = s["family"] or s["template"]
         s["minutes"] = int(s.get("minutes",15))
         s["cap"] = int(s.get("cap",10))
@@ -136,7 +177,7 @@ class Intake:
             if s["kind"] != "upload" and s["connection"] in self.local_profiles and self.connection(src, c) != profile:
                 raise ValueError("The connection changed. Preview the source again.")
             c.execute("INSERT INTO intake_sources(id,owner,spec) VALUES(?,?,?)",(id_,owner,src["spec"]))
-            observe(c,src,rows)
+            observe_source(c,src,rows)
         return {"id":id_}
 
     def source(self,c,owner,id_):
@@ -175,7 +216,7 @@ class Intake:
             try:
                 rows = collect(self.connection(src),json.loads(src["spec"]))
                 with db(self.path) as c:
-                    observe(c,src,rows)
+                    observe_source(c,src,rows)
                     if wake:
                         c.execute("DELETE FROM intake_issue_wakes WHERE source=? AND delivery=?", (id_,wake[0]))
             except Exception as e:
@@ -205,6 +246,9 @@ class Intake:
             for d in pending:
                 if not d["enabled"]:
                     continue
+                if os.environ.get("FLYWHEEL_PAUSE") == "1" or PAUSE_FILE.exists():
+                    logger.warning("Intake dispatch paused; skipping new launches")
+                    return
                 try:
                     s = json.loads(d["spec"])
                     u = next(x for x in self.users if x["id"]==d["owner"] and x["role"] in ("editor","admin"))
@@ -339,7 +383,7 @@ class Intake:
                 if not src["enabled"]:
                     raise ValueError("This source is paused")
                 c.execute("INSERT OR IGNORE INTO intake_files VALUES(?,?,?,?)",(owner,h,name,raw))
-                observe(c,src,rows,upload=True)
+                observe_source(c,src,rows,upload=True)
             return {"candidates":len(rows)}
         with self.lock, db(self.path) as c:
             src = self.source(c,owner,data["source"])
@@ -394,7 +438,7 @@ class Intake:
                                            "title":o["title"],"body":o["body"],"evidence":o["evidence"]} for o in originals]}
                     drafts.append(item("composition:"+composition_key,part.splitlines()[0][:160],part,True,
                                        "Reviewed upload selection",composition_key,evidence))
-                observe(c,src,drafts,upload=True)
+                observe_source(c,src,drafts,upload=True)
             elif action=="retry":
                 c.execute("""UPDATE intake_dispatch SET error='' WHERE id=? AND owner=? AND run IS NULL
                 AND item IN (SELECT id FROM intake_items WHERE source=?)""",(data["id"],owner,src["id"]))

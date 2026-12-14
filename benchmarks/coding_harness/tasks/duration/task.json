@@ -1,0 +1,5 @@
+{
+  "id": "duration",
+  "title": "Implement parse_duration",
+  "instruction": "Implement parse_duration(text) in duration.py. It returns a whole number of seconds. Accept parts made of an integer and a unit: d (86400 seconds), h, m, s, for example \"1h30m\" -> 5400, \"2d\" -> 172800, \"1h 15m 10s\" -> 4510. Units are case-insensitive, parts may be separated by whitespace, and each unit may appear at most once. A string of only digits (\"90\") means seconds. Surrounding whitespace is ignored. Raise ValueError for an empty string, an unknown unit, a repeated unit, a number with no unit followed by more text (\"5 m\" is fine, \"5x\" is not), or any other malformed input. Standard library only."
+}

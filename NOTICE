@@ -1,0 +1,15 @@
+Flywheel
+Copyright (c) 2026 Achintha Reemal
+
+This product includes a design derived from google-research/harness2
+(https://github.com/google-research/harness2), Copyright 2026 Google LLC, licensed under the
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+
+The per-repository lesson library in runner/lessons.py follows the shape of harness2's
+core/library.py (one INDEX.md per scope, regenerated from disk; one directory per entry holding
+the adopted change and an EXPERIENCE.md), core/selection.py (canonical sort then a seeded shuffle,
+so an anonymous id carries no signal) and core/context.py (tripwires that refuse grader verdicts,
+answer-key paths and evaluation vocabulary before a model sees them).
+
+No harness2 source file is copied verbatim. The admission gate, the caps, the retrieval wiring and
+the per-repository layout are Flywheel's own.

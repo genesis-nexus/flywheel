@@ -4,12 +4,15 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import time
+import unicodedata
 from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -102,7 +105,44 @@ def publisher_profile(path, coding):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*",cfg["base_branch"]):
         raise ValueError("Invalid publication base branch")
     subprocess.run(["git","check-ref-format","refs/heads/"+cfg["base_branch"]],check=True)
+    branch = cfg["base_branch"]
+    revision = coding.get("revision")
+    try:
+        tip = pinned_tip(coding, branch)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        tip = ""
+    if not tip:
+        logging.getLogger(__name__).warning(
+            "Publisher preflight skipped: could not resolve refs/remotes/origin/%s in the coding checkout", branch)
+    elif revision != tip:
+        # A pin that lags the base branch is normal between a merge and the next deploy, so this
+        # warns at load and refuses only when a publication is attempted.
+        cfg["revision_lag"] = dict(revision=revision, tip=tip, base_branch=branch)
+        logging.getLogger(__name__).warning(
+            "Pinned revision %s is behind the tip of %s (%s). Publication will be refused until the coding profile is re-pinned.",
+            revision, branch, tip)
     return cfg
+
+
+def pinned_tip(coding, branch):
+    """Return the checkout's recorded tip for branch, or raise when it cannot be read."""
+    if not coding.get("revision") or not coding.get("checkout"):
+        raise ValueError("coding profile has no revision or checkout")
+    return subprocess.run(["git", "rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch],
+                          cwd=coding["checkout"], capture_output=True, text=True,
+                          check=True, timeout=5).stdout.strip()
+
+
+def check_pin(coding, cfg):
+    """Refuse publication when the pinned revision is no longer the tip of the base branch."""
+    try:
+        tip = pinned_tip(coding, cfg["base_branch"])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return
+    revision = coding.get("revision")
+    if tip and revision and revision != tip:
+        raise Conflict(f"Pinned revision {revision} is not the tip of {cfg['base_branch']} ({tip}). "
+                       "Re-pin the coding profile and run and review a fresh candidate.")
 
 
 def app_credentials(body, saved):
@@ -210,9 +250,12 @@ def candidate_objects(checkout, candidate):
         target = git(tmp,"write-tree").decode().strip()
         raw = git(tmp,"diff","--cached","--no-renames","--no-abbrev","--raw","-z",original,"--").split(b"\x00")
         changes = []
+        # Summarize the verified tree without copying patch text or filenames into the PR body.
+        summary = dict(added=0, modified=0, deleted=0)
         for header, name in zip(raw[0:-1:2],raw[1::2]):
             oldmode, mode, old, oid, status = header.decode().split()
             name = name.decode()
+            summary[{"A": "added", "D": "deleted"}.get(status, "modified")] += 1
             if status=="D":
                 changes.append((name,oldmode[1:],None,None))
             else:
@@ -221,19 +264,109 @@ def candidate_objects(checkout, candidate):
                 changes.append((name,mode,oid,git(tmp,"cat-file","blob",oid)))
         if not changes:
             raise Conflict("Approved patch contains no changes")
-        return original,target,changes
+        return original, target, changes, summary
 
 
-def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
+USAGE_FIELDS = (("input", "Input tokens"), ("output", "Output tokens"),
+                ("total", "Total tokens"), ("cached", "Cached tokens"),
+                ("cache_write", "Cache-write tokens"), ("reasoning", "Reasoning tokens"))
+
+
+def reported_usage(conn, rid, attempt):
+    # Telemetry is optional, and usage from a rejected attempt must not be counted.
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hermes_activity'").fetchone():
+        return {}
+    totals = {}
+    for row in conn.execute("SELECT payload FROM hermes_activity WHERE run=? AND attempt=? AND kind='response'",
+                            (rid, attempt)):
+        try:
+            report = json.loads(row[0])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(report, dict):
+            continue
+        for key, _ in USAGE_FIELDS:
+            count = report.get(key)
+            if type(count) is int and count >= 0:
+                totals[key] = totals.get(key, 0) + count
+    return totals
+
+
+def public_name(value):
+    # Only accept identifier-shaped names, not URLs, command lines, or arbitrary text.
+    if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:+-]{0,127}", value) and "://" not in value:
+        if not re.search(r"(?:^|[/.:])(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)", value, re.IGNORECASE):
+            return value
+    return "not recorded"
+
+
+def draft_pr_body(record):
+    """Render only public facts; never interpolate the patch, logs, or raw record."""
+    sections = []
+    if record.get("issue") is not None:
+        sections.append(f"Refs #{record['issue']}")
+    summary = record["patch_summary"]
+    sections.append(f"## What changed\n\nFiles added: {summary['added']}; modified: {summary['modified']}; "
+                    f"deleted: {summary['deleted']}.")
+    if record.get("verification") == "patch":
+        check = "Independent patch check (Git whitespace and conflict markers)"
+    elif record.get("check_name"):
+        check = f"Independent project verifier: {public_name(record['check_name'])}"
+    else:
+        check = "Independent project verifier"
+    sections.extend([
+        f"## Verification\n\n- `tests_passed`: `{str(record['tests_passed']).lower()}`\n- Check: {check}",
+        f"## Run details\n\n- Run id: `{record['id']}`\n- Verified patch SHA-256: `{record['digest']}`\n"
+        f"- Harness: Hermes\n- Model: {public_name(record.get('model'))}",
+    ])
+    wall = record.get("wall_seconds")
+    if type(wall) in (int, float) and 0 <= wall < math.inf:
+        sections[-1] += f"\n- Wall seconds: {wall}"
+    usage = record.get("usage", {})
+    for key, label in USAGE_FIELDS:
+        count = usage.get(key)
+        if type(count) is int and count >= 0:
+            sections[-1] += f"\n- {label}: {count}"
+    return "\n\n".join(sections)
+
+
+def branch_slug(title):
+    """Lowercase ASCII words joined by single hyphens, at most 40 characters."""
+    text = unicodedata.normalize("NFKD", str(title or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")[:40].rstrip("-")
+
+
+def issue_title(c, rid):
+    # The admitted snapshot is fixed for the run, so later issue edits do not move its branch.
+    row = c.execute("SELECT json_extract(snapshot,'$.title') FROM intake_dispatch WHERE run=? AND template='hermes-coding'",
+                    (rid,)).fetchone()
+    return row[0] if row else None
+
+
+def publication_branch(rid, digest, issue=None, title=None):
+    if issue is None:
+        return "flywheel/"+str(uuid.UUID(rid))+"-"+digest[:12]
+    slug = branch_slug(title)
+    return f"flywheel/{int(issue)}-{slug}" if slug else f"flywheel/{int(issue)}"
+
+
+def publication_branches(rid, digest, issue=None, title=None):
+    """Every head name this run can have published under: the current one, then the pre-#75 run-and-digest shape."""
+    current = publication_branch(rid, digest, issue, title)
+    legacy = "flywheel/"+str(uuid.UUID(rid))+"-"+digest[:12]
+    return (current,) if current == legacy else (current, legacy)
+
+
+def open_draft(api, cfg, checkout, candidate, rid, created, record):
     repo = cfg["repository"]
     root = "/repos/"+repo
-    branch = "flywheel/"+str(uuid.UUID(rid))+"-"+candidate["digest"][:12]
+    branch = publication_branch(rid, candidate["digest"], record.get("issue"), record.get("issue_title"))
     base_branch, base = cfg["base_branch"],candidate["base"]
     def get(path):
         return api.request("GET",root+path)
     def post(path,body):
         return api.request("POST",root+path,body)
-    original, target, changes = candidate_objects(checkout,candidate)
+    original, target, changes, summary = candidate_objects(checkout,candidate)
     if get("/git/commits/"+base)["tree"]["sha"] != original:
         raise Conflict("Local and GitHub base trees disagree")
     headpath = "/git/ref/heads/"+branch
@@ -291,10 +424,9 @@ def open_draft(api, cfg, checkout, candidate, rid, created, issue=None):
                 raise
     check_base()
     try:
+        issue = record["issue"]
         title = f"Implement issue #{issue}" if issue else "Flywheel reviewed change "+rid[:8]
-        description = f"Flywheel run {rid}\n\nVerified patch SHA-256: `{candidate['digest']}`"
-        if issue:
-            description = f"Refs #{issue}\n\n" + description
+        description = draft_pr_body(dict(record, patch_summary=summary))
         pr = post("/pulls",dict(title=title,head=branch,base=base_branch,draft=True,body=description))
     except RemoteError as e:
         if e.status!=422:
@@ -312,6 +444,7 @@ class Publisher:
         self.path,self.coding,self.cfg,self.api_factory = path,coding,cfg,api_factory
 
     def publish(self, rid, user, attempt, digest):
+        check_pin(self.coding, self.cfg)
         with db(self.path) as c:
             run = visible(c,rid,user)
             approval = c.execute("SELECT * FROM coding_signoffs WHERE run=?",(rid,)).fetchone()
@@ -343,9 +476,14 @@ class Publisher:
             if intent["number"]:
                 return dict(number=intent["number"],url=intent["url"])
             issue = issue_for_run(c,rid,self.cfg["repository"])
+            record = dict(id=rid, issue=issue, issue_title=issue_title(c,rid) if issue is not None else None,
+                          digest=candidate["digest"], tests_passed=artifact["tests_passed"],
+                          verification=candidate.get("verification"), check_name=candidate.get("check_name"),
+                          model=candidate.get("model"), wall_seconds=candidate.get("wall_seconds"),
+                          usage=reported_usage(c, rid, attempt))
         api = self.api_factory(self.cfg)
         api.authenticate()
-        number,head = open_draft(api,self.cfg,self.coding["checkout"],candidate,rid,intent["created"],issue)
+        number,head = open_draft(api,self.cfg,self.coding["checkout"],candidate,rid,intent["created"],record)
         number=int(number)
         url=f"https://github.com/{self.cfg['repository']}/pull/{number}"
         with db(self.path) as c:
@@ -394,7 +532,13 @@ class Publisher:
             return {"accepted":queued}
         with db(self.path) as c:
             row=c.execute("SELECT run,digest FROM coding_publications WHERE number=? AND repository=?",(pr["number"],self.cfg["repository"].lower())).fetchone()
-            if not row or pr["head"]["ref"]!="flywheel/"+row["run"]+"-"+row["digest"][:12]:
+            if not row:
+                return {"accepted":queued}
+            issue = issue_for_run(c,row["run"],self.cfg["repository"])
+            # A PR published before #75 keeps its run-and-digest head; its deliveries must still be recorded.
+            branches = publication_branches(row["run"],row["digest"],issue,
+                                            issue_title(c,row["run"]) if issue is not None else None)
+            if pr["head"]["ref"] not in branches:
                 return {"accepted":queued}
             c.execute("INSERT OR IGNORE INTO coding_deliveries(id,run,action,head,at) VALUES(?,?,?,?,?)",
                       (key,row["run"],payload["action"],pr["head"]["sha"],int(time.time())))

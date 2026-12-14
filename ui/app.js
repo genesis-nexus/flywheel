@@ -151,6 +151,8 @@ if (formToken) {
   sessionStorage.setItem("fw-token", formToken);
   history.replaceState(null, "", location.pathname + location.search);
 }
+const activeTheme = () =>
+  document.documentElement.dataset.theme === "light" ? "light" : "dark";
 function syncFigures() {
   for (const [el, instance] of figureInstances) {
     if (!el.isConnected) {
@@ -164,7 +166,7 @@ function syncFigures() {
     const mount = figures[el.dataset.figure];
     if (mount) {
       const instance = mount(el, {
-        theme: "dark",
+        theme: activeTheme(),
         intensity: 0.6,
         play: playAllowed && el.dataset.play === "true",
       });
@@ -179,6 +181,10 @@ function updateMotion() {
     });
 }
 reduced.addEventListener("change", updateMotion);
+new MutationObserver(() => {
+  for (const instance of figureInstances.values())
+    instance.update({ theme: activeTheme() });
+}).observe(document.documentElement, { attributeFilter: ["data-theme"] });
 document.addEventListener("visibilitychange", updateMotion);
 function notice(msg) {
   $("#notice").textContent = msg;

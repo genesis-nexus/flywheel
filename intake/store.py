@@ -96,11 +96,29 @@ def next_due(spec, now):
     return int((t if t>local else t+timedelta(days=1)).timestamp())
 
 
+WORKING_RULES = (
+    "Working rules: do not run tests, suites, builds or repo imports inside the container - read, "
+    "edit, exit; the reviewer runs tests outside. Verify the premise against the current base first. "
+    "An empty diff is a failed run: if you conclude the work is already done, do not exit quietly, "
+    "put that conclusion and the evidence for it in your final message. Before finishing, measure "
+    "the final patch with `git diff --cached | wc -c` and trim until it is under 24,000 bytes. "
+    "If the whole change cannot fit, submit the smallest complete part that does and say in the PR "
+    "body which part you left out and why."
+)
+
+
+def _with_working_rules(text):
+    return text if WORKING_RULES in text else text + "\n\n" + WORKING_RULES
+
+
 def brief(s, r):
     evidence = {k:v for k,v in r["evidence"].items() if k not in ("regions","file_id","inputs","files")}
-    return (f'{r["title"]}\n\n{r["body"]}\n\nRepository: {s["repository"]}\n'
-            f'Source: {r["link"] or r["key"]}\nRevision: {r["revision"]}\n'
-            + json.dumps(evidence,ensure_ascii=False))
+    text = (
+        f'{r["title"]}\n\n{r["body"]}\n\nRepository: {s["repository"]}\n'
+        f'Source: {r["link"] or r["key"]}\nRevision: {r["revision"]}\n'
+        + json.dumps(evidence,ensure_ascii=False)
+    )
+    return _with_working_rules(text)
 
 
 def issue_for_run(c, run_id, repository):
@@ -132,8 +150,10 @@ def admit(c, source, row, text, actor, *, automatic=False):
             return False
         raise ValueError("Release the task hold before launching")
     request = str(uuid.uuid4())
-    full = text.strip()+"\n\nBuild repository: "+spec["repository"]+"\nIntake receipt: "+request
-    if not text.strip() or len(full.encode())>8000:
+    text = text.strip()
+    # Manually edited briefs do not necessarily come from brief().
+    full = _with_working_rules(text)+"\n\nBuild repository: "+spec["repository"]+"\nIntake receipt: "+request
+    if not text or len(full.encode())>8000:
         raise ValueError("Scope the brief to fit 8,000 bytes including its receipt")
     existing = c.execute("SELECT id FROM intake_dispatch WHERE owner=? AND family=? AND canonical=? AND version=?",key).fetchone()
     if existing:
@@ -151,6 +171,7 @@ def admit(c, source, row, text, actor, *, automatic=False):
 
 
 def observe(c, source, records, upload=False, now=None):
+    """Refresh source observations; the service admits queued items afterward."""
     now = int(time.time()) if now is None else now
     spec = json.loads(source["spec"])
     seen = set()
@@ -176,12 +197,5 @@ def observe(c, source, records, upload=False, now=None):
         for old in c.execute("SELECT id,canonical FROM intake_items WHERE source=?",(source["id"],)).fetchall():
             if old["canonical"] not in seen:
                 c.execute("UPDATE intake_items SET state='out of scope' WHERE id=?",(old["id"],))
-    count = 0
-    for row in c.execute("SELECT * FROM intake_items WHERE source=? AND state='queued' ORDER BY rowid",
-                         (source["id"],)).fetchall():
-        if admit(c,source,row,brief(spec,json.loads(row["snapshot"])),"automatic",automatic=True):
-            count += 1
-            if count >= spec["cap"]:
-                break
     c.execute("UPDATE intake_sources SET initialized=1,last_ok=?,due=?,error='',failures=0 WHERE id=?",
               (now,next_due(spec,now),source["id"]))

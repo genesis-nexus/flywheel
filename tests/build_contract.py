@@ -1,4 +1,4 @@
-"""Offline conformance vectors for flywheel.build.v1. Run directly with Python 3.9+."""
+"""Offline conformance vectors for flywheel.build.v1. Run directly with Python 3.12+."""
 
 import hashlib
 import json

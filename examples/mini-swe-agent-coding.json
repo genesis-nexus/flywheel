@@ -1,0 +1,14 @@
+{
+  "agent": "mini-swe-agent",
+  "repository": "acme/widgets",
+  "checkout": "/srv/flywheel/widgets",
+  "revision": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "hermes_image": "flywheel-mini-swe-agent:2.4.6",
+  "verifier_image": "widgets-verifier:local",
+  "network": "flywheel-model",
+  "model": "your-model-id",
+  "base_url": "http://model:8000/v1",
+  "key_env": "MODEL_API_KEY",
+  "check": "/opt/checks/acceptance",
+  "mini": {"step_limit": 50, "cost_limit": 0.5, "wall_time_limit_seconds": 540, "command_timeout": 60}
+}

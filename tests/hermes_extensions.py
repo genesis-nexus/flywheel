@@ -80,6 +80,13 @@ class Extensions(unittest.TestCase):
         with db(self.path) as c:
             c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)",("run-one","dev","rev","central","running",int(time.time()),0,json.dumps(run)))
 
+    def test_file_only_profile_still_loads_observer(self):
+        self.start()
+        with execution_context(self.path, self.job, {"toolsets": "file"}) as profile:
+            self.assertEqual(profile["toolsets"], "file")
+            config = json.loads((Path(profile["bundle"]) / "config.yaml").read_text())
+            self.assertEqual(config["plugins"]["enabled"], ["flywheel-observer"])
+
     def test_three_packages_pin_once_across_edits_and_restarts(self):
         skill=self.select(self.spec)
         self.select(dict(self.spec,kind="mcp",entry="server.py"),self.admin)
@@ -170,6 +177,10 @@ for _ in range(2):
     callbacks['on_skill_lifecycle'](action='loaded',skill_name='review',session_id='s',use_count=1)
 callbacks['pre_auxiliary_call'](api_request_id='aux',model='model-b',approx_input_tokens=10)
 callbacks['post_auxiliary_call'](api_request_id='aux',model='model-b',usage=None)
+import json
+for account in ('acct-1','bad account;DROP'):
+    sys.stderr.write('FW_EVENT '+json.dumps({'id':'%032x'%len(account),'kind':'subscription','name':'claude',
+        'account':account,'status':'error','http_status':429})+'\\n')
 sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
 """
         with telemetry_stream({"activity":(self.path,self.job)}) as err:
@@ -197,6 +208,10 @@ sys.stderr.write('unfiltered SECRET\\\\n'+'X'*5000+'\\\\n')
         self.assertEqual([e["call"] for e in after["timeline"] if e["kind"].startswith("tool_")],[1,1])
         self.assertTrue(all(e["step"]==0 for e in after["timeline"]))
         self.assertNotIn("PRIVATE",json.dumps(after))
+        subs=[e for e in after["timeline"] if e["kind"]=="subscription"]
+        self.assertEqual([(e["name"],e.get("account"),e["http_status"]) for e in subs],
+                         [("claude","acct-1",429),("claude",None,429)])
+        self.assertNotIn("account",subs[1])
         self.assertTrue(after["observed"])
         with self.assertRaises(PermissionError):
             activity(self.path,"run-one",self.admin)

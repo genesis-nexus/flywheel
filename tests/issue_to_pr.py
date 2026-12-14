@@ -24,7 +24,7 @@ from intake.service import Intake
 from intake.store import db, issue_for_run
 from runner.console_service import CodingConsole
 from runner import sessions
-from runner.publisher import Publisher
+from runner.publisher import Publisher, branch_slug, publication_branch, publication_branches
 from smoke import api, port, wait
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -204,7 +204,8 @@ class IssueWorkflow(unittest.TestCase):
         self.console.publisher.coding = {"checkout":str(repo)}
         self.console.publisher.api_factory = lambda _: self.remote
         self.candidate = dict(repository=REPO,base=base,passed=True,output="value check passed",exit_code=0,
-                              patch=patch_bytes.decode(),digest=hashlib.sha256(patch_bytes).hexdigest())
+                              patch=patch_bytes.decode(),digest=hashlib.sha256(patch_bytes).hexdigest(),
+                              check_name="value-check",model="fixture-model",wall_seconds=1.25)
 
     def evidence(self,job):
         session = sessions.WorkerSession.for_job(self.path,job,"main",REPO)
@@ -240,6 +241,15 @@ class IssueWorkflow(unittest.TestCase):
         with db(self.path) as c:
             c.execute("UPDATE runs SET status='completed',snapshot=? WHERE id=?",(json.dumps(run),rid))
             c.execute("INSERT INTO coding_signoffs VALUES(?,?,?,?,?)",(rid,1,0,artifact["verification_id"],"reviewer"))
+            c.executemany("INSERT INTO hermes_activity VALUES(?,?,?,?,?,?,?)", [
+                (rid, 0, "agent", "old", "response", 0, '{"input":999}'),
+                (rid, 1, "agent", "current", "request", 1, '{"estimate":300}'),
+                (rid, 1, "agent", "current", "response", 2, '{"input":30,"output":5}'),
+                (rid, 1, "agent", "followup", "response", 3, '{"input":10,"output":0}'),
+                (rid, 1, "agent", "bad", "response", 4, "not json"),
+                (rid, 1, "agent", "null", "response", 5, "null"),
+                (rid, 1, "agent", "list", "response", 6, "[1]"),
+            ])
             c.execute("""INSERT INTO outcomes(run_id,ordinal,repository,label,workflow,step,attempt,produced_at)
                          VALUES(?,0,?,'patch','Hermes coding','Implement',1,1)""",(rid,REPO))
         self.remote.lose_response = True
@@ -247,10 +257,83 @@ class IssueWorkflow(unittest.TestCase):
             api(self.origin,path,self.users[1]["token"],payload,502)
             result = api(self.origin,path,self.users[1]["token"],payload)
             posted = next(call.args[2] for call in requests.call_args_list if call.args[:2]==("POST","/repos/"+REPO+"/pulls"))
-            self.assertIn("Refs #42",posted["body"])
+            self.assertIs(posted["draft"], True)
+            self.assertTrue(posted["body"].startswith("Refs #42\n\n"))
+            self.assertIn("Files added: 0; modified: 1; deleted: 0.", posted["body"])
+            self.assertIn("- `tests_passed`: `true`", posted["body"])
+            self.assertIn(f"Verified patch SHA-256: `{self.candidate['digest']}`", posted["body"])
+            self.assertIn("Independent project verifier: value-check", posted["body"])
+            self.assertIn("- Model: fixture-model\n- Wall seconds: 1.25\n- Input tokens: 40\n- Output tokens: 5", posted["body"])
+            self.assertNotIn(artifact["body"], posted["body"])
         self.assertEqual(result["url"],f"https://github.com/{REPO}/pull/5")
         self.assertEqual(self.remote.pr_writes,1)
+        self.assertEqual(self.remote.branch,"flywheel/42-update-value")
+        self.assertEqual(posted["head"],"flywheel/42-update-value")
+        self.assertEqual(self.remote.branch_writes,1)
+        # Retrying the same run reuses its branch and receipt.
+        self.assertEqual(api(self.origin,path,self.users[1]["token"],payload),result)
+        self.assertEqual((self.remote.branch_writes,self.remote.pr_writes),(1,1))
+        with db(self.path) as c:
+            c.execute("UPDATE coding_publications SET number=NULL WHERE run=?",(rid,))
+        self.assertEqual(api(self.origin,path,self.users[1]["token"],payload),result)
+        self.assertEqual((self.remote.branch_writes,self.remote.pr_writes,self.remote.branch),(1,1,"flywheel/42-update-value"))
+        body = json.dumps(dict(action="synchronize",repository={"full_name":REPO},installation={"id":123},
+                               pull_request=self.remote.pr)).encode()
+        delivery = str(uuid.uuid4())
+        headers = {"X-GitHub-Event":"pull_request","X-GitHub-Delivery":delivery,
+                   "X-Hub-Signature-256":"sha256="+hmac.new(self.secret,body,hashlib.sha256).hexdigest()}
+        self.console.publisher.webhook(headers,body,self.secret)
+        with db(self.path,write=False) as c:
+            self.assertEqual(c.execute("SELECT run FROM coding_deliveries WHERE id=?",(delivery,)).fetchone()[0],rid)
+        # A PR published before #75 keeps the run-and-digest head; its deliveries must still be recorded.
+        legacy = dict(self.remote.pr, head=dict(self.remote.pr["head"], ref="flywheel/"+rid+"-"+self.candidate["digest"][:12]))
+        body = json.dumps(dict(action="synchronize",repository={"full_name":REPO},installation={"id":123},
+                               pull_request=legacy)).encode()
+        delivery = str(uuid.uuid4())
+        headers = {"X-GitHub-Event":"pull_request","X-GitHub-Delivery":delivery,
+                   "X-Hub-Signature-256":"sha256="+hmac.new(self.secret,body,hashlib.sha256).hexdigest()}
+        self.console.publisher.webhook(headers,body,self.secret)
+        with db(self.path,write=False) as c:
+            row = c.execute("SELECT run FROM coding_deliveries WHERE id=?",(delivery,)).fetchone()
+            self.assertIsNotNone(row,"a PR on the pre-#75 branch shape must still record its delivery")
+            self.assertEqual(row[0],rid)
+        # A head that belongs to no publication of this run is still ignored.
+        other = dict(self.remote.pr, head=dict(self.remote.pr["head"], ref="flywheel/999-other"))
+        body = json.dumps(dict(action="synchronize",repository={"full_name":REPO},installation={"id":123},
+                               pull_request=other)).encode()
+        delivery = str(uuid.uuid4())
+        headers = {"X-GitHub-Event":"pull_request","X-GitHub-Delivery":delivery,
+                   "X-Hub-Signature-256":"sha256="+hmac.new(self.secret,body,hashlib.sha256).hexdigest()}
+        self.console.publisher.webhook(headers,body,self.secret)
+        with db(self.path,write=False) as c:
+            self.assertIsNone(c.execute("SELECT run FROM coding_deliveries WHERE id=?",(delivery,)).fetchone())
         self.assertEqual(self.intake.board(self.users[1])[0]["issue_result"],{"verified":1,"pr":5,"accounted":10})
+
+    def test_issue_branch_slug(self):
+        self.assertEqual(branch_slug("Update Value"),"update-value")
+        self.assertEqual(branch_slug("Fix: the  `--flag` (again)!!"),"fix-the-flag-again")
+        self.assertEqual(branch_slug("  --Leading and trailing--  "),"leading-and-trailing")
+        self.assertEqual(branch_slug("Café naïve résumé"),"cafe-naive-resume")
+        self.assertEqual(branch_slug("修复 bug 🚀 now"),"bug-now")
+        self.assertEqual(branch_slug("日本語"),"")
+        self.assertEqual(branch_slug(""),"")
+        self.assertEqual(branch_slug(None),"")
+        long = branch_slug("a"*39+" b"+" word"*50)
+        self.assertEqual(long,"a"*39)
+        self.assertLessEqual(len(branch_slug("word "*100)),40)
+        for title in ["x"*200, "Ab-"*30, "a b c "*20, "Ünïcödé "*10]:
+            slug = branch_slug(title)
+            self.assertRegex(slug,r"^(?:[a-z0-9]+(?:-[a-z0-9]+)*)?$")
+            self.assertLessEqual(len(slug),40)
+        rid, digest = str(uuid.uuid4()), "ab"*32
+        self.assertEqual(publication_branch(rid,digest,42,"Update value"),"flywheel/42-update-value")
+        self.assertEqual(publication_branch(rid,digest,42,"!!!"),"flywheel/42")
+        self.assertEqual(publication_branch(rid,digest,42,"main"),"flywheel/42-main")
+        self.assertEqual(publication_branch(rid,digest),"flywheel/"+rid+"-"+digest[:12])
+        self.assertEqual(publication_branch(rid,digest,42,"Same"),publication_branch(rid,digest,42,"Same"))
+        self.assertEqual(publication_branches(rid,digest,42,"Update value"),
+                         ("flywheel/42-update-value","flywheel/"+rid+"-"+digest[:12]))
+        self.assertEqual(publication_branches(rid,digest),("flywheel/"+rid+"-"+digest[:12],))
 
     @unittest.skipUnless(os.getenv("FLYWHEEL_TEST_ISSUE_UI"),"requires Chromium and Playwright")
     def test_browser_configures_an_issue_source(self):

@@ -3,12 +3,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from threading import Event
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -19,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 from intake.gateway import gateway
 from intake.service import Intake
 from intake.store import db
-from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, coding_artifact, load_profile
+from runner.hermes_coding import CHECKOUT, DIFF, VERIFY, VERIFY_PATCH, CodingError, CodingJobs, check_branch_head, coding_artifact, load_profile
 from runner.console_service import CodingConsole, DEFAULT_HERMES_IMAGE, DEFAULT_MODEL_NETWORK, WORKER_KEY_ENV
 
 
@@ -44,7 +47,8 @@ class CodingTests(unittest.TestCase):
                             network="none", model="fixture", base_url="http://model/v1", check="/opt/check")
         self.path = self.root / "profile.json"
         self.path.write_text(json.dumps(self.profile))
-        self.job = dict(instruction="Edit value", brief="change it", feedback="", previous=None)
+        self.job = dict(instruction="Edit value", brief="change it\n\n## Files in scope\n\n- value\n",
+                        feedback="", previous=None)
 
     def test_idempotent_lease_survives_retry_and_reopen(self):
         key = str(uuid.uuid4())
@@ -291,6 +295,27 @@ class CodingTests(unittest.TestCase):
                 self.assertEqual(raised.exception.code,status)
 
     @unittest.skipIf(os.name == "nt", "POSIX helper scripts")
+    def test_a_pin_behind_the_branch_head_is_refused_before_dispatch(self):
+        git = lambda *a: subprocess.check_output(["git", "-C", str(self.repo), "-c", "user.name=F", "-c",
+                                                  "user.email=f@example.invalid", *a], text=True).strip()
+        profile = dict(self.profile, checkout=str(self.repo), branch="release")
+        check_branch_head(dict(profile, branch=""))  # no branch configured: nothing to compare
+        with self.assertRaisesRegex(CodingError, "Could not find branch release"):
+            check_branch_head(profile)  # unreadable is an error, not a pass
+        git("branch", "release")
+        check_branch_head(profile)
+        git("checkout", "-q", "release")
+        git("commit", "-q", "--allow-empty", "-m", "advance")
+        head = git("rev-parse", "HEAD")
+        with self.assertRaises(CodingError) as caught:
+            check_branch_head(profile)
+        self.assertIn(self.base, str(caught.exception))
+        self.assertIn(head, str(caught.exception))
+        check_branch_head(dict(profile, revision=head))
+        with self.assertRaisesRegex(CodingError, "Invalid branch"):
+            from runner.hermes_coding import validate_profile
+            validate_profile(dict(self.profile, branch="--bad"), self.root)
+
     def test_patch_reconstruction(self):
         inputs = self.root / "inputs"
         work = self.root / "work"
@@ -325,6 +350,261 @@ class CodingTests(unittest.TestCase):
         self.assertIn(b"trailing whitespace", result.stdout)
         self.assertEqual((self.repo / "value").read_text(), "before\n")
 
+    def fake_engine_run(self, hang, empty=False, summary=None):
+        """Drive coding_artifact through a fake container engine. Each stage is named by the
+        container name; the agent prints more than the cap, then either exits or hangs."""
+        engine = self.root / "engine"
+        marker = self.root / "agent-hanging"
+        (self.root / "fixture.patch").write_text("" if empty else
+            "diff --git a/value b/value\n--- a/value\n+++ b/value\n@@ -1 +1 @@\n-before\n+after\n")
+        (self.root / "fixture-rubric.json").write_text(json.dumps({"items": [
+            {"id": "scope", "passed": True, "reason": "all paths in scope"},
+            {"id": "citations", "passed": True, "reason": "no unknown numbers"},
+            {"id": "size", "passed": True, "reason": "within limit"}], "passed": True}))
+        engine.write_text('#!/bin/sh\ncase "$1" in volume|rm) exit 0;; esac\nprev=\n'
+                          'for a in "$@"; do [ "$prev" = --name ] && stage="${a##*-}"; prev="$a"; done\n'
+                          'case "$stage" in\n'
+                          ' agent) cat >/dev/null; i=0\n'
+                          '  while [ $i -lt 300 ]; do printf "working line %03d\\n" $i; i=$((i+1)); done\n'
+                          '  printf "OPENAI_API_KEY=sk-fixturesecretvalue123456\\nlast words before the hang\\n"\n'
+                          '  [ -n "$FIXTURE_SUMMARY" ] && printf "FW_SESSION_SUMMARY %s\\n" "$FIXTURE_SUMMARY" >&2\n'
+                          '  if [ -n "$FIXTURE_HANG" ]; then touch "$FIXTURE_MARKER"; exec sleep 30; fi;;\n'
+                          ' diff) cat "$FIXTURE_PATCH";;\n verify) echo checked;;\n rubric) cat "$FIXTURE_RUBRIC";;\nesac\n')
+        engine.chmod(0o755)
+        profile = dict(load_profile(self.path), container_engine=str(engine))
+
+        class Session:
+            saved = failed = None
+            def check(self): pass
+            def turn(self): return [], 0
+            def freeze(self, through): return True
+            def save(self, candidate, body):
+                self.saved = candidate
+                return "proof"
+            def fail(self, reason, record): self.failed = (reason, record)
+
+        # Once the agent hangs, each monotonic reading jumps 400 s so the real 600 s limit fires in seconds.
+        from runner import hermes_coding
+        import time as real
+        jump = [0.0]
+        def monotonic():
+            if marker.exists():
+                jump[0] += 400
+            return real.monotonic() + jump[0]
+        clock = type("Clock", (), dict(time=staticmethod(real.time), sleep=staticmethod(real.sleep),
+                                       monotonic=staticmethod(monotonic)))
+        session, metrics, key = Session(), {}, str(uuid.uuid4())
+        job = dict(self.job, lease_id=key)
+        jobs = CodingJobs(self.root / "jobs.sqlite")
+        env = dict(FIXTURE_MARKER=str(marker), FIXTURE_PATCH=str(self.root / "fixture.patch"),
+                   FIXTURE_RUBRIC=str(self.root / "fixture-rubric.json"),
+                   FIXTURE_HANG="1" if hang else "", FIXTURE_SUMMARY=json.dumps(summary) if summary else "")
+        with patch.dict(os.environ, env), patch.object(hermes_coding, "time", clock):
+            try:
+                result = jobs.execute(key, job, lambda: coding_artifact(profile, job, session, metrics))
+            except CodingError as exc:
+                result = exc
+        return result, session, metrics, jobs, key, job
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_hanging_agent_leaves_its_open_phase_and_capped_last_output(self):
+        error, session, metrics, jobs, key, job = self.fake_engine_run(hang=True)
+        self.assertIsInstance(error, CodingError)
+        self.assertEqual(str(error), "agent timed out")
+        phases = metrics["phases"]
+        self.assertEqual([p["phase"] for p in phases], ["admit", "setup", "agent"])
+        self.assertTrue(all(p["ended"] >= p["started"] for p in phases[:2]))
+        self.assertIn("started", phases[-1])
+        self.assertNotIn("ended", phases[-1])
+        last = metrics["last_output"]
+        self.assertEqual(len(last), 2000)
+        self.assertTrue(last.endswith("last words before the hang\n"))
+        self.assertIn("working line 299", last)
+        self.assertNotIn("sk-fixturesecret", last)
+        self.assertIn("OPENAI_API_KEY=[redacted]", last)
+        # The run record reaches the session and the lease's receipt error field.
+        reason, record = session.failed
+        self.assertEqual((reason, record), ("agent timed out", dict(phases=phases, last_output=last)))
+        self.assertIsNone(session.saved)
+        import sqlite3
+        with sqlite3.connect(self.root / "jobs.sqlite") as c:
+            stored = c.execute("SELECT error FROM coding_jobs WHERE lease=?", (key,)).fetchone()[0]
+        reason, _, record = stored.partition("\n\nRun record: ")
+        self.assertEqual((reason, json.loads(record)), ("agent timed out", dict(phases=phases, last_output=last)))
+        with self.assertRaisesRegex(CodingError, r"^agent timed out$"):
+            jobs.execute(key, job, lambda: self.fail("a replay must not run again"))
+
+        # The real session writes one phase event, which the run activity timeline already shows.
+        from runner.sessions import WorkerSession, initialize
+        hub = self.root / "hub.sqlite"
+        initialize(hub)
+        worker = WorkerSession.__new__(WorkerSession)
+        worker.path, worker.rid, worker.attempt = hub, "run-1", 1
+        worker.fail("agent timed out", dict(phases=phases, last_output=last))
+        with db(hub) as c:
+            rows = c.execute("SELECT kind,message FROM coding_events WHERE run='run-1' AND attempt=1").fetchall()
+        self.assertEqual([r[0] for r in rows], ["phase"])
+        self.assertTrue(rows[0][1].startswith("Stopped during agent: agent timed out\nLast output:\n"))
+        self.assertTrue(rows[0][1].endswith(last))
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_passing_run_records_every_phase_with_start_and_end(self):
+        artifact, session, metrics, *_ = self.fake_engine_run(hang=False)
+        self.assertTrue(artifact["tests_passed"], artifact)
+        names = ["admit", "setup", "agent", "patch", "verify", "publish"]
+        self.assertEqual([p["phase"] for p in metrics["phases"]], names)
+        for p in metrics["phases"]:
+            self.assertGreaterEqual(p["ended"], p["started"])
+        self.assertEqual(session.saved["phases"], metrics["phases"])
+        self.assertNotIn("last_output", session.saved)
+        self.assertNotIn("last_output", metrics)
+        self.assertIsNone(session.failed)
+
+    def export_summary(self, rows, db=True):
+        """Run the exact collector the container runs, against a throwaway HERMES_HOME."""
+        from runner.hermes_coding import _SESSION_SUMMARY, _drain_session_summary
+        import io
+        home = self.root / "hermes-home"
+        home.mkdir(exist_ok=True)
+        if db is True:
+            with closing(sqlite3.connect(home / "state.db")) as state, state:
+                state.execute("CREATE TABLE messages(id INTEGER PRIMARY KEY, role, content, tool_calls)")
+                state.executemany("INSERT INTO messages(role,content,tool_calls) VALUES (?,?,?)", rows)
+        elif db:
+            (home / "state.db").write_bytes(db)
+        result = subprocess.run([sys.executable, "-I", "-c", _SESSION_SUMMARY],
+                                env=dict(os.environ, HERMES_HOME=str(home)), capture_output=True)
+        summary = {}
+        _drain_session_summary(io.BytesIO(result.stdout), subprocess.DEVNULL, summary)
+        return result, summary
+
+    @staticmethod
+    def tool_call(name, **args):
+        return json.dumps([dict(function=dict(name=name, arguments=json.dumps(args)))])
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_an_empty_diff_keeps_the_agents_conclusion_in_the_candidate(self):
+        from runner.hermes_coding import EmptyDiff
+        summary = dict(message="The value is already `after`; nothing to change.", reads=["read_file: value"])
+        wrapped, session, metrics, jobs, key, job = self.fake_engine_run(hang=False, empty=True, summary=summary)
+        # CodingJobs re-raises a plain CodingError from the original; the original keeps its type.
+        error = wrapped.__cause__
+        self.assertIsInstance(error, EmptyDiff)
+        reason = str(error)
+        self.assertEqual(str(wrapped), reason)
+        self.assertIn("exited successfully but produced an empty Git diff", reason)
+        self.assertIn("Last assistant message: The value is already `after`; nothing to change.", reason)
+        self.assertIn("Files opened or searched (in order): read_file: value", reason)
+        candidate = error.candidate
+        self.assertEqual((candidate["error"], candidate["output"], candidate["body"]), (reason, reason, reason))
+        self.assertEqual((candidate["patch"], candidate["passed"], candidate["base"], candidate["repository"]),
+                         ("", False, self.base, "acme/fixture"))
+        self.assertEqual(candidate["digest"], hashlib.sha256(b"").hexdigest())
+        # The session receives the same candidate and no stdout tail that would duplicate it.
+        failed_reason, record = session.failed
+        self.assertEqual(failed_reason, reason)
+        self.assertEqual(record["candidate"], candidate)
+        self.assertEqual(record["last_output"], "")
+        self.assertIsNone(session.saved)
+        # A replay of the same lease reports the conclusion too, not a bare string.
+        with self.assertRaises(CodingError) as replay:
+            jobs.execute(key, job, lambda: self.fail("a replay must not run again"))
+        self.assertEqual(str(replay.exception), reason)
+
+    def test_the_exported_summary_has_the_last_message_and_ordered_targets(self):
+        rows = [("assistant", "first thoughts", self.tool_call("read_file", path="a.py")),
+                ("tool", "private tool output", None),
+                ("assistant", "second", self.tool_call("search_files", path="src", file_glob="*.py", pattern="needle")),
+                ("assistant", "Nothing to change.", self.tool_call("read_file", path="b.py")),
+                ("assistant", " \n\t", None)]
+        result, summary = self.export_summary(rows)
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(summary, dict(message="Nothing to change.", reads=[
+            "read_file: a.py", "search_files: src · *.py · needle", "read_file: b.py"]))
+
+    def test_a_huge_conclusion_is_bounded_at_export_and_in_the_failure_reason(self):
+        from runner.hermes_coding import OUTPUT_CAP, _empty_diff_reason
+        rows = [("assistant", "x" * 100000, self.tool_call("read_file", path="a.py")),
+                *[("assistant", None, self.tool_call("read_file", path=f"f{i}.py")) for i in range(40)]]
+        _, summary = self.export_summary(rows)
+        self.assertEqual(len(summary["message"]), 4096)
+        self.assertEqual(len(summary["reads"]), 20)
+        self.assertEqual(summary["reads"][:2], ["read_file: a.py", "read_file: f0.py"])
+        reason = _empty_diff_reason("Hermes", summary["message"], summary["reads"], {})
+        self.assertLessEqual(len(reason.encode()), OUTPUT_CAP)
+        self.assertIn("Last assistant message: " + "x" * 100, reason)
+        self.assertIn("Files opened or searched (in order): read_file: a.py; read_file: f0.py", reason)
+        self.assertEqual(reason.count("\n"), 2)
+        wide = _empty_diff_reason("Hermes", "é" * 10000, summary["reads"], {})
+        self.assertLessEqual(len(wide.encode()), OUTPUT_CAP)
+        self.assertIn("read_file: a.py", wide)
+
+    def test_an_unavailable_state_db_exports_nothing_without_failing(self):
+        from runner.hermes_coding import _empty_diff_reason
+        cases = {"missing": False, "unreadable": b"this is not a sqlite database" * 20}
+        for name, db in cases.items():
+            with self.subTest(name):
+                result, summary = self.export_summary([], db=db)
+                self.assertEqual((result.returncode, result.stdout, summary), (0, b"", {}))
+        # A database without the messages table fails the same quiet way.
+        (self.root / "hermes-home" / "state.db").unlink()
+        with closing(sqlite3.connect(self.root / "hermes-home" / "state.db")) as state, state:
+            state.execute("CREATE TABLE unrelated(x)")
+        result, summary = self.export_summary([], db=None)
+        self.assertEqual((result.returncode, result.stdout, summary), (0, b"", {}))
+        reason = _empty_diff_reason("Hermes", None, [], {})
+        self.assertIn("Last assistant message: Not available.", reason)
+        self.assertIn("Files opened or searched (in order): No targets recorded.", reason)
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_an_empty_diff_without_a_summary_still_fails_as_empty_diff(self):
+        from runner.hermes_coding import EmptyDiff
+        wrapped, session, *_ = self.fake_engine_run(hang=False, empty=True)
+        error = wrapped.__cause__
+        self.assertIsInstance(error, EmptyDiff)
+        self.assertIn("exited successfully but produced an empty Git diff", str(error))
+        # Quiet Hermes prints its final response on stdout; that stands in for the unreadable database.
+        self.assertIn("Last assistant message: line ", str(error))
+        self.assertLessEqual(len(str(error).encode()), 2000)
+        self.assertIn("No targets recorded.", str(error))
+        self.assertNotIn("sk-fixturesecret", str(error))
+        self.assertEqual(session.failed[1]["candidate"], error.candidate)
+
+    def test_an_empty_diff_is_not_retried_on_another_account_but_a_coding_error_is(self):
+        from runner import account_pool, hermes_coding
+        from runner.hermes_coding import EmptyDiff, _with_account
+
+        class Pool:
+            names = ["one", "two"]
+            def __init__(self): self.acquired, self.released = [], []
+            def acquire_wait(self, lease, skip, max_wait, probe=None):
+                name = next(n for n in self.names if n not in skip)
+                self.acquired.append(name)
+                return name
+            def get(self, name): return dict(needs_login=True, until=0)  # the account is stopped
+            def release(self, name, lease): self.released.append(name)
+            def summary(self): return "all stopped"
+
+        profile = dict(subscription=dict(accounts=["one", "two"]), agent_seconds=60)
+        job = dict(lease_id="lease")
+
+        pool = Pool()
+        empty = EmptyDiff("Hermes exited successfully but produced an empty Git diff", "acme/fixture", self.base)
+        with patch.object(account_pool, "for_profile", return_value=pool), \
+                patch.object(hermes_coding, "_coding_artifact", side_effect=empty) as run:
+            with self.assertRaises(EmptyDiff) as raised:
+                _with_account(profile, job, None, {})
+        self.assertIs(raised.exception, empty)
+        self.assertEqual((run.call_count, pool.acquired, pool.released), (1, ["one"], ["one"]))
+
+        pool = Pool()
+        ordinary = [CodingError("rate limited"), {"body": "done"}]
+        with patch.object(account_pool, "for_profile", return_value=pool), \
+                patch.object(hermes_coding, "_coding_artifact", side_effect=ordinary) as run:
+            result = _with_account(profile, job, None, {})
+        self.assertEqual(result, {"body": "done"})
+        self.assertEqual((run.call_count, pool.acquired), (2, ["one", "two"]))
+
     @unittest.skipUnless(os.getenv("FLYWHEEL_TEST_CODING_DOCKER"), "requires a Linux Docker daemon")
     def test_docker_receipts(self):
         # The CLI fixture substitutes only the model-driven edit. Docker, checkout,
@@ -337,7 +617,7 @@ class CodingTests(unittest.TestCase):
             'test ! -e /inputs/base.pack\ncat >/dev/null\nv=$(cat value)\ncase "$v" in old) echo new;; before) echo after;; *) exit 1;; esac > value\n')
         (context/"check").write_text('#!/bin/sh\nset -eu\ntest -z "${OPENAI_API_KEY:-}"\n'
                                     'case "$(cat value)" in after|new) echo checked;; *) exit 1;; esac\n')
-        (context/"Dockerfile").write_text("FROM docker.io/library/alpine:3.22\nRUN apk add --no-cache git\n"
+        (context/"Dockerfile").write_text("FROM docker.io/library/alpine:3.22\nRUN apk add --no-cache git python3\n"
                                           "COPY hermes /usr/local/bin/hermes\nCOPY check /opt/check\n"
                                           "RUN chmod 755 /opt/check /usr/local/bin/hermes\n")
         engine = os.getenv("FLYWHEEL_TEST_ENGINE","docker")
@@ -352,6 +632,57 @@ class CodingTests(unittest.TestCase):
         self.assertFalse(missing["tests_passed"])
         self.assertIn("exit 127",missing["body"])
         self.assertEqual((self.repo/"value").read_text(),"before\n")
+
+
+class AdapterTimeoutTests(unittest.TestCase):
+    """The hub waits longer than the step it is waiting on, or a live run reads as a dead one."""
+
+    def test_the_timeout_follows_the_profile_budget(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 2700, "job_seconds": 3300}), 3420)
+
+    def test_a_small_profile_keeps_a_usable_floor(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 60, "job_seconds": 90}), 210)
+
+    def test_an_unusable_budget_is_treated_as_unset(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 0, "job_seconds": 0}), 3420)
+        self.assertEqual(adapter_timeout({"agent_seconds": -5}), 3420)
+        self.assertEqual(adapter_timeout({"agent_seconds": "2700"}), 3420)
+        self.assertEqual(adapter_timeout({"agent_seconds": 1200, "job_seconds": 0}), 1920)
+
+    def test_the_hub_wall_outlasts_the_step_budget(self):
+        from runner.hermes_coding import adapter_timeout
+        for job in (90, 3300, 43200):
+            self.assertEqual(adapter_timeout({"agent_seconds": 60, "job_seconds": job}), job + 120)
+
+    def test_a_missing_job_budget_falls_back_to_the_agent_budget(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"agent_seconds": 1200}), 1920)
+        self.assertEqual(adapter_timeout({}), 3420)
+
+    def test_an_absurd_budget_is_clamped(self):
+        from runner.hermes_coding import adapter_timeout
+        self.assertEqual(adapter_timeout({"job_seconds": 10**9}), 46800)
+
+    def test_a_replay_waits_the_configured_length_not_the_old_wall(self):
+        from runner.hermes_coding import CodingJobs, CodingError
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "jobs.sqlite"
+            key = hashlib.sha256(b"lease").hexdigest()
+            job = {"lease_id": key, "instruction": "one"}
+            started = int(time.time()) - 2000
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE coding_jobs (lease TEXT PRIMARY KEY, request TEXT NOT NULL, "
+                           "started INTEGER NOT NULL, receipt TEXT, error TEXT)")
+                db.execute("INSERT INTO coding_jobs (lease,request,started) VALUES (?,?,?)",
+                           (key, hashlib.sha256(json.dumps(job, sort_keys=True).encode()).hexdigest(), started))
+            with self.assertRaises(CodingError):
+                CodingJobs(path).execute(key, job, lambda: {})
+            with patch("runner.hermes_coding.time.sleep", side_effect=AssertionError("still waiting")):
+                with self.assertRaises(AssertionError):
+                    CodingJobs(path, unresolved_after=3600).execute(key, job, lambda: {})
 
 
 if __name__ == "__main__":

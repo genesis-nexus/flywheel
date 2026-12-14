@@ -23,8 +23,82 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from intake.store import db
 from runner import sessions
-from runner.publisher import GitHub, Publisher, RemoteError
+from runner.publisher import GitHub, Publisher, RemoteError, draft_pr_body
 from runner.console_service import CodingConsole
+
+
+class DraftBody(unittest.TestCase):
+    def setUp(self):
+        self.record = dict(
+            issue=42, id="d783243f-9510-4214-9a16-ff4272195c18", digest="a" * 64,
+            patch_summary=dict(added=1, modified=2, deleted=0),
+            tests_passed=True, check_name="acceptance", model="openai/gpt-5",
+            wall_seconds=12.5, usage=dict(input=100, output=20, total=120, cached=0),
+        )
+
+    def test_body_has_all_public_facts_in_order(self):
+        self.assertEqual(draft_pr_body(self.record), "\n".join([
+            "Refs #42", "", "## What changed", "",
+            "Files added: 1; modified: 2; deleted: 0.", "", "## Verification", "",
+            "- `tests_passed`: `true`", "- Check: Independent project verifier: acceptance",
+            "", "## Run details", "", f"- Run id: `{self.record['id']}`",
+            f"- Verified patch SHA-256: `{self.record['digest']}`", "- Harness: Hermes",
+            "- Model: openai/gpt-5", "- Wall seconds: 12.5", "- Input tokens: 100",
+            "- Output tokens: 20", "- Total tokens: 120", "- Cached tokens: 0",
+        ]))
+
+    def test_unrelated_private_fields_are_not_published(self):
+        secret = "fake-secret-do-not-publish"
+        private_record = dict(self.record, unrelated={"credential": secret},
+                              owner="personal-account-name", patch=secret, output=secret,
+                              usage=dict(self.record["usage"], token=secret))
+        body = draft_pr_body(private_record)
+        self.assertNotIn(secret, body)
+        self.assertNotIn(private_record["owner"], body)
+        self.assertEqual(body, draft_pr_body(self.record))
+
+    def test_absent_metrics_and_issue_are_omitted(self):
+        body = draft_pr_body(dict(self.record, issue=None, wall_seconds=None, usage={},
+                                  verification="patch", tests_passed=False))
+        self.assertTrue(body.startswith("## What changed"))
+        self.assertIn("`tests_passed`: `false`", body)
+        self.assertIn("Check: Independent patch check", body)
+        self.assertNotIn("acceptance", body)
+        self.assertNotIn("Wall seconds", body)
+        self.assertNotIn("tokens:", body)
+
+
+class LeaseHeartbeat(unittest.TestCase):
+    """The worker's own heartbeat is what keeps a long run alive."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "hub.sqlite"
+        with db(self.path) as c:
+            c.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+        sessions.initialize(self.path)
+        now = int(time.time())
+        self.run = dict(status="running", attempt=1, lease=dict(
+            id="claim", claimed_at=now, expires_at=now + 2, renew_until=now + 60))
+        with db(self.path) as c:
+            c.execute("INSERT INTO runs VALUES (?,?)", ("run", json.dumps(self.run)))
+        self.worker = sessions.WorkerSession(
+            self.path, dict(run_id="run", attempt=1, lease_id=hashlib.sha256(b"claim").hexdigest()))
+
+    def test_heartbeat_keeps_the_lease_past_its_original_expiry(self):
+        with patch.object(sessions, "HEARTBEAT_SECONDS", 0.2):
+            with self.worker.heartbeat(60, "a1"):
+                time.sleep(3)  # the claim's own expiry was two seconds in
+                self.worker.check()
+                with db(self.path, write=False) as c:
+                    lease = json.loads(c.execute("SELECT snapshot FROM runs").fetchone()[0])["lease"]
+                self.assertGreater(lease["expires_at"], self.run["lease"]["expires_at"])
+
+    def test_without_the_heartbeat_the_same_lease_expires(self):
+        time.sleep(3)
+        with self.assertRaises(sessions.LeaseExpired):
+            self.worker.check()
 
 
 class GitHubFixture:
@@ -336,7 +410,8 @@ class PhaseTwo(unittest.TestCase):
         docker.chmod(0o755)
         profile=dict(self.publisher.coding,repository=self.repo,revision=self.remote.base,
                      verifier_image="verifier",hermes_image="hermes",model="fixture",network="none",
-                     base_url="http://model/v1",check="/opt/check")
+                     base_url="http://model/v1",check="/opt/check",
+                     agent_seconds=2700,idle_seconds=600,job_seconds=3300)
         job=dict(instruction="edit",brief="edit",feedback="",previous=None)
         with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"]), ThreadPoolExecutor(1) as pool:
             future=pool.submit(coding_artifact,profile,job,self.worker)
@@ -348,6 +423,61 @@ class PhaseTwo(unittest.TestCase):
             with self.assertRaises(CodingError):
                 future.result(timeout=5)
         self.assertTrue(removed.read_text().endswith("-agent"))
+
+    @unittest.skipIf(os.name=="nt","POSIX executable fixture")
+    def test_acp_profile_reaches_the_guest_and_the_candidate(self):
+        """`driver: acp` through coding_artifact: the fake engine runs the real guest, which drives the scripted ACP agent."""
+        from runner.hermes_coding import CodingError,coding_artifact,validate_profile
+        from tests.coding_harnesses import ACP_AGENT,Model
+        from tests.mini_swe_agent import base_profile
+        from http.server import HTTPServer
+        Model.seen=[]
+        server=HTTPServer(("127.0.0.1",0),Model);Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        tools=self.dir/"bin";tools.mkdir();work=(self.dir/"work").resolve();(self.dir/"acp_agent.py").write_text(ACP_AGENT)
+        profile=validate_profile(dict(base_profile(self.dir,key_env="MODEL_KEY"),agent="goose",driver="acp",
+                                              base_url=f"http://127.0.0.1:{server.server_port}/v1"),self.dir)
+        # The image's ACP agent: `goose acp` is the scripted agent, pointed at the guest's metered endpoint.
+        (tools/"goose").write_text("#!%s\nimport os,sys\nassert sys.argv[1:]==['acp']\nos.environ['FAKE_BASE']=os.environ['OPENAI_BASE_URL']\n"
+                                   "exec(open(%r).read())\n"%(sys.executable,str(self.dir/"acp_agent.py")))
+        # A container engine that runs each stage on the host: /work is `work`, the agent image pins the ACP versions.
+        (tools/"docker").write_text("#!%s\nimport json,os,subprocess,sys\na=sys.argv[1:]\nwork=%r\nrepo=%r\n"
+            "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1];args=a[a.index('--entrypoint')+3:]\n"
+            "git=lambda *x: subprocess.run(['git','-C',work,*x],check=True,capture_output=True).stdout\n"
+            "if stage=='checkout': subprocess.run(['git','clone','-q',repo,work],check=True)\n"
+            "if stage=='agent':\n spec=json.loads(args[-1]);spec['cwd']=work\n"
+            " env=dict(os.environ,FLYWHEEL_ACP_PROTOCOL='1',FLYWHEEL_ACP_ADAPTER='goose@1.61.0')\n"
+            " sys.exit(subprocess.run([sys.executable,*args[:-1],json.dumps(spec)],env=env).returncode)\n"
+            "if stage=='diff': git('add','-A');sys.stdout.buffer.write(git('diff','--cached','--binary','--full-index'))\n"
+            "if stage=='rubric': print(json.dumps({'items':[{'id':'scope','passed':True,'reason':'all paths in scope'},{'id':'citations','passed':True,'reason':'no unknown numbers'},{'id':'size','passed':True,'reason':'within limit'}],'passed':True}));sys.exit(0)\n"
+            "if stage=='verify': print('verifier ok')\n"%(sys.executable,str(work),str(profile["checkout"])))
+        for tool in ("goose","docker"): (tools/tool).chmod(0o755)
+        job=dict(instruction="Fix it",brief="b",feedback="",previous=None);metrics={}
+        with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"],MODEL_KEY="sk-test"):
+            artifact=coding_artifact(profile,job,self.worker,metrics)
+        self.assertTrue(artifact["tests_passed"]);self.assertIn("goose (ACP) patch",artifact["label"])
+        with db(self.path) as c:
+            candidate=json.loads(c.execute("SELECT candidate FROM coding_attempts WHERE run=?",(self.rid,)).fetchone()[0])
+        self.assertIn("-before\n+after\n",candidate["patch"])
+        self.assertEqual(candidate["digest"],hashlib.sha256(candidate["patch"].encode()).hexdigest())
+        self.assertEqual((candidate["passed"],candidate["exit_code"]),(True,0))
+        # #180 appends the rubric scores to the verifier output; the check result still leads it.
+        self.assertTrue(candidate["output"].startswith("verifier ok"),candidate["output"])
+        self.assertIn("- rubric: pass",candidate["output"])
+        self.assertEqual(candidate["harness"],dict(agent="goose",driver="acp",acp=dict(
+            protocol=1,adapter="goose@1.61.0",agent=dict(name="scripted-acp",version="0.1.0"))))
+        acp=metrics["acp"]
+        self.assertEqual((metrics["harness"],metrics["exit_code"],metrics["meter"]["requests"]),("goose",0,2))
+        self.assertEqual((acp["protocol"],acp["stop_reason"],acp["permissions_allowed"],acp["permissions_denied"]),(1,"end_turn",1,2))
+        self.assertTrue(metrics["patch_verified"] and metrics["passed"])
+        self.assertTrue(all(auth=="Bearer sk-test" for _,auth,_ in Model.seen))
+        self.assertIn("ACP v1: stop end_turn, tool calls 1, permissions allowed 1 / denied 2",artifact["body"])
+        self.assertIn("Model calls: 2",artifact["body"])
+        # The image has no ACP binary: the step fails and says so.
+        (tools/"goose").unlink();shutil.rmtree(work)
+        with patch.dict(os.environ,PATH=str(tools)+os.pathsep+os.environ["PATH"],MODEL_KEY="sk-test"):
+            with self.assertRaisesRegex(CodingError,"goose \\(ACP\\) did not complete.*'goose' is not installed in the image"):
+                coding_artifact(profile,job)
 
     def test_gateway_uses_real_run_permissions(self):
         from intake.gateway import gateway

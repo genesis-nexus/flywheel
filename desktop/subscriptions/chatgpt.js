@@ -1,5 +1,8 @@
 const crypto = require('node:crypto');
 const http = require('node:http');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
 const {messageText} = require('./bridge');
 
 const issuer = 'https://auth.openai.com';
@@ -7,10 +10,120 @@ const resource = 'https://api.openai.com/v1';
 const usageScope = 'chatgpt.tokens.use.direct';
 const random = () => crypto.randomBytes(32).toString('base64url');
 
-async function request(url, options = {}) {
+// The desktop connectors share the single-account bridge directory. Headless
+// ChatGPT supplies its own account directory through the file-backed context.
+const desktopProbeDir = () => path.join(os.homedir(), '.flywheel-subscriptions');
+const probeEnabled = () => process.env.FLYWHEEL_PROBE_HEADERS !== '0';
+const probeWrites = new Map();
+const probeSamples = new Map();
+const probeFile = directory => path.resolve(directory, 'header-names.json');
+const probeKeys = ['/models', '/models:429', '/responses', '/responses:429', 'copilot-cli', 'copilot'];
+
+function namesEntry(names, status) {
+  const entry = {status, names};
+  if (status === 429) Object.assign(entry, {
+    retryAfter:names.includes('retry-after'),
+    rateLimit:names.some(name => name.includes('ratelimit')),
+    reset:names.some(name => name.includes('reset')),
+    limit:names.some(name => name.includes('limit'))
+  });
+  return entry;
+}
+
+async function readProbe(file) {
+  try {
+    if (!(await fs.lstat(file)).isFile()) return {};
+    const previous = JSON.parse(await fs.readFile(file, 'utf8'));
+    return Object.fromEntries(probeKeys.flatMap(key => {
+      const {status, names} = previous?.[key] || {};
+      return (status === null || Number.isInteger(status)) && Array.isArray(names) && names.every(name => typeof name === 'string')
+        ? [[key, namesEntry(names, status)]] : [];
+    }));
+  } catch { return {}; }
+}
+
+async function recordNames(directory, key, getNames, status = null) {
+  if (!probeEnabled()) return;
+  const file = probeFile(directory);
+  const sample = file + '\0' + key;
+  if (probeSamples.has(sample)) return;
+  const names = [...new Set(getNames())].sort();
+  probeSamples.set(sample, status);
+  const entry = namesEntry(names, status);
+
+  // Serialize read/merge/replace for concurrent replies in this bridge process.
+  const pending = (probeWrites.get(file) || Promise.resolve()).then(async () => {
+    let tmp;
+    try {
+      await fs.mkdir(path.dirname(file), {recursive:true, mode:0o700});
+      const info = await fs.lstat(path.dirname(file));
+      if (!info.isDirectory() || (process.platform !== 'win32' && (info.uid !== process.getuid() || (info.mode & 0o077)))) {
+        probeSamples.delete(sample);
+        return;
+      }
+      // Keep the other endpoint/provider samples while replacing this one.
+      const previous = await readProbe(file);
+      // The first reply after a restart replaces the old sample and its 429 companion.
+      if (key === '/models' || key === '/responses') delete previous[key + ':429'];
+      tmp = file + '.' + crypto.randomUUID() + '.tmp';
+      await fs.writeFile(tmp, JSON.stringify({...previous, [key]:entry}, null, 2) + '\n', {mode:0o600, flag:'wx'});
+      await fs.rename(tmp, file);
+    } catch {
+      probeSamples.delete(sample);
+      if (tmp) await fs.rm(tmp, {force:true}).catch(() => {});
+    }
+  });
+  probeWrites.set(file, pending);
+  await pending;
+  if (probeWrites.get(file) === pending) probeWrites.delete(file);
+}
+
+async function request(url, options = {}, probeDir) {
   const response = await fetch(url, {signal:AbortSignal.timeout(30000), ...options, redirect:'error'});
-  if (!response.ok) throw Object.assign(new Error('OpenAI declined the request (' + response.status + ').'), {status:response.status});
+  const endpoint = url === resource + '/models' ? '/models' : url === resource + '/responses' ? '/responses' : null;
+  if (probeEnabled() && probeDir && endpoint) {
+    try {
+      // Sample the first reply, plus the first 429 if the first reply wasn't one.
+      const firstStatus = probeSamples.get(probeFile(probeDir) + '\0' + endpoint);
+      if (firstStatus === undefined || (firstStatus !== 429 && response.status === 429)) {
+        const key = firstStatus === undefined ? endpoint : endpoint + ':429';
+        await recordNames(probeDir, key, () => Array.from(response.headers.keys(), name => name.toLowerCase()), response.status);
+      }
+    } catch { /* A probe failure must not change the provider response. */ }
+  }
+  if (!response.ok) throw Object.assign(new Error('OpenAI declined the request (' + response.status + ').'),
+    {status:response.status, ...await rejection(response)});
   return response;
+}
+
+const finite = value => typeof value === 'number' ? (Number.isFinite(value) ? value : null)
+  : typeof value === 'string' && value.trim() && Number.isFinite(Number(value)) ? Number(value) : null;
+
+// The reset window and the provider's error code from a rejected reply, read from a clone so the
+// original body stays intact. Only numbers and a short code leave here, never the body text.
+async function rejection(response) {
+  let retryAfterSeconds = null, resetAt = null, providerCode = null;
+  const header = response.headers.get('retry-after');
+  if (header !== null) {
+    const seconds = finite(header);
+    const date = seconds === null ? Date.parse(header) : NaN;
+    retryAfterSeconds = seconds !== null && seconds >= 0 ? seconds
+      : Number.isFinite(date) ? Math.max(0, Math.ceil((date - Date.now()) / 1000)) : null;
+  }
+  try {
+    const text = await Promise.race([response.clone().text(),
+      new Promise((_, reject) => setTimeout(reject, 2000).unref())]);
+    if (text.length <= 65536) {
+      const body = JSON.parse(text);
+      const error = body?.error && typeof body.error === 'object' ? body.error : body;
+      const at = finite(error?.resets_at), inSeconds = finite(error?.resets_in_seconds);
+      if (at !== null && at > 0) resetAt = at > 1e12 ? at / 1000 : at;
+      else if (inSeconds !== null && inSeconds >= 0) resetAt = Date.now() / 1000 + inSeconds;
+      const code = typeof body?.error === 'string' ? body.error : error?.code ?? error?.type;
+      if (typeof code === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(code)) providerCode = code;
+    }
+  } catch { /* A body that is not JSON carries no window. */ }
+  return {retryAfterSeconds, resetAt, providerCode};
 }
 
 function identity(token, keys, client, nonce) {
@@ -153,34 +266,80 @@ async function completed(body) {
 async function connect(ctx, openBrowser) {
   let saved = JSON.parse(await ctx.secrets.get('chatgpt') || 'null');
   if (!saved || (saved.expiry <= Date.now() && !saved.refresh)) saved = await signIn(ctx, openBrowser, saved);
+  // One refresh_token grant at a time, shared by the expiry check, a forced refresh and a 401 retry:
+  // refresh tokens rotate, so a second concurrent grant would spend the token the first one just stored.
   let refreshing;
-  async function token() {
-    if (saved.expiry > Date.now() + 30000) return saved.access;
+  function renew() {
     if (!refreshing) refreshing = (async () => {
-      const data = await grant({grant_type:'refresh_token', client_id:saved.client, refresh_token:saved.refresh});
-      const updated = credential(data,saved);
+      let data, updated;
+      try { data = await grant({grant_type:'refresh_token', client_id:saved.client, refresh_token:saved.refresh}); }
+      catch (err) {
+        // The token endpoint refused the grant itself (invalid_grant and friends): only a new sign-in helps.
+        if ([400,401,403].includes(err?.status)) err.needsLogin = true;
+        throw err;
+      }
+      // A grant without the plan scope has already spent the old refresh token, so this seat needs a sign-in too.
+      try { updated = credential(data,saved); } catch (err) { err.needsLogin = true; throw err; }
       await ctx.secrets.store('chatgpt', JSON.stringify(updated));
       saved = updated;
-      return saved.access;
+      return {expiry:saved.expiry, expires_in:data.expires_in};
     })().finally(() => { refreshing = undefined; });
     return refreshing;
   }
+  async function token() {
+    if (saved.expiry > Date.now() + 30000) return saved.access;
+    await renew();
+    return saved.access;
+  }
+  // Forces a grant whatever the clock says. Resolves the lifetime only, never a token.
+  async function refresh() {
+    const {expiry, expires_in} = await renew();
+    return {expiry, expires_in};
+  }
   const headers = async () => ({Authorization:'Bearer ' + await token()});
+  const probeDir = probeEnabled() ? (ctx.dir || desktopProbeDir()) : undefined;
   async function models() {
-    const res = await request(resource + '/models', {headers:await headers()});
+    const res = await request(resource + '/models', {headers:await headers()}, probeDir);
     return (await res.json()).models.filter(m => m.visibility === 'list').map(m => ({label:m.display_name, id:m.slug}));
   }
   let catalog;
   try { catalog = await models(); }
   catch (err) {
     if (![400,401,403].includes(err.status)) throw err;
-    saved = await signIn(ctx, openBrowser, saved);
-    catalog = await models();
+    // Try one refresh first; only when that also fails does this need a person to sign in. An error that
+    // already came from a rejected grant (needsLogin) has had its refresh: do not spend a second one.
+    if (saved.refresh && !err.needsLogin) {
+      try {
+        await refresh();
+        catalog = await models();
+      } catch { /* Fall through to the sign-in, exactly as before this retry existed. */ }
+    }
+    if (!catalog) {
+      saved = await signIn(ctx, openBrowser, saved);
+      catalog = await models();
+    }
   }
   return {models:catalog, complete:async (body,signal) => {
-    const res = await request(resource + '/responses', {method:'POST', headers:{...await headers(), 'Content-Type':'application/json'},
-      signal, body:JSON.stringify(responsesInput(body))});
+    const payload = JSON.stringify(responsesInput(body));
+    let used;
+    const send = async () => {
+      used = await token();
+      return request(resource + '/responses', {method:'POST',
+        headers:{Authorization:'Bearer ' + used, 'Content-Type':'application/json'}, signal, body:payload}, probeDir);
+    };
+    let res;
+    try { res = await send(); }
+    catch (err) {
+      // The provider rejected a token the clock still calls fresh: refresh once, repeat once, then give up.
+      // Never sign in here; on a headless box that is the failure, not the fix.
+      if (err?.status !== 401 || !saved.refresh) throw err;
+      // If another request already rotated the token this one was sent with, reuse that grant rather than
+      // spending a second one; a grant still in flight is joined through the single-flight promise.
+      if (saved.access === used) await refresh();
+      res = await send();
+    }
     return completed(res.body);
-  }};
+  }, refresh};
 }
-module.exports = {connect, identity, responsesInput, completed, credential};
+module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope,
+  desktopProbeDir, probeEnabled, recordNames};

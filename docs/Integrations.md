@@ -190,6 +190,68 @@ an environment variable with `key_env` for model authentication. The HTTPS
 identity deployment requires operator profiles. The local launcher can use
 its saved worker profile with `--github-publisher` or `--subscription`.
 
+For the operator-managed Hermes 1.0.0 upgrade, follow the
+[canary and rollback runbook](Hermes-Canary.md) before changing `hermes_image`.
+
+### ChatGPT account pool
+
+In an operator-managed coding profile with `subscription.provider` set to
+`chatgpt`, use `subscription.accounts` to list distinct saved account names
+(for example, `["a1", "a2"]`). Use `subscription.account` to pin one named
+account instead. A profile cannot contain both. See the
+[named-account sign-in instructions](../desktop/subscriptions/README.md#several-chatgpt-accounts-on-a-machine-without-a-browser).
+
+A run leases one account at a time. An HTTP 429 puts that account in cooldown
+for `subscription.cooldown_minutes` (default 45). An HTTP 401 or 403 marks it
+`needs_login` and keeps it out of the pool until cleared. After signing in again,
+run `python3 -m runner.account_pool clear ACCOUNT` as the worker user. If the
+coding attempt fails because its account is cooling down or needs sign-in, the
+runner releases it before trying another account.
+
+`subscription.max_wait_minutes` limits each wait for a free account (default 8,
+capped at 10). The runner can stop waiting early if no eligible account can
+become free in time. Workers sharing the same home directory coordinate leases,
+cooldowns and sign-in status through `~/.flywheel-subscriptions/pool.json`,
+protected by an exclusive lock on `~/.flywheel-subscriptions/pool.json.lock`.
+
+If no account becomes available within the wait budget, the error starts with
+“No ChatGPT account is available:” and reports which accounts are busy, resting
+(with time remaining), or need sign-in. If the run tries every account in the
+pool and each attempt stops due to cooldown or rejected sign-in, the error
+instead starts with “No ChatGPT account could finish this run”. Both errors end
+with “The run can be started again once one is free.”
+
+### Other coding agents (Pi, OpenCode, Freehand, goose, mini-swe-agent)
+
+Set `"agent"` in the worker profile to `mini-swe-agent`, `pi`, `opencode`, `freehand` or `goose` instead of
+the default `hermes`. Checkout, patch collection, the independent check, receipts and `tests_passed` are the same
+code path; only the agent container changes. Adapters live in `runner/harnesses.py`, image recipes in
+`runner/images/<agent>/`, and `benchmarks/coding_harness/` runs them side by side. Prototype: untested against real
+installs (see the pull request).
+
+- Build the agent image and put its name in `hermes_image` (the field names the agent-stage image). Pin by digest.
+- Every one of these agents runs under `runner/harness_guest.py`, which serves an OpenAI-compatible endpoint on
+  loopback for the agent, forwards it, and counts tokens. With a `subscription` profile the container stays
+  offline and completions go through the same desktop transport as Hermes, so the agent uses the owner's ChatGPT
+  plan without ever seeing a token. With `base_url` and `key_env` the guest forwards to that endpoint.
+- `harness_timeout_seconds` (default 570, at most 585) stops the agent before the 600 second stage cap so the patch
+  is still collected. An agent stopped this way has its patch checked but is never reported as passed.
+- `"metered": true` runs Hermes through the same guest so its tokens are counted too.
+- mini-swe-agent limits live under `mini`: `step_limit` (default 50), `cost_limit` in dollars (default 0.5),
+  `wall_time_limit_seconds` (default 540, below `harness_timeout_seconds`) and `command_timeout` (default 60).
+  `Submitted` is a normal run. `LimitsExceeded`, `TimeExceeded` and `RepeatedFormatError` still produce a patch that is
+  checked, but `tests_passed` is false. Any other failure fails the step. The artifact body carries the exit status,
+  steps, cost, trajectory hash and first 30 commands.
+- `"driver": "acp"` drives `hermes`, `opencode`, `goose` or `pi` over the Agent Client Protocol (v1, stdio)
+  instead of their native headless command, with the same endpoint, metering and subscription transport.
+  `session/request_permission` is answered by one policy (deny network fetches and paths outside the work
+  directory) and the `session/update` stream is summarised into the run record. The agent images pin the
+  protocol (`FLYWHEEL_ACP_PROTOCOL=1`) and the adapter version (`FLYWHEEL_ACP_ADAPTER`). The run record's
+  `harness.acp` carries both, plus the name and version the agent reports. An agent on another protocol version
+  is refused, and an image without the ACP binary fails with a message naming the missing command. See
+  `benchmarks/coding_harness/README.md`.
+- The artifact body also carries the agent's exit code, run time, model calls and token counts.
+
 Phase 1 supports a single SHA-1 Git worktree snapshot, installed dependencies,
 and complete patches up to 24 KB with UTF-8 serialized diffs. Submodules and
 LFS content hydration are outside this version. The model has up to ten
@@ -332,6 +394,15 @@ disposable container with no checkout, publisher credential or host volume.
 The assigned reviewer sees functional findings in Flywheel, anchored to added or removed
 lines of the captured revision. Follow-up changes appear as separate reviews.
 Reviewers can request rework or approve the report in the usual approval inbox.
+
+The agent stage has two time limits, both set in the coding profile.
+`agent_seconds` (default 2700) caps one agent container and `job_seconds`
+(default 600 more than `agent_seconds`) caps the whole step from checkout to patch
+collection, so a brief that is still working is not stopped by a fixed wall.
+`idle_seconds` (default 600) is the quiet window: when the coding volume's newest
+modification time, file count and total bytes do not change for that long, the stage
+stops with an idle error rather than a timeout, so a wedged agent cannot hold the
+worker. Set `job_seconds` above `agent_seconds`; the profile is rejected otherwise.
 
 Set `container_engine` in the coding profile to `docker` (default) or `podman`.
 Use Linux containers, the same locally installed Hermes and verifier images,

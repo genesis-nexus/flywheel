@@ -1,4 +1,5 @@
 """Provider contracts, evidence extraction, baseline semantics and incomplete-page checks."""
+import base64
 import io
 import json
 import os
@@ -13,10 +14,20 @@ sys.path.insert(0,str(ROOT))
 from intake.providers import collect, github, jira, projects, qmetry
 from intake.files import extract
 from intake.service import Intake
-from intake.store import db
+from intake.store import WORKING_RULES, brief, db
 
 
 class Sources(unittest.TestCase):
+    def test_brief_includes_working_rules_once(self):
+        spec = dict(repository="o/r")
+        record = dict(title="Checkout", body="Verify totals", link="", key="I", revision="1", evidence={})
+        for includes_rules in (False, True):
+            with self.subTest(includes_rules=includes_rules):
+                body = record["body"] + ("\n\n" + WORKING_RULES if includes_rules else "")
+                assembled = brief(spec, dict(record, body=body))
+                self.assertIn(body, assembled)
+                self.assertEqual(assembled.count(WORKING_RULES), 1)
+
     def test_github_repository_discovery_and_rotation(self):
         from runner.publisher import RemoteError
         with tempfile.TemporaryDirectory() as tmp:
@@ -245,6 +256,64 @@ class Sources(unittest.TestCase):
                 service.pull("dev",board_source)
             self.assertEqual({c["revision"] for c in service.board(owner)},{"1","2"})
             self.assertEqual([c["revision"] for c in service.board(owner) if c.get("run")],["1"])
+
+    def test_pause_file_location(self):
+        # The production path must not depend on the working directory.
+        import intake.service as service_module
+        previous = os.getcwd()
+        with tempfile.TemporaryDirectory() as elsewhere:
+            os.chdir(elsewhere)
+            try:
+                self.assertEqual(service_module.PAUSE_FILE, ROOT / ".flywheel" / "PAUSE")
+                self.assertTrue(service_module.PAUSE_FILE.is_absolute())
+            finally:
+                os.chdir(previous)
+
+    def test_dispatch_pause_switches(self):
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            root = Path(tmp)
+            path = root / "hub.sqlite"
+            with db(path) as c:
+                c.executescript((ROOT / "db/schema.sql").read_text())
+                c.execute("INSERT INTO templates VALUES('build','{}')")
+            owner = {"id":"dev", "role":"editor", "central_token":"fixture", "token":"fixture"}
+            service = Intake(path, {"users":[owner]}, {}, "http://127.0.0.1")
+            spec = dict(kind="upload", target="central", template="build", reviewer="dev", repository="o/r")
+            source = service.create("dev", spec, False)["id"]
+            csv = base64.b64encode(b"ID,Title,Criteria\n1,Checkout,Verify totals\n").decode()
+            service.action("dev", "upload", {"source":source, "name":"work.csv", "bytes":csv})
+            row = service.state("dev")["items"][0]
+            service.action("dev", "accept", dict(source=source, id=row["id"], revision=row["revision"], brief="Verify totals"))
+            queued = service.state("dev")["runs"]
+            self.assertEqual(len(queued), 1)
+            pause = root / ".flywheel" / "PAUSE"
+            pause.parent.mkdir()
+            with patch("intake.service.PAUSE_FILE", pause), patch.dict(os.environ), \
+                    patch("intake.service.urlopen") as launch:
+                os.environ.pop("FLYWHEEL_IDENTITY_PROFILE", None)
+                os.environ.pop("FLYWHEEL_PAUSE", None)
+                service.dispatch()
+                launch.assert_called_once()
+                request = launch.call_args.args[0]
+                self.assertEqual(request.full_url, "http://127.0.0.1/api/runs")
+                self.assertEqual(json.loads(request.data)["brief"].count(WORKING_RULES), 1)
+                # The mock hub does not record a receipt, so the launch stays pending.
+                launch.reset_mock()
+
+                def assert_paused():
+                    with self.assertLogs("intake.service", level="WARNING") as log:
+                        service.dispatch()
+                        launch.assert_not_called()
+                    self.assertEqual(len(log.records), 1)
+                    self.assertEqual(service.state("dev")["runs"], queued)
+
+                with patch.dict(os.environ, FLYWHEEL_PAUSE="1"):
+                    assert_paused()
+                pause.touch()
+                assert_paused()
+                pause.unlink()
+                service.dispatch()
+                launch.assert_called_once()
 
     def test_partial_pull_preserves_baseline(self):
         with tempfile.TemporaryDirectory() as tmp:
