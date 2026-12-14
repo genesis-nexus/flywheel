@@ -667,3 +667,48 @@ test('a rejected request keeps the provider reset window on the error', async ()
     assert.equal(err.resetAt, null);
   } finally { global.fetch = native; }
 });
+
+// A synthetic seat: an in-memory credential store and a private temp directory for the header probe.
+async function seat(t, saved = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-seat-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  const secret = new Map([['chatgpt', JSON.stringify({scope:'resource.invoke chatgpt.tokens.use.direct',
+    access:'synthetic-access-0', refresh:'synthetic-refresh-0', expiry:Date.now() + 45000, client:'oaiapp_1', ...saved})]]);
+  const state = new Map();
+  const ctx = {dir, globalState:{get:k => state.get(k), update:async (k, v) => state.set(k, v)},
+    secrets:{get:async k => secret.get(k), store:async (k, v) => secret.set(k, v)}};
+  return {ctx, secret, stored:() => JSON.parse(secret.get('chatgpt'))};
+}
+const grantReply = n => Response.json({access_token:'synthetic-access-' + n, refresh_token:'synthetic-refresh-' + n,
+  expires_in:60, token_type:'bearer', scope:'resource.invoke chatgpt.tokens.use.direct'});
+const catalogReply = () => Response.json({models:[{visibility:'list', slug:'fixture', display_name:'Fixture'}]});
+const sseReply = text => new Response('data: ' + JSON.stringify({type:'response.completed', response:{output:[
+  {type:'message', content:[{type:'output_text', text}]}]}}) + '\n\n');
+const noBrowser = calls => async () => { calls.push('openBrowser'); return false; };
+
+test('connect exposes a refresh that forces a grant and returns only the lifetime', async t => {
+  const {ctx, stored} = await seat(t);
+  const native = global.fetch, grants = [], browser = [];
+  global.fetch = async (url, options = {}) => {
+    if (url.endsWith('/oauth/token')) { grants.push(new URLSearchParams(options.body)); return grantReply(grants.length); }
+    if (url.endsWith('/models')) return catalogReply();
+    throw new Error('unexpected ' + url);
+  };
+  try {
+    const before = stored().expiry;
+    const connection = await connect(ctx, noBrowser(browser));
+    assert.equal(grants.length, 0, 'a fresh token is not refreshed at connect');
+    assert.equal(typeof connection.refresh, 'function');
+    const result = await connection.refresh();
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0].get('grant_type'), 'refresh_token');
+    assert.equal(grants[0].get('refresh_token'), 'synthetic-refresh-0');
+    const after = stored();
+    assert.ok(after.expiry > before, 'stored expiry moved forward');
+    assert.deepEqual([after.access, after.refresh], ['synthetic-access-1', 'synthetic-refresh-1']);
+    assert.deepEqual(Object.keys(result).sort(), ['expires_in', 'expiry']);
+    assert.deepEqual(result, {expiry:after.expiry, expires_in:60});
+    assert.doesNotMatch(JSON.stringify(result), /synthetic/);
+    assert.deepEqual(browser, []);
+  } finally { global.fetch = native; }
+});

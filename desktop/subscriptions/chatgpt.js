@@ -266,17 +266,35 @@ async function completed(body) {
 async function connect(ctx, openBrowser) {
   let saved = JSON.parse(await ctx.secrets.get('chatgpt') || 'null');
   if (!saved || (saved.expiry <= Date.now() && !saved.refresh)) saved = await signIn(ctx, openBrowser, saved);
+  // One refresh_token grant at a time, shared by the expiry check, a forced refresh and a 401 retry:
+  // refresh tokens rotate, so a second concurrent grant would spend the token the first one just stored.
   let refreshing;
-  async function token() {
-    if (saved.expiry > Date.now() + 30000) return saved.access;
+  function renew() {
     if (!refreshing) refreshing = (async () => {
-      const data = await grant({grant_type:'refresh_token', client_id:saved.client, refresh_token:saved.refresh});
-      const updated = credential(data,saved);
+      let data, updated;
+      try { data = await grant({grant_type:'refresh_token', client_id:saved.client, refresh_token:saved.refresh}); }
+      catch (err) {
+        // The token endpoint refused the grant itself (invalid_grant and friends): only a new sign-in helps.
+        if ([400,401,403].includes(err?.status)) err.needsLogin = true;
+        throw err;
+      }
+      // A grant without the plan scope has already spent the old refresh token, so this seat needs a sign-in too.
+      try { updated = credential(data,saved); } catch (err) { err.needsLogin = true; throw err; }
       await ctx.secrets.store('chatgpt', JSON.stringify(updated));
       saved = updated;
-      return saved.access;
+      return {expiry:saved.expiry, expires_in:data.expires_in};
     })().finally(() => { refreshing = undefined; });
     return refreshing;
+  }
+  async function token() {
+    if (saved.expiry > Date.now() + 30000) return saved.access;
+    await renew();
+    return saved.access;
+  }
+  // Forces a grant whatever the clock says. Resolves the lifetime only, never a token.
+  async function refresh() {
+    const {expiry, expires_in} = await renew();
+    return {expiry, expires_in};
   }
   const headers = async () => ({Authorization:'Bearer ' + await token()});
   const probeDir = probeEnabled() ? (ctx.dir || desktopProbeDir()) : undefined;
@@ -295,7 +313,7 @@ async function connect(ctx, openBrowser) {
     const res = await request(resource + '/responses', {method:'POST', headers:{...await headers(), 'Content-Type':'application/json'},
       signal, body:JSON.stringify(responsesInput(body))}, probeDir);
     return completed(res.body);
-  }};
+  }, refresh};
 }
 module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope,
   desktopProbeDir, probeEnabled, recordNames};
