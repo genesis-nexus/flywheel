@@ -362,6 +362,38 @@ test('loopback bridge requires its session token, pins the model, and stops on d
   } finally { server?.stop(); await fs.rm(dir,{recursive:true,force:true}); }
 });
 
+test('stop() deletes its own descriptor and a failed descriptor write leaves no temporary file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'fw-descriptor-'));
+  const reply = async () => ({role:'assistant',content:'ok'});
+  const descriptor = path.join(dir,'copilot.json');
+  const read = async () => JSON.parse(await fs.readFile(descriptor,'utf8'));
+  const servers = [];
+  try {
+    const first = await listen(dir,'copilot','fixture',reply); servers.push(first);
+    const firstToken = (await read()).token;
+    await first.stop();
+    await assert.rejects(fs.stat(descriptor),{code:'ENOENT'});
+    await first.stop();  // already gone: still resolves
+    // A later run replaces the descriptor (a model switch listens before it stops the old bridge);
+    // stopping the earlier run must leave the live one's descriptor in place.
+    const older = await listen(dir,'copilot','fixture',reply); servers.push(older);
+    const newer = await listen(dir,'copilot','fixture',reply); servers.push(newer);
+    const live = await read();
+    assert.notEqual(live.token,firstToken);
+    await older.stop();
+    assert.deepEqual(await read(),live);
+    await newer.stop();
+    await assert.rejects(fs.stat(descriptor),{code:'ENOENT'});
+    // The descriptor cannot be written (its name is taken by a directory): listen fails, removes its
+    // temporary file, and stop() on that path leaves what was there alone.
+    await fs.mkdir(path.join(dir,'chatgpt.json'));
+    await assert.rejects(listen(dir,'chatgpt','fixture',reply));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual((await fs.readdir(dir)).filter(name => name.endsWith('.tmp')),[]);
+    assert.ok((await fs.stat(path.join(dir,'chatgpt.json'))).isDirectory());
+  } finally { await Promise.all(servers.map(s => s.stop())); await fs.rm(dir,{recursive:true,force:true}); }
+});
+
 test('ChatGPT sign-in exercises PKCE, loopback state, signed identity, consent, and account-specific models', async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-sign-in-'));
   t.after(() => fs.rm(dir, {recursive:true, force:true}));
