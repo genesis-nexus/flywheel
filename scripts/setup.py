@@ -401,7 +401,10 @@ def write_profile(args, engine, path, repository, revision, subscription, model)
     settings = {
         "repository": repository, "checkout": str(path), "revision": revision,
         "container_engine": engine, "hermes_image": DEFAULT_HERMES_IMAGE,
-        "verifier_image": DEFAULT_HERMES_IMAGE, "network": DEFAULT_MODEL_NETWORK,
+        "verifier_image": DEFAULT_HERMES_IMAGE,
+        # A plan connection reaches the model through the host bridge, so the worker runs with
+        # no network at all. Only a model server needs a network to reach.
+        "network": "none" if subscription else DEFAULT_MODEL_NETWORK,
         "verification": "patch", "check": "", "agent": "hermes", "model": model,
     }
     if subscription:
