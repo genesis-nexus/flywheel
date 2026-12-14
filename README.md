@@ -55,6 +55,13 @@ On macOS or Linux with Python 3.12 installed:
 curl -fsSL https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
 ```
 
+While this repository is private, the same command needs a token that can read it:
+
+```sh
+curl -fsSL -H "Authorization: token $GITHUB_TOKEN" \
+  https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts/install.sh | sh
+```
+
 That downloads the newest published archive for your platform, checks it against its published
 checksum, unpacks it into `~/.local/share/flywheel`, and puts `flywheel` on `PATH` in `~/.local/bin`.
 `flywheel upgrade` moves an install onto a newer release and carries the workspace across.

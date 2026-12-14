@@ -117,6 +117,9 @@ curl -fsSL https://raw.githubusercontent.com/genesis-nexus/flywheel/main/scripts
 curl -fsSL ... | sh -s -- --version v0.2.0 --dir ~/opt/flywheel --dry-run
 ```
 
+While the repository is private, add a token that can read it:
+`curl -fsSL -H "Authorization: token $GITHUB_TOKEN" ... | sh`.
+
 It needs `curl` or `wget` and Python 3.12. Windows installs from the `.zip` archive and runs
 `flywheel.cmd` from the folder it extracted into.
 
