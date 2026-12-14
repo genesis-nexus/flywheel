@@ -449,6 +449,8 @@ def write_publisher(args, repository):
     if not args.github_token:
         raise SetupError("Pass --github-token with a token that can write contents and pull requests "
                          "on this repository, or pass --no-publish")
+    from_environment = args.github_token in (os.environ.get("GITHUB_TOKEN"), os.environ.get("GH_TOKEN"))
+    note(f"using the GitHub token from {'the environment' if from_environment else '--github-token'}")
     try:
         saved = discover_publisher(repository, {"auth_method": "pat", "pat": args.github_token}, {})
     except (ValueError, OSError) as error:

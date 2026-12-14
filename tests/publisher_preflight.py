@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.error import URLError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runner.publisher import publisher_profile, check_pin
@@ -63,6 +64,30 @@ class PublisherPreflight(unittest.TestCase):
         cfg = publisher_profile(self.profile, self.coding)
         self.assertNotIn("revision_lag", cfg)
         check_pin(self.coding, cfg)
+
+
+class PublisherConnectionMessage(unittest.TestCase):
+    """A connection that never completes must name the error and the call, not just "try again"."""
+
+    def test_a_connection_failure_names_the_error_and_the_call(self):
+        from runner import publisher
+        saved = publisher.GitHub
+
+        class Unreachable(publisher.GitHub):
+            def request(self, method, path, body=None, token=None):
+                self.last_request = method + " https://api.github.com" + path
+                raise URLError("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+
+        publisher.GitHub = Unreachable
+        try:
+            with self.assertRaises(ValueError) as caught:
+                publisher.discover_publisher("acme/example", {"auth_method": "pat", "pat": "t" * 40}, {})
+        finally:
+            publisher.GitHub = saved
+        message = str(caught.exception)
+        self.assertIn("URLError", message)
+        self.assertIn("while asking GET https://api.github.com/repos/acme/example", message)
+        self.assertIn("proxy", message)
 
 
 if __name__ == "__main__":
