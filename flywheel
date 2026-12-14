@@ -1,16 +1,71 @@
 #!/bin/sh
 # The Flywheel command, run from the folder it was extracted into.
 set -eu
-root=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "Install Python 3.12 or newer, then run this command again." >&2
+case "$0" in
+    */*) root=$(CDPATH= cd -P "${0%/*}" && pwd) ;;
+    *) root=$(CDPATH= cd -P . && pwd) ;;
+esac
+
+# Find an interpreter that can run the command, rather than trusting the name `python3`.
+# A machine can answer `python3` with an old build or with the Xcode stub that asks for the
+# command line tools, while the Python the user actually installed is only reachable as
+# `python3.13` or `python3.15`. Every candidate is asked its own version, and the newest
+# suitable one wins.
+MINIMUM_MAJOR=3
+MINIMUM_MINOR=12
+candidate=""
+candidate_major=0
+candidate_minor=0
+found=""
+seen=""
+
+consider() {
+    path=$1
+    [ -n "$path" ] || return 0
+    case " $seen " in *" $path "*) return 0 ;; esac
+    seen="$seen $path"
+    version=$("$path" -c 'import sys; print("%d %d" % sys.version_info[:2])' 2>/dev/null) || return 0
+    major=${version%% *}
+    minor=${version##* }
+    case "$major$minor" in *[!0-9]*|"") return 0 ;; esac
+    found="$found $path ($major.$minor)"
+    if [ "$major" -gt "$MINIMUM_MAJOR" ] ||
+       { [ "$major" -eq "$MINIMUM_MAJOR" ] && [ "$minor" -ge "$MINIMUM_MINOR" ]; }; then
+        if [ "$major" -gt "$candidate_major" ] ||
+           { [ "$major" -eq "$candidate_major" ] && [ "$minor" -gt "$candidate_minor" ]; }; then
+            candidate=$path
+            candidate_major=$major
+            candidate_minor=$minor
+        fi
+    fi
+}
+
+consider "${FLYWHEEL_PYTHON:-}"
+saved_ifs=$IFS
+IFS=:
+for directory in $PATH; do
+    IFS=$saved_ifs
+    [ -n "$directory" ] || directory=.
+    consider "$directory/python3"
+    for path in "$directory"/python3.* "$directory"/python; do
+        [ -x "$path" ] || continue
+        consider "$path"
+    done
+    IFS=:
+done
+IFS=$saved_ifs
+
+if [ -z "$candidate" ]; then
+    if [ -n "$found" ]; then
+        echo "Flywheel needs Python $MINIMUM_MAJOR.$MINIMUM_MINOR or newer. Found:$found." >&2
+    else
+        echo "Flywheel needs Python $MINIMUM_MAJOR.$MINIMUM_MINOR or newer, and no Python was found on PATH." >&2
+    fi
+    echo "Install Python $MINIMUM_MAJOR.$MINIMUM_MINOR or newer, then run this command again. On macOS, run: brew install python" >&2
     exit 1
 fi
-if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>&1; then
-    echo "Flywheel needs Python 3.12 or newer. On macOS, run: brew install python" >&2
-    exit 1
-fi
+
 PYTHONPATH="$root${PYTHONPATH:+:$PYTHONPATH}"
 PYTHONSAFEPATH=1
 export PYTHONPATH PYTHONSAFEPATH
-exec python3 -m cli "$@"
+exec "$candidate" -m cli "$@"
