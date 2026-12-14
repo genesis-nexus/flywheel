@@ -1,13 +1,10 @@
 #!/bin/sh
 # Start the local and central Flywheel consoles.
+# Kept for muscle memory: it hands over to the flywheel command, which finds a suitable Python
+# the same way, so there is one interpreter rule in the package instead of two.
 set -eu
-root=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
-if ! command -v python3 >/dev/null 2>&1; then
-    echo "Install Python 3.12 or newer, then run this command again." >&2
-    exit 1
-fi
-if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' >/dev/null 2>&1; then
-    echo "Flywheel needs Python 3.12 or newer. On macOS, run: brew install python" >&2
-    exit 1
-fi
-exec python3 "$root/scripts/dev.py" "$@"
+case "$0" in
+    */*) root=$(CDPATH= cd -P "${0%/*}" && pwd) ;;
+    *) root=$(CDPATH= cd -P . && pwd) ;;
+esac
+exec "$root/flywheel" start "$@"

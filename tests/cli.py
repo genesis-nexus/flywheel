@@ -32,6 +32,8 @@ def build_install(destination):
     for name in MODULES:
         shutil.copy(ROOT / "cli" / name, destination / "cli" / name)
     shutil.copy(ROOT / "VERSION", destination / "VERSION")
+    shutil.copy(ROOT / "flywheel", destination / "flywheel")
+    (destination / "flywheel").chmod(0o755)
     (destination / "scripts").mkdir()
     return destination
 
@@ -185,6 +187,64 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("doctor", "--local-port", "7491", "--hub-port", "7492", path=binaries)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Ready.", result.stdout)
+
+
+class InterpreterDiscoveryTests(unittest.TestCase):
+    """A newer Python must be found even when `python3` is old, missing, or a stub.
+
+    macOS answers `python3` with an Apple build that can be older than what the user installed,
+    or with a stub that exits asking for the command line tools, while the Python they actually
+    use is only on PATH as `python3.13` or `python3.15`.
+    """
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.install = build_install(self.folder / "install")
+        self.home = self.folder / "home"
+        self.home.mkdir()
+        self.bin = self.folder / "bin"
+        self.bin.mkdir()
+
+    def run_shim(self):
+        environment = dict(os.environ, HOME=str(self.home), PATH=str(self.bin))
+        environment.pop("PYTHONPATH", None)
+        environment.pop("FLYWHEEL_PYTHON", None)
+        return subprocess.run([str(self.install / "flywheel"), "version"], cwd=str(self.install),
+                              env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    @unittest.skipIf(sys.version_info < (3, 12), "needs a 3.12 interpreter to point at")
+    def test_a_versioned_name_alone_is_enough(self):
+        os.symlink(sys.executable, self.bin / "python3.13")
+        result = self.run_shim()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("flywheel", result.stdout)
+
+    @unittest.skipIf(sys.version_info < (3, 12), "needs a 3.12 interpreter to point at")
+    def test_a_broken_python3_does_not_hide_a_working_one(self):
+        stub = self.bin / "python3"
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        os.symlink(sys.executable, self.bin / "python3.13")
+        result = self.run_shim()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("flywheel", result.stdout)
+
+    @unittest.skipIf(sys.version_info < (3, 12), "needs a 3.12 interpreter to point at")
+    def test_the_newest_suitable_interpreter_wins(self):
+        os.symlink(sys.executable, self.bin / "python3.13")
+        os.symlink(sys.executable, self.bin / "python3.12")
+        result = self.run_shim()
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_an_old_interpreter_is_named_in_the_refusal(self):
+        old = self.bin / "python3"
+        old.write_text('#!/bin/sh\nif [ "$1" = "-c" ]; then echo "3 10"; exit 0; fi\nexit 1\n', encoding="utf-8")
+        old.chmod(0o755)
+        result = self.run_shim()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("3.10", result.stdout)
+        self.assertIn("3.12 or newer", result.stdout)
 
 
 class InstallTests(unittest.TestCase):
