@@ -344,7 +344,8 @@ class CodingConsole:
             if not model:
                 if source=="copilot-cli":
                     raise CodingError("Start Flywheel with --copilot-cli, then refresh connections")
-                raise CodingError("Connect this subscription in VS Code, then check the connection again")
+                raise CodingError("Connect this subscription in VS Code, or run scripts/setup.py --model chatgpt "
+                                  "on a machine without one, then check the connection again")
             for field in ("base_url", "network"):
                 fields.pop(field)
             fields.update(model=model, subscription=dict(provider=source, owner=LOCAL_WORKER_OWNER))
