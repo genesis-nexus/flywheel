@@ -10,13 +10,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runner import account_pool, hermes_coding, subscriptions
+from runner import account_pool, hermes_coding, subscription_transport, subscriptions
 from runner.hermes_coding import CodingError
 
 SUB = dict(provider="chatgpt", owner="o", accounts=["a1", "a2", "a3"])
@@ -57,20 +58,22 @@ class Clock:
 
 
 class Bridge:
-    """A fake per-account bridge whose answer status can be changed."""
+    """A fake per-account bridge whose answer status and JSON body can be changed."""
     def __init__(self, home, account):
         self.status = 200
         self.statuses = []  # answered first, in order, before falling back to status
+        self.body = {}  # the JSON body of every answer, e.g. the bridge's error envelope
+        self.requests = []  # every request body it was sent, decoded
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
+                bridge.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 assert self.headers["Authorization"] == "Bearer " + "c" * 64
                 self.send_response(bridge.statuses.pop(0) if bridge.statuses else bridge.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(json.dumps(bridge.body).encode())
 
             def log_message(self, *args):
                 pass
@@ -380,6 +383,45 @@ class Production(unittest.TestCase):
             with self.assertRaisesRegex(CodingError, "No ChatGPT account is available.*resting"):
                 hermes_coding.coding_artifact(dict(self.profile, subscription=dict(SUB, max_wait_minutes=1)), dict(lease_id="l2"))
         self.assertEqual(seen, ["a1", "a2", "a3"])  # the second run never started a worker
+
+    def envelope(self, **fields):
+        """The bridge's completion error body: today's message plus the additive reset fields."""
+        return {"error": {"message": "Subscription request failed (provider status 429, Error). Check sign-in, "
+                                     "selected model and plan allowance.",
+                          "provider_status": 429, "retry_after_seconds": None, "reset_at": None, **fields}}
+
+    def rested_for(self, account, statuses):
+        """Run the transport and return how many seconds from the run the account rests (bounded both sides)."""
+        before = time.time()
+        seen, _ = self.transport_many(account, statuses)
+        after = time.time()
+        until = account_pool.for_profile(self.profile).get(account)["until"]
+        return seen, until - after, until - before
+
+    def test_a_429_rest_uses_the_reset_window_the_provider_sent(self):
+        self.bridges["a1"].body = self.envelope(retry_after_seconds=600)
+        seen, low, high = self.rested_for("a1", [429])
+        self.assertEqual(seen, [429])
+        self.assertTrue(low <= 600 <= high, (low, high))  # ten minutes, not 45
+        # Only an absolute reset time: the window is counted from now.
+        self.bridges["a2"].body = self.envelope(reset_at=time.time() + 900)
+        _, low, high = self.rested_for("a2", [429])
+        self.assertTrue(low - 2 <= 900 <= high + 2, (low, high))
+        # A body that is not the envelope (an older bridge) rests for the profile cooldown, as before.
+        self.bridges["a3"].body = {"detail": "busy"}
+        _, low, high = self.rested_for("a3", [429])
+        self.assertTrue(low <= 45 * 60 <= high, (low, high))
+
+    def test_the_reset_hint_tolerates_what_a_bridge_might_send(self):
+        hint = subscription_transport.reset_hint
+        self.assertEqual(hint(json.dumps(self.envelope(retry_after_seconds=120, reset_at=1.7e9)).encode()), (120, 1.7e9))
+        self.assertEqual(hint(b'{"error": {"retry_after_seconds": "90", "reset_at": " 1700000000 "}}'), (90.0, 1.7e9))
+        self.assertEqual(hint(b'{"error": {"message": "x"}}'), (None, None))  # an old bridge: message only
+        self.assertEqual(hint(b'{"error": {"retry_after_seconds": "soon", "reset_at": true}}'), (None, None))
+        self.assertEqual(hint(b'{"error": {"retry_after_seconds": "nan", "reset_at": ' + b"9" * 400 + b'}}'), (None, None))
+        for junk in (b"", b"{}", b"[]", b'"error"', b'{"error": "x"}', b'{"error": [1]}', b"data: {}\n\n",
+                     b"<html>502</html>", b"\xff\xfe", None):
+            self.assertEqual(hint(junk), (None, None), junk)
 
     def test_a_pooled_transport_marks_the_account_unpooled_ones_do_not(self):
         code, _ = self.transport("a3")

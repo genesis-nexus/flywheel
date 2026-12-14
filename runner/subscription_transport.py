@@ -2,12 +2,14 @@
 import base64
 import http.client
 import json
+import math
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
+import time
 import uuid
 
 
@@ -64,6 +66,37 @@ def desktop(record, method, path, data=None, *, status_file=None):
         conn.close()
 
 
+def _number(value):
+    """A finite int or float, accepting one written as a string; None for anything else (bools included)."""
+    try:
+        value = float(value) if isinstance(value, str) else value
+        return value if type(value) in (int, float) and math.isfinite(value) else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def reset_hint(payload):
+    """(retry_after_seconds, reset_at) from the bridge's completion error body, each None when absent or unusable.
+
+    The bridge adds both fields to {"error": {...}} next to the unchanged message. An older bridge, a stream or
+    any other body gives (None, None), so the caller falls back to the profile cooldown."""
+    try:
+        error = json.loads(payload)["error"]
+        return _number(error.get("retry_after_seconds")), _number(error.get("reset_at"))
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None, None
+
+
+def reset_window(payload, now=None):
+    """Seconds until the provider said the account resets: retry_after_seconds, else reset_at counted from now."""
+    retry_after, reset_at = reset_hint(payload)
+    if retry_after is not None:
+        return retry_after
+    if reset_at is not None:
+        return round(reset_at - (time.time() if now is None else now))
+    return None
+
+
 def selected_model(provider, account=None):
     status, _, payload = desktop(connection(provider, account), "GET", "/" + provider + "/status")
     model = json.loads(payload).get("model") if status == 200 else None
@@ -103,6 +136,7 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None, *, 
                 status, mime, payload = desktop(record, "POST", "/" + provider + "/v1/chat/completions", data,
                                                 status_file=status_file)
                 failures = 0 if 200 <= status < 300 else failures + 1
+                window = None if 200 <= status < 300 else reset_window(payload)
                 if pooled and (status in (401, 403, 429) or failures >= 3):
                     failures = 0  # rested now: three more failures in a row are needed to rest it again
                     try:
@@ -111,7 +145,8 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None, *, 
                         from account_pool import Pool, AccountsUnavailable
                     try:
                         # The profile's own cooldown, not the default.
-                        Pool(cooldown_minutes=45 if cooldown is None else cooldown).rest(account, status)
+                        Pool(cooldown_minutes=45 if cooldown is None else cooldown).rest(account, status,
+                                                                                         reset_seconds=window)
                     except AccountsUnavailable:
                         pass  # a broken pool state stops later runs from starting; this reply still goes back
                 print("FW_EVENT " + json.dumps({

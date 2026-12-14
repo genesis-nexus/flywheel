@@ -150,12 +150,15 @@ class Pool:
             if entry["lease"] and entry["lease"]["id"] == lease:
                 entry["lease"] = None
 
-    def rest(self, name, status):
-        """Record a model response status: 401 and 403 flag a rejected sign-in, any other status rests the account."""
+    def rest(self, name, status, reset_seconds=None):
+        """Record a model response status: 401 and 403 flag a rejected sign-in, any other status rests the account,
+        for the provider's own reset window when it sent one, else for the cooldown."""
+        usable = type(reset_seconds) in (int, float) and reset_seconds > 0
         with self._state() as state:
             entry = self._entry(state, name)
             if status not in (401, 403):
-                entry.update(until=self.clock() + self.cooldown, reason="plan limit (429)" if status == 429 else f"repeated {status}")
+                entry.update(until=self.clock() + (reset_seconds if usable else self.cooldown),
+                             reason="plan limit (429)" if status == 429 else f"repeated {status}")
             elif status in (401, 403):
                 entry.update(needs_login=True, reason=f"sign-in rejected ({status})")
 
