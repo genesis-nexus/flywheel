@@ -89,6 +89,46 @@ class SetupScriptTests(unittest.TestCase):
         self.assertIn("Pass --repo owner/repository and Flywheel clones it", result.stdout)
         self.assertNotIn("Traceback", result.stdout)
 
+    def test_a_failed_clone_shows_what_git_said(self):
+        failing = self.bin / "git"
+        failing.write_text("#!/bin/sh\n"
+                           "echo \"fatal: Authentication failed for 'https://github.com/acme/widgets.git/'\" >&2\n"
+                           "exit 128\n", encoding="utf-8")
+        failing.chmod(0o755)
+        result = self.setup("--repo", "acme/widgets", "--github-token", "tok", "--no-publish", *self.endpoint())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("Authentication failed", result.stdout)
+        self.assertIn("--checkout", result.stdout)
+        self.assertNotIn("Traceback", result.stdout)
+
+    def test_a_folder_left_by_an_interrupted_clone_is_named(self):
+        partial = self.home / "flywheel-projects" / "widgets"
+        partial.mkdir(parents=True)
+        (partial / "README.md").write_text("half a clone", encoding="utf-8")
+        result = self.setup("--repo", "acme/widgets", "--github-token", "tok", "--no-publish", *self.endpoint())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("already exists and is not a git checkout", result.stdout)
+        self.assertIn(str(partial), result.stdout)
+
+    def test_a_clone_that_never_finishes_is_stopped(self):
+        module = load_setup()
+        slow = self.bin / "git"
+        slow.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+        slow.chmod(0o755)
+        saved = dict(os.environ)
+        os.environ["PATH"] = f"{self.bin}:{saved['PATH']}"
+        os.environ["HOME"] = str(self.home)
+        module.CLONE_TIMEOUT = 1
+        try:
+            with self.assertRaises(module.SetupError) as caught:
+                module.clone_repository("acme/widgets", "tok")
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+        message = str(caught.exception)
+        self.assertIn("did not finish", message)
+        self.assertIn("--checkout", message)
+
     def test_copilot_without_the_cli_is_one_sentence(self):
         result = self.setup("--check", "--checkout", str(self.checkout), "--model", "copilot",
                             path=f"{self.bin}:/usr/bin:/bin")
