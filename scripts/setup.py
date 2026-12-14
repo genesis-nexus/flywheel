@@ -25,7 +25,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 if sys.version_info < (3, 12):
-    sys.exit("Flywheel needs Python 3.12 or newer. On macOS, run: brew install python")
+    sys.exit(
+        "Flywheel needs Python 3.12 or newer. This is Python %d.%d.%d at %s.\n"
+        "Run the same command with a newer interpreter, for example: python3.13 %s\n"
+        "On macOS, run: brew install python"
+        % (sys.version_info[0], sys.version_info[1], sys.version_info[2], sys.executable, sys.argv[0])
+    )
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = ROOT / ".flywheel"
