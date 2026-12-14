@@ -10,7 +10,9 @@ for a holder that never releases), and is dropped at once when the process is go
 """
 import contextlib
 import fcntl
+import http.client
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -18,10 +20,28 @@ import time
 
 COOLDOWN_MINUTES = 45
 LEASE_SECONDS = 4 * 3600
+# A provider reset window is used as sent, within these bounds. Under a minute the run would only retry into the
+# limit; over six hours a window is more likely a misread field than a real plan reset, and six hours still beats
+# the 45 minute guess it replaces without parking a paid seat for a day.
+MIN_REST_SECONDS = 60
+MAX_REST_SECONDS = 6 * 3600
+PROBE_SECONDS = 300  # while every account rests, how often acquire_wait asks one whether it answers yet
 
 
 class AccountsUnavailable(RuntimeError):
     pass
+
+
+def _window(seconds):
+    """A provider reset window clamped to [MIN_REST_SECONDS, MAX_REST_SECONDS], or None when it is absent or not a
+    positive finite number (a number written as a string counts), so the caller keeps the cooldown."""
+    try:
+        seconds = float(seconds) if isinstance(seconds, str) else seconds
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds <= 0:
+            return None
+    except (ValueError, OverflowError):
+        return None
+    return min(max(seconds, MIN_REST_SECONDS), MAX_REST_SECONDS)
 
 
 def default_path():
@@ -124,9 +144,15 @@ class Pool:
                 parts.append(f"{n} is busy with another run")
         return "; ".join(parts)
 
-    def acquire_wait(self, lease, skip=(), max_wait=480):
-        """Wait up to max_wait seconds for an account. Raise AccountsUnavailable with the reason when none frees up."""
+    def acquire_wait(self, lease, skip=(), max_wait=480, probe=None):
+        """Wait up to max_wait seconds for an account. Raise AccountsUnavailable with the reason when none frees up.
+
+        With probe, a wait in which every usable account rests and none is busy no longer gives up on a rest that
+        outlasts the deadline. It wakes every PROBE_SECONDS (sooner when a rest ends or the deadline comes) and calls
+        probe(name) for one resting account: those not yet asked in this wait first, then the soonest to return.
+        True means the account answered a real request, so it is cleared and taken; False leaves its window alone."""
         deadline = self.clock() + max_wait
+        asked = {}  # account -> when this wait last probed it
         while True:
             name = self.acquire(lease, skip)
             if name:
@@ -135,14 +161,28 @@ class Pool:
                 now = self.clock()
                 usable, busy, rest_wait = self.outlook(state, now, skip)
                 why = self.describe(state, now)
+                resting = {n: state[n]["until"] for n in self.names
+                           if n not in skip and not state[n]["needs_login"] and state[n]["until"] > now}
             left = deadline - now
+            probing = probe is not None and usable and not busy and rest_wait is not None and left > 0
             # A busy account can be released at any moment, so keep polling it until the deadline.
             # Resting accounts only return at a known time: give up now if that is past the deadline.
             hopeless = not usable or left <= 0 or (not busy and (rest_wait is None or rest_wait > left))
-            if hopeless:
+            if hopeless and not probing:
                 raise AccountsUnavailable("No ChatGPT account is available: " + (why or "none configured")
                                           + ". The run can be started again once one is free.")
-            self.sleep(min(2 if busy else max(1, rest_wait), 10, max(left, 1)))
+            if not probing:
+                self.sleep(min(2 if busy else max(1, rest_wait), 10, max(left, 1)))
+                continue
+            self.sleep(min(PROBE_SECONDS, rest_wait, left))
+            name = min(resting, key=lambda n: (asked.get(n, -math.inf), resting[n], self.names.index(n)))
+            with self._state(write=False) as state:
+                now = self.clock()
+                if self._entry(state, name)["until"] <= now:
+                    continue  # its rest ended while this wait slept: no need to ask
+            asked[name] = now
+            if probe(name) is True:
+                self.clear(name)
 
     def release(self, name, lease):
         with self._state() as state:
@@ -150,12 +190,18 @@ class Pool:
             if entry["lease"] and entry["lease"]["id"] == lease:
                 entry["lease"] = None
 
-    def rest(self, name, status):
-        """Record a model response status: 401 and 403 flag a rejected sign-in, any other status rests the account."""
+    def rest(self, name, status, reset_seconds=None):
+        """Record a model response status: 401 and 403 flag a rejected sign-in, any other status rests the account,
+        for the provider's own reset window when it sent one, else for the cooldown."""
+        window = _window(reset_seconds)
         with self._state() as state:
             entry = self._entry(state, name)
             if status not in (401, 403):
-                entry.update(until=self.clock() + self.cooldown, reason="plan limit (429)" if status == 429 else f"repeated {status}")
+                reason = "plan limit (429)" if status == 429 else f"repeated {status}"
+                if window is None:
+                    entry.update(until=self.clock() + self.cooldown, reason=reason)
+                else:
+                    entry.update(until=self.clock() + window, reason=f"{reason}, resets in {window / 60:.0f} min (provider)")
             elif status in (401, 403):
                 entry.update(needs_login=True, reason=f"sign-in rejected ({status})")
 
@@ -171,6 +217,19 @@ class Pool:
     def clear(self, name):
         with self._state() as state:
             self._entry(state, name).update(until=0, needs_login=False, reason="")
+
+
+def bridge_answers(provider, name, model):
+    """The probe the coding path gives acquire_wait: True when the account's bridge answers one tiny completion with
+    a 2xx. Any other status, a missing descriptor or a bridge that is not running means the account is still out."""
+    try:
+        from . import subscription_transport as transport
+    except ImportError:  # loaded as a script next to the transport
+        import subscription_transport as transport
+    try:
+        return 200 <= transport.probe(provider, name, model) < 300
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
 
 
 def for_profile(profile, **overrides):

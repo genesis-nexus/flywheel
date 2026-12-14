@@ -577,7 +577,7 @@ class CodingTests(unittest.TestCase):
         class Pool:
             names = ["one", "two"]
             def __init__(self): self.acquired, self.released = [], []
-            def acquire_wait(self, lease, skip, max_wait):
+            def acquire_wait(self, lease, skip, max_wait, probe=None):
                 name = next(n for n in self.names if n not in skip)
                 self.acquired.append(name)
                 return name

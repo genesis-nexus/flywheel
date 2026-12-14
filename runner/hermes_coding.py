@@ -513,7 +513,8 @@ def _with_account(profile, job, session, metrics):
         if isinstance(session, WorkerSession):
             session.check()
         try:
-            account = pool.acquire_wait(lease, skip=tried, max_wait=wait)
+            account = pool.acquire_wait(lease, skip=tried, max_wait=wait,
+                probe=lambda name: account_pool.bridge_answers(sub["provider"], name, profile["model"]))
         except account_pool.AccountsUnavailable as exc:
             if isinstance(session, WorkerSession):
                 session.check()

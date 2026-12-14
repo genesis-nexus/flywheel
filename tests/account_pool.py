@@ -10,13 +10,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runner import account_pool, hermes_coding, subscriptions
+from runner import account_pool, hermes_coding, subscription_transport, subscriptions
 from runner.hermes_coding import CodingError
 
 SUB = dict(provider="chatgpt", owner="o", accounts=["a1", "a2", "a3"])
@@ -57,20 +58,22 @@ class Clock:
 
 
 class Bridge:
-    """A fake per-account bridge whose answer status can be changed."""
+    """A fake per-account bridge whose answer status and JSON body can be changed."""
     def __init__(self, home, account):
         self.status = 200
         self.statuses = []  # answered first, in order, before falling back to status
+        self.body = {}  # the JSON body of every answer, e.g. the bridge's error envelope
+        self.requests = []  # every request body it was sent, decoded
         bridge = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
+                bridge.requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 assert self.headers["Authorization"] == "Bearer " + "c" * 64
                 self.send_response(bridge.statuses.pop(0) if bridge.statuses else bridge.status)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(json.dumps(bridge.body).encode())
 
             def log_message(self, *args):
                 pass
@@ -214,6 +217,79 @@ class PoolState(unittest.TestCase):
             pool.rest(name, 403)
         with self.assertRaisesRegex(account_pool.AccountsUnavailable, "a1 needs sign-in"):
             pool.acquire_wait("r3")
+
+    def test_the_reset_window_is_clamped_and_the_reason_names_its_source(self):
+        self.assertEqual((account_pool.MIN_REST_SECONDS, account_pool.MAX_REST_SECONDS), (60, 6 * 3600))
+        for window, rested, reason in ((None, 45 * 60, "plan limit (429)"),
+                                       (600, 600, "plan limit (429), resets in 10 min (provider)"),
+                                       ("600", 600, "plan limit (429), resets in 10 min (provider)"),
+                                       (5, 60, "plan limit (429), resets in 1 min (provider)"),
+                                       (10 * 86400, 21600, "plan limit (429), resets in 360 min (provider)")):
+            self.pool.rest("a1", 429, reset_seconds=window)
+            entry = self.pool.get("a1")
+            self.assertEqual((entry["until"] - self.clock.now, entry["reason"]), (rested, reason), window)
+        # The line an operator reads keeps today's prefix and says where the window came from.
+        self.assertIn("a1 resting for 360 more minutes (plan limit (429), resets in 360 min (provider))", self.pool.summary())
+        self.pool.rest("a2", 502, reset_seconds=120)
+        self.assertEqual(self.pool.get("a2")["reason"], "repeated 502, resets in 2 min (provider)")
+        # A rejected sign-in stays out until cleared, whatever window came with it.
+        self.pool.rest("a3", 401, reset_seconds=60)
+        entry = self.pool.get("a3")
+        self.assertEqual((entry["needs_login"], entry["until"], entry["reason"]), (True, 0, "sign-in rejected (401)"))
+
+    def test_a_bad_window_falls_back_to_the_cooldown_instead_of_resting_forever(self):
+        past = subscription_transport.reset_window(b'{"error": {"reset_at": 900}}', now=self.clock.now)
+        self.assertEqual(past, -100)  # a reset_at in the past, as the transport hands it to the pool
+        for bad in ("soon", None, -5, 0, past, float("nan"), float("inf"), "inf", True, [600], {"s": 600}, 10 ** 400):
+            self.pool.rest("a1", 429, reset_seconds=bad)
+            entry = self.pool.get("a1")
+            self.assertEqual((entry["until"] - self.clock.now, entry["reason"]), (45 * 60, "plan limit (429)"), bad)
+
+    def test_the_pool_probes_while_every_account_rests_and_stops_once_one_is_free(self):
+        self.assertEqual(account_pool.PROBE_SECONDS, 300)
+        for name in ("a1", "a2", "a3"):
+            self.pool.rest(name, 429)
+        start, answers, asked = self.clock.now, [False, False, True], []
+
+        def probe(name):
+            asked.append(name)
+            return answers.pop(0)
+        self.assertEqual(self.pool.acquire_wait("r1", max_wait=900, probe=probe), "a3")
+        # Every five minutes, not every ten seconds, and each account in turn rather than the same one three times.
+        self.assertEqual((self.clock.slept, asked), ([300, 300, 300], ["a1", "a2", "a3"]))
+        self.assertEqual(self.clock.now - start, 15 * 60)
+        entry = self.pool.get("a3")  # the one that answered was cleared and taken by this run
+        self.assertEqual((entry["until"], entry["reason"], entry["lease"]["id"]), (0, "", "r1"))
+        for name in ("a1", "a2"):  # the ones that did not keep their windows
+            self.assertEqual((self.pool.get(name)["until"], self.pool.get(name)["reason"]), (start + 2700, "plan limit (429)"))
+        # A rest that ends before the next probe is simply waited out: nobody is asked.
+        self.clock.slept.clear()
+        self.pool.release("a3", "r1")
+        for name in ("a1", "a2", "a3"):
+            self.pool.rest(name, 429, reset_seconds=120)
+        self.assertEqual(self.pool.acquire_wait("r2", max_wait=480, probe=probe), "a1")
+        self.assertEqual((self.clock.slept, answers), ([120], []))
+
+    def test_a_probe_that_never_answers_ends_with_todays_message(self):
+        for name in ("a1", "a2", "a3"):
+            self.pool.rest(name, 429)
+        asked = []
+        with self.assertRaises(account_pool.AccountsUnavailable) as probing:
+            self.pool.acquire_wait("r1", max_wait=480, probe=lambda name: asked.append(name) or False)
+        self.assertEqual((self.clock.slept, asked), ([300, 180], ["a1", "a2"]))
+        with self.assertRaises(account_pool.AccountsUnavailable) as today:
+            self.pool.acquire_wait("r2", max_wait=480)  # the same moment without a probe: today's path, no sleep
+        self.assertEqual(self.clock.slept, [300, 180])
+        self.assertEqual(str(probing.exception), str(today.exception))
+        self.assertRegex(str(probing.exception), r"^No ChatGPT account is available: a1 resting for 37 more minutes "
+                         r"\(plan limit \(429\)\); a2 resting .*; a3 resting .*\. The run can be started again once one is free\.$")
+        # While a live run holds an account, the wait is for that run, as today: nobody is probed.
+        self.pool.clear("a1")
+        self.pool.acquire("holder")
+        asked.clear()
+        with self.assertRaisesRegex(account_pool.AccountsUnavailable, "a1 is busy with another run"):
+            self.pool.acquire_wait("r3", max_wait=20, probe=lambda name: asked.append(name) or True)
+        self.assertEqual(asked, [])
 
 
 class Profiles(unittest.TestCase):
@@ -380,6 +456,74 @@ class Production(unittest.TestCase):
             with self.assertRaisesRegex(CodingError, "No ChatGPT account is available.*resting"):
                 hermes_coding.coding_artifact(dict(self.profile, subscription=dict(SUB, max_wait_minutes=1)), dict(lease_id="l2"))
         self.assertEqual(seen, ["a1", "a2", "a3"])  # the second run never started a worker
+
+    def envelope(self, **fields):
+        """The bridge's completion error body: today's message plus the additive reset fields."""
+        return {"error": {"message": "Subscription request failed (provider status 429, Error). Check sign-in, "
+                                     "selected model and plan allowance.",
+                          "provider_status": 429, "retry_after_seconds": None, "reset_at": None, **fields}}
+
+    def rested_for(self, account, statuses):
+        """Run the transport and return how many seconds from the run the account rests (bounded both sides)."""
+        before = time.time()
+        seen, _ = self.transport_many(account, statuses)
+        after = time.time()
+        until = account_pool.for_profile(self.profile).get(account)["until"]
+        return seen, until - after, until - before
+
+    def test_a_429_rest_uses_the_reset_window_the_provider_sent(self):
+        self.bridges["a1"].body = self.envelope(retry_after_seconds=600)
+        seen, low, high = self.rested_for("a1", [429])
+        self.assertEqual(seen, [429])
+        self.assertTrue(low <= 600 <= high, (low, high))  # ten minutes, not 45
+        # Only an absolute reset time: the window is counted from now.
+        self.bridges["a2"].body = self.envelope(reset_at=time.time() + 900)
+        _, low, high = self.rested_for("a2", [429])
+        self.assertTrue(low - 2 <= 900 <= high + 2, (low, high))
+        # A body that is not the envelope (an older bridge) rests for the profile cooldown, as before.
+        self.bridges["a3"].body = {"detail": "busy"}
+        _, low, high = self.rested_for("a3", [429])
+        self.assertTrue(low <= 45 * 60 <= high, (low, high))
+
+    def test_the_reset_hint_tolerates_what_a_bridge_might_send(self):
+        hint = subscription_transport.reset_hint
+        self.assertEqual(hint(json.dumps(self.envelope(retry_after_seconds=120, reset_at=1.7e9)).encode()), (120, 1.7e9))
+        self.assertEqual(hint(b'{"error": {"retry_after_seconds": "90", "reset_at": " 1700000000 "}}'), (90.0, 1.7e9))
+        self.assertEqual(hint(b'{"error": {"message": "x"}}'), (None, None))  # an old bridge: message only
+        self.assertEqual(hint(b'{"error": {"retry_after_seconds": "soon", "reset_at": true}}'), (None, None))
+        self.assertEqual(hint(b'{"error": {"retry_after_seconds": "nan", "reset_at": ' + b"9" * 400 + b'}}'), (None, None))
+        for junk in (b"", b"{}", b"[]", b'"error"', b'{"error": "x"}', b'{"error": [1]}', b"data: {}\n\n",
+                     b"<html>502</html>", b"\xff\xfe", None):
+            self.assertEqual(hint(junk), (None, None), junk)
+
+    def test_the_probe_asks_the_bridge_and_reports_the_status(self):
+        bridge, pool_file = self.bridges["a1"], account_pool.for_profile(self.profile).path
+        self.assertEqual(subscription_transport.probe("chatgpt", "a1", "m"), 200)
+        bridge.status = 429
+        self.assertEqual(subscription_transport.probe("chatgpt", "a1", "m"), 429)
+        ask = {"model": "m", "messages": [{"role": "user", "content": "Reply with the single word: ok"}]}
+        self.assertEqual(bridge.requests, [ask, ask])  # one tiny completion each time, for the pinned model
+        # The pool's callback: only a 2xx answers; no bridge at all is "still limited", not an error.
+        self.assertFalse(account_pool.bridge_answers("chatgpt", "a1", "m"))
+        bridge.status = 200
+        self.assertTrue(account_pool.bridge_answers("chatgpt", "a1", "m"))
+        self.assertFalse(account_pool.bridge_answers("chatgpt", "a9", "m"))
+        self.assertFalse(pool_file.exists())  # nothing above read or wrote pool.json
+
+    def test_the_subscription_event_carries_the_reset_window(self):
+        keys = {"id", "kind", "name", "account", "status", "http_status"}
+        self.bridges["a1"].body = self.envelope(retry_after_seconds=600)
+        _, events = self.transport_many("a1", [429])
+        self.assertEqual(set(events[0]), keys | {"retry_after_seconds"})
+        self.assertEqual((events[0]["status"], events[0]["http_status"], events[0]["retry_after_seconds"]), ("error", 429, 600))
+        self.bridges["a2"].body = self.envelope(reset_at=time.time() + 300)
+        _, events = self.transport_many("a2", [429])
+        self.assertTrue(298 <= events[0]["retry_after_seconds"] <= 300, events[0])
+        # No window, or one already past: exactly today's keys.
+        for body in ({}, self.envelope(), self.envelope(reset_at=time.time() - 60)):
+            self.bridges["a3"].body = body
+            _, events = self.transport_many("a3", [502])
+            self.assertEqual(set(events[0]), keys, body)
 
     def test_a_pooled_transport_marks_the_account_unpooled_ones_do_not(self):
         code, _ = self.transport("a3")
