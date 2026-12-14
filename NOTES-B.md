@@ -43,20 +43,15 @@ because `account_pool.default_path()` would otherwise resolve to the real `~/.fl
 
 ## Not done, and why
 
-- **B4 wiring at `runner/hermes_coding.py:516`.** I made the one-line change
-  (`probe=lambda name: account_pool.bridge_answers(sub["provider"], name, profile["model"])`). It broke
-  `tests/hermes_coding.py::test_an_empty_diff_is_not_retried_on_another_account_but_a_coding_error_is` with
-  `TypeError: ...Pool.acquire_wait() got an unexpected keyword argument 'probe'`. The cause is the test's fake `Pool`
-  at `tests/hermes_coding.py:580`: `def acquire_wait(self, lease, skip, max_wait)`. That file is outside Track B's
-  list, and making production code duck-type around a test fake would be a workaround, so I backed the line out.
-  The finished B4 is two lines, for the operator to approve:
-  1. `tests/hermes_coding.py:580` becomes `def acquire_wait(self, lease, skip, max_wait, probe=None):`
-  2. `runner/hermes_coding.py:516` becomes
-     `account = pool.acquire_wait(lease, skip=tried, max_wait=wait, probe=lambda name: account_pool.bridge_answers(sub["provider"], name, profile["model"]))`
-
-  With line 2 in, I saw `tests/account_pool.py` pass at `7fe6ec7`, including a wiring assertion (restore it from
-  there). I never ran line 1 plus line 2 against `tests/hermes_coding.py`, because I may not edit that file. `test_every_account_limited_fails_with_the_reason` then takes about 60 s of real time, because its
-  `max_wait_minutes=1` run probes for that minute instead of failing at once. Its assertions are unchanged.
+- **B4 wiring at `runner/hermes_coding.py:516`: applied by the operator after this session ended.** The session backed it
+  out because the fake `Pool` at `tests/hermes_coding.py:580` did not accept `probe`, and that file is outside Track B's list.
+  The operator made both changes: `tests/hermes_coding.py:580` now reads
+  `def acquire_wait(self, lease, skip, max_wait, probe=None):`, and `runner/hermes_coding.py:516` passes
+  `probe=lambda name: account_pool.bridge_answers(sub["provider"], name, profile["model"])`. No assertion changed; the fake
+  only gained a defaulted parameter, so the existing call sites and their assertions are untouched.
+  With both in: `python3 tests/account_pool.py` gives 29 tests, OK; `python3 tests/hermes_coding.py -v` gives 26 tests,
+  `OK (skipped=1)`, the skip being the Docker one. `test_every_account_limited_fails_with_the_reason` now takes about a
+  minute, as predicted, because it probes for its full `max_wait`; its assertions are unchanged.
 - **Operator extra: `headless.js finish` writes `credential.json` without `serve.lock`.** Not done. The fix
   belongs in `desktop/subscriptions/headless.js` and its test in `tests/subscriptions.js`, and both are outside
   Track B's file list (Track A owns them). Nothing within my files can take or test that lock. Hand it to Track A.
