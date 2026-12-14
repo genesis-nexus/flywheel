@@ -771,3 +771,57 @@ test('a 401 on the catalog refreshes before asking anyone to sign in', async t =
     assert.deepEqual(browser, ['openBrowser']);
   } finally { global.fetch = native; }
 });
+
+test('the bridge serves a refresh route that never leaks a token', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-refresh-route-'));
+  t.after(() => fs.rm(dir, {recursive:true, force:true}));
+  let server, other, outcome, calls = 0;
+  const leak = 'synthetic-refresh-leak';
+  const refreshStub = async signal => { calls++; assert.ok(signal instanceof AbortSignal); return outcome(); };
+  try {
+    server = await listen(dir, 'chatgpt', 'fixture', async () => ({role:'assistant', content:'ok'}), null, refreshStub);
+    const {token, port} = JSON.parse(await fs.readFile(path.join(dir, 'chatgpt.json')));
+    const url = 'http://127.0.0.1:' + port + '/chatgpt/refresh';
+    const post = (bearer, headers = {}) => fetch(url, {method:'POST', headers:{Authorization:'Bearer ' + bearer, ...headers}});
+    outcome = () => ({expiry:1234567890123, expires_in:60, access:leak, refresh:leak});
+    let res = await post(token);
+    assert.equal(res.status, 200);
+    let text = await res.text();
+    assert.deepEqual(JSON.parse(text), {refreshed:true, expiry:1234567890123, expires_in:60});
+    assert.ok(!text.includes(leak) && !text.includes(token), 'refresh reply leaked a token');
+    assert.equal(calls, 1);
+    assert.equal((await post('wrong')).status, 401);
+    assert.equal((await post(token, {Origin:'https://wrong.invalid'})).status, 401);
+    assert.equal((await fetch(url, {headers:{Authorization:'Bearer ' + token}})).status, 404);
+    assert.equal(calls, 1, 'a rejected caller never reaches the refresh');
+    outcome = () => { throw Object.assign(new Error(leak + ' rejected'), {status:400, code:'invalid_grant'}); };
+    res = await post(token);
+    assert.equal(res.status, 401);
+    text = await res.text();
+    assert.equal(JSON.parse(text).error.code, 'needs_login');
+    assert.ok(!text.includes(leak), 'error reply leaked the error text');
+    outcome = () => { throw new Error(leak + ' boom'); };
+    res = await post(token);
+    assert.equal(res.status, 502);
+    text = await res.text();
+    assert.equal(JSON.parse(text).error.code, 'provider_error');
+    assert.ok(!text.includes(leak), 'error reply leaked the error text');
+    // A bridge without a refresh callback (copilot, the VS Code extension) has no such route.
+    other = await listen(path.join(dir, 'other'), 'copilot', 'fixture', async () => ({role:'assistant', content:'ok'}));
+    const record = JSON.parse(await fs.readFile(path.join(dir, 'other', 'copilot.json')));
+    res = await fetch('http://127.0.0.1:' + record.port + '/copilot/refresh', {method:'POST', headers:{Authorization:'Bearer ' + record.token}});
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error.message, 'Unknown subscription route');
+    // A hung grant cannot hold a controller in `active`: stop() still finishes.
+    outcome = () => new Promise(() => {});
+    const started = calls;
+    const hung = post(token).catch(e => e);
+    for (let i = 0; calls === started && i < 400; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.equal(calls, started + 1, 'the hung refresh was reached');
+    let timer;
+    await Promise.race([server.stop(), new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('stop() hung')), 2000); })]);
+    clearTimeout(timer);
+    server = null;
+    await hung;
+  } finally { await server?.stop(); await other?.stop(); }
+});
