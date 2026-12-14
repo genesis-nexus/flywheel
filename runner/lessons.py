@@ -169,15 +169,26 @@ def assert_no_grader_verdicts(files):
                     f"not as a passing grade, so remove that string")
 
 
+def _one_separator(path):
+    """A path written with one separator, so a pattern and a path always compare the same way.
+
+    A change carries the paths its author's machine produced, so the same file can arrive as
+    ``tests/expected.json`` or ``tests\\expected.json``; normalising only the pattern left the
+    tripwire blind to whichever spelling the tree happened to use.
+    """
+    return str(path).replace("\\", "/")
+
+
 def assert_no_leak_paths(files, patterns):
     """Refuse a tree that would carry an answer key into a run's context."""
     if not patterns:
         return
+    wanted = [_one_separator(pattern).lstrip("./") for pattern in patterns]
     hits = []
     for rel in sorted(files):
-        for pattern in patterns:
-            wanted = str(pattern).replace("\\", "/").lstrip("./")
-            if fnmatch.fnmatch(rel, wanted) or fnmatch.fnmatch(rel, f"*/{wanted}"):
+        name = _one_separator(rel)
+        for pattern in wanted:
+            if fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(name, f"*/{pattern}"):
                 hits.append(rel)
                 break
     if hits:
