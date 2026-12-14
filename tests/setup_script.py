@@ -4,7 +4,9 @@ A stranger unzips an archive with no Python packages, no Rust and no checkout hi
 script may only use the standard library and the tools already on the machine. These tests use a
 stand-in container engine, so they run without Docker or Podman and without network access.
 """
+import argparse
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -88,6 +90,26 @@ class SetupScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("Pass --repo owner/repository and Flywheel clones it", result.stdout)
         self.assertNotIn("Traceback", result.stdout)
+
+    def test_a_plan_connection_writes_an_offline_worker(self):
+        module = load_setup()
+        module.STATE = self.root / "state"
+        args = argparse.Namespace(model="copilot", endpoint_url=None, api_key=None, model_id=None)
+        settings = module.write_profile(args, "docker", self.checkout, "acme/widgets", "a" * 40,
+                                        {"provider": "copilot-cli", "owner": "developer"}, "fusion")
+        self.assertEqual(settings["network"], "none")
+        self.assertEqual(settings["base_url"], "subscription://copilot-cli")
+        self.assertNotIn("key_env", settings)
+        saved = json.loads((module.STATE / "hermes-worker.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["network"], "none")
+
+    def test_a_model_server_still_gets_its_network(self):
+        module = load_setup()
+        module.STATE = self.root / "state"
+        args = argparse.Namespace(model="endpoint", endpoint_url="https://api.example.com/v1",
+                                  api_key="sk-test", model_id="gpt")
+        settings = module.write_profile(args, "docker", self.checkout, "acme/widgets", "a" * 40, None, "gpt")
+        self.assertEqual(settings["network"], "flywheel-model")
 
     def test_a_failed_clone_shows_what_git_said(self):
         failing = self.bin / "git"
