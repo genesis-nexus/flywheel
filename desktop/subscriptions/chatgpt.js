@@ -306,8 +306,9 @@ async function connect(ctx, openBrowser) {
   try { catalog = await models(); }
   catch (err) {
     if (![400,401,403].includes(err.status)) throw err;
-    // Try one refresh first; only when that also fails does this need a person to sign in.
-    if (saved.refresh) {
+    // Try one refresh first; only when that also fails does this need a person to sign in. An error that
+    // already came from a rejected grant (needsLogin) has had its refresh: do not spend a second one.
+    if (saved.refresh && !err.needsLogin) {
       try {
         await refresh();
         catalog = await models();

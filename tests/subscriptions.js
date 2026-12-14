@@ -855,3 +855,114 @@ test('a provider error carries its reset window through the bridge', async t => 
       provider_status:null, retry_after_seconds:null, reset_at:null});
   } finally { await server?.stop(); }
 });
+
+test('a rejected refresh is recorded and stops the bridge', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-dead-seat-'));
+  process.env.FLYWHEEL_SUBSCRIPTIONS_DIR = root;
+  delete require.cache[require.resolve('../desktop/subscriptions/headless')];
+  const headless = require('../desktop/subscriptions/headless');
+  const native = global.fetch, grants = [];
+  let grantStatus = 400, responses = 200;
+  const listening = new Set(process.listeners('SIGTERM'));
+  global.fetch = async (url, options = {}) => {
+    if (String(url).startsWith('http://127.0.0.1:')) return native(url, options);  // the bridge under test
+    if (url.endsWith('/oauth/token')) {
+      grants.push(new URLSearchParams(options.body));
+      return grantStatus === 200 ? grantReply(grants.length) : new Response(
+        '{"error":"invalid_grant","error_description":"synthetic-refresh token was already used"}',
+        {status:400, headers:{'Content-Type':'application/json'}});
+    }
+    if (url.endsWith('/models')) return catalogReply();
+    if (url.endsWith('/responses')) return responses === 401 ? new Response('{}', {status:401}) : sseReply('ok');
+    throw new Error('unexpected ' + url);
+  };
+  const dir = headless.accountDir('a1');
+  const marker = path.join(dir, 'session.json'), lock = path.join(dir, 'serve.lock'), descriptor = path.join(dir, 'chatgpt.json');
+  const writeCredential = expiry => fs.writeFile(path.join(dir, 'credential.json'), JSON.stringify({
+    scope:'resource.invoke chatgpt.tokens.use.direct', access:'synthetic-access-0', refresh:'synthetic-refresh-0',
+    expiry, client:'oaiapp_1', subject:'subject-one'}), {mode:0o600});
+  // Runs serve in this process until it exits, handing the caller the descriptor once the bridge is up.
+  async function serving(poke) {
+    await fs.rm(descriptor, {force:true});
+    const running = headless.serve('a1', 'fixture');
+    running.catch(() => {});
+    let record;
+    for (let i = 0; !record && i < 400; i++) {
+      record = await fs.readFile(descriptor, 'utf8').then(JSON.parse, () => null);
+      if (!record) await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    assert.ok(record, 'serve wrote its descriptor');
+    const res = await poke('http://127.0.0.1:' + record.port + '/chatgpt/', {Authorization:'Bearer ' + record.token});
+    return {res, running};
+  }
+  const signInLine = /^Account "a1" needs a new sign-in: run `node headless\.js start a1`, then `node headless\.js finish a1`\.$/;
+  try {
+    await fs.mkdir(dir, {recursive:true, mode:0o700});
+    await writeCredential(Date.now() + 3600000);
+    // The grant is refused: the helper rejects and leaves a private, durable marker without any token in it.
+    await assert.rejects(headless.refreshFor('a1'), {status:400, needsLogin:true});
+    const session = JSON.parse(await fs.readFile(marker, 'utf8'));
+    assert.deepEqual(Object.keys(session).sort(), ['at', 'needs_login', 'reason']);
+    assert.equal(session.needs_login, true);
+    assert.equal(session.reason, 'status 400, invalid_grant');
+    assert.ok(Number.isFinite(Date.parse(session.at)));
+    assert.equal((await fs.stat(marker)).mode & 0o777, 0o600);
+    assert.doesNotMatch(await fs.readFile(marker, 'utf8'), /synthetic/);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+    // serve refuses a dead seat, after the lock, with one line naming the sign-in commands.
+    await assert.rejects(headless.serve('a1'), {message:signInLine});
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+    // A second process cannot refresh an account that is being served.
+    await fs.writeFile(lock, String(process.pid), {mode:0o600});
+    await assert.rejects(headless.refreshFor('a1'), /already served by process/);
+    await fs.rm(lock);
+    // A good grant clears the marker and rotates the stored credential.
+    grantStatus = 200;
+    assert.deepEqual(Object.keys(await headless.refreshFor('a1')).sort(), ['expires_in', 'expiry']);
+    await assert.rejects(fs.stat(marker), {code:'ENOENT'});
+    assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'credential.json'), 'utf8')).refresh, 'synthetic-refresh-' + grants.length);
+    assert.equal((await fs.stat(path.join(dir, 'credential.json'))).mode & 0o777, 0o600);
+
+    // Serving: the route refreshes inside the lock holder, and a rejection stops the bridge with exit status.
+    let {res, running} = await serving((base, auth) => fetch(base + 'refresh', {method:'POST', headers:auth}));
+    assert.equal(res.status, 200);
+    assert.deepEqual(Object.keys(await res.json()).sort(), ['expires_in', 'expiry', 'refreshed']);
+    await assert.rejects(fs.stat(marker), {code:'ENOENT'});
+    grantStatus = 400;
+    const {token} = JSON.parse(await fs.readFile(descriptor, 'utf8'));
+    res = await fetch(res.url, {method:'POST', headers:{Authorization:'Bearer ' + token}});
+    assert.equal(res.status, 401);
+    assert.equal((await res.json()).error.code, 'needs_login');
+    await assert.rejects(running, {message:signInLine});
+    assert.equal(JSON.parse(await fs.readFile(marker, 'utf8')).needs_login, true);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+
+    // The same holds when the rejected refresh comes from a completion's 401 retry.
+    grantStatus = 200;
+    await headless.refreshFor('a1');
+    responses = 401;
+    ({res, running} = await serving(async (base, auth) => {
+      grantStatus = 400;
+      return fetch(base + 'v1/chat/completions', {method:'POST', headers:auth, body:JSON.stringify(body)});
+    }));
+    assert.equal(res.status, 400);
+    await res.text();
+    await assert.rejects(running, {message:signInLine});
+    assert.equal(JSON.parse(await fs.readFile(marker, 'utf8')).needs_login, true);
+
+    // An expired credential whose refresh is refused costs one grant at startup, not two, and is recorded.
+    await fs.rm(marker);
+    await writeCredential(Date.now() - 1000);
+    const before = grants.length;
+    await assert.rejects(headless.serve('a1', 'fixture'), {message:signInLine});
+    assert.equal(grants.length, before + 1);
+    assert.equal(JSON.parse(await fs.readFile(marker, 'utf8')).needs_login, true);
+    await assert.rejects(fs.stat(lock), {code:'ENOENT'});
+  } finally {
+    // A serve still running after a failed assertion is ended through its own SIGTERM listener.
+    for (const listener of process.listeners('SIGTERM')) if (!listening.has(listener)) listener();
+    global.fetch = native;
+    delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
+    await fs.rm(root, {recursive:true, force:true});
+  }
+});

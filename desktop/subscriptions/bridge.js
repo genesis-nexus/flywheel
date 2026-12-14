@@ -92,6 +92,13 @@ async function listen(directory, provider, model, complete, account = null, refr
   const active = new Set();
   const usageFile = path.resolve(directory, USAGE_FILE);
   let finishClosing;
+  const idleWaiters = new Set();
+  const settled = () => {
+    if (active.size) return;
+    if (finishClosing) finishClosing();
+    for (const done of idleWaiters) done();
+    idleWaiters.clear();
+  };
   const server = http.createServer(async (req, res) => {
     const completionRoute = req.method === 'POST' && req.url === '/' + provider + '/v1/chat/completions';
     let logged = false;
@@ -153,7 +160,7 @@ async function listen(directory, provider, model, complete, account = null, refr
     } finally {
       clearTimeout(timer);
       active.delete(controller);
-      if (!active.size && finishClosing) finishClosing();
+      settled();
     }
   });
   // Same abort discipline as a completion: one controller in `active`, a 150-second limit, and a `finally`
@@ -182,7 +189,7 @@ async function listen(directory, provider, model, complete, account = null, refr
     } finally {
       clearTimeout(timer);
       active.delete(controller);
-      if (!active.size && finishClosing) finishClosing();
+      settled();
     }
   }
   await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); });
@@ -204,6 +211,8 @@ async function listen(directory, provider, model, complete, account = null, refr
     await fs.rm(temporary,{force:true});
     throw err;
   }
-  return {stop};
+  // Resolves once no request is in flight, so a caller can let the last reply go out before stop().
+  const idle = () => active.size ? new Promise(resolve => idleWaiters.add(resolve)) : Promise.resolve();
+  return {stop, idle};
 }
 module.exports = {listen, messageText, validate};
