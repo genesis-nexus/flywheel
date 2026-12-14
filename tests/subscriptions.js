@@ -966,3 +966,36 @@ test('a rejected refresh is recorded and stops the bridge', async () => {
     await fs.rm(root, {recursive:true, force:true});
   }
 });
+
+test('two 401s in flight share one refresh', async t => {
+  const native = global.fetch;
+  for (const staggered of [false, true]) {
+    const {ctx} = await seat(t);
+    const grants = [], browser = [], bearers = [];
+    let granted, arrivals = 0;
+    const grantDone = new Promise(resolve => { granted = resolve; });
+    global.fetch = async (url, options = {}) => {
+      if (url.endsWith('/oauth/token')) {
+        grants.push(new URLSearchParams(options.body));
+        setImmediate(granted);
+        return grantReply(grants.length);
+      }
+      if (url.endsWith('/models')) return catalogReply();
+      const bearer = options.headers.Authorization, order = arrivals++;
+      bearers.push(bearer);
+      if (bearer !== 'Bearer synthetic-access-0') return sseReply('ok');
+      // Staggered: the second request's 401 lands only after the first one's refresh has finished.
+      if (staggered && order === 1) { await grantDone; await new Promise(resolve => setTimeout(resolve, 20)); }
+      return new Response('{}', {status:401});
+    };
+    try {
+      const connection = await connect(ctx, noBrowser(browser));
+      const results = await Promise.all([1, 2].map(() => connection.complete(body, new AbortController().signal)));
+      assert.deepEqual(results.map(r => r.content), ['ok', 'ok'], 'staggered=' + staggered);
+      assert.equal(grants.length, 1, 'one grant, staggered=' + staggered);
+      assert.deepEqual(bearers.slice(0, 2), ['Bearer synthetic-access-0', 'Bearer synthetic-access-0']);
+      assert.deepEqual(bearers.slice(2), ['Bearer synthetic-access-1', 'Bearer synthetic-access-1']);
+      assert.deepEqual(browser, []);
+    } finally { global.fetch = native; }
+  }
+});

@@ -321,15 +321,21 @@ async function connect(ctx, openBrowser) {
   }
   return {models:catalog, complete:async (body,signal) => {
     const payload = JSON.stringify(responsesInput(body));
-    const send = async () => request(resource + '/responses', {method:'POST',
-      headers:{...await headers(), 'Content-Type':'application/json'}, signal, body:payload}, probeDir);
+    let used;
+    const send = async () => {
+      used = await token();
+      return request(resource + '/responses', {method:'POST',
+        headers:{Authorization:'Bearer ' + used, 'Content-Type':'application/json'}, signal, body:payload}, probeDir);
+    };
     let res;
     try { res = await send(); }
     catch (err) {
       // The provider rejected a token the clock still calls fresh: refresh once, repeat once, then give up.
       // Never sign in here; on a headless box that is the failure, not the fix.
       if (err?.status !== 401 || !saved.refresh) throw err;
-      await refresh();
+      // If another request already rotated the token this one was sent with, reuse that grant rather than
+      // spending a second one; a grant still in flight is joined through the single-flight promise.
+      if (saved.access === used) await refresh();
       res = await send();
     }
     return completed(res.body);
