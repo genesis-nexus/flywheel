@@ -14,7 +14,7 @@ serde_json.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
 axum = "0.8"
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 subtle = "2"
 ring = "0.17"
 base64 = "0.22"
