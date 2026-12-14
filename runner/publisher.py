@@ -224,8 +224,9 @@ def discover_publisher(repository, body, saved):
         raise ValueError(f"Could not verify the publishing connection with GitHub: "
                          f"{type(error).__name__}: {error}"
                          + (f" (while asking {api.last_request})" if api.last_request else "")
-                         + ". Check connectivity, any HTTPS proxy, and that this machine trusts "
-                           "GitHub's certificate, then run this command again") from None
+                         + ". Check connectivity and any HTTPS proxy. If this machine inspects TLS, "
+                           "trust its root certificate with --ca-bundle PATH (or set "
+                           "FLYWHEEL_CA_BUNDLE), then run this command again") from None
     return cfg
 
 
