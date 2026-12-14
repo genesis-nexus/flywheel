@@ -51,6 +51,9 @@ USERS = [
 ]
 ACCOUNT_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789_-"
 STEPS = 7
+CLONE_TIMEOUT = 900
+IMAGE_TIMEOUT = 3600
+NPM_TIMEOUT = 1800
 
 
 class SetupError(Exception):
@@ -67,6 +70,51 @@ def note(text):
 
 def run(command, **kwargs):
     return subprocess.run(command, text=True, **kwargs)
+
+
+def stream(command, timeout, env=None, cwd=None):
+    """Run a command, print what it says as it says it, and stop it if it takes too long.
+
+    Capturing a long step and printing nothing turns every slow network into a freeze: the
+    operator sees a step number and no reason. This shows the output and enforces a deadline.
+    """
+    process = subprocess.Popen(command, cwd=cwd, env=env, text=True, bufsize=1,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               start_new_session=True)
+    lines = []
+
+    def reader():
+        for line in process.stdout:
+            text = line.rstrip("\n")
+            lines.append(text)
+            print("      " + text, flush=True)
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        terminate(process)
+        thread.join(5)
+        raise SetupError(f"{command[0]} did not finish within {duration(timeout)}, so it was stopped") from None
+    except KeyboardInterrupt:
+        terminate(process)
+        raise
+    thread.join(5)
+    return process.returncode, lines
+
+
+def terminate(process):
+    """Stop the command and anything it started, so an abandoned step leaves nothing running."""
+    try:
+        os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        process.kill()
+    process.wait()
+
+
+def duration(seconds):
+    return f"{seconds // 60} minutes" if seconds >= 120 else f"{seconds} seconds"
 
 
 def preflight(args):
@@ -106,6 +154,9 @@ def clone_repository(repository, token):
     if (path / ".git").exists():
         note(f"using the checkout already at {path}")
         return path
+    if path.exists() and any(path.iterdir()) and not (path / ".git").exists():
+        raise SetupError(f"{path} already exists and is not a git checkout, usually left behind by an "
+                         "interrupted clone. Remove it, or pass --checkout with the folder you want to use")
     if not token:
         raise SetupError("Pass --github-token so Flywheel can clone the repository, or clone it yourself "
                          "and pass --checkout with its folder")
@@ -121,13 +172,20 @@ def clone_repository(repository, token):
                FLYWHEEL_CLONE_TOKEN=str(secrets))
     try:
         note(f"cloning {repository} into {path}")
-        cloned = subprocess.run(["git", "clone", f"https://github.com/{repository}.git", str(path)],
-                                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        code, lines = stream(["git", "clone", f"https://github.com/{repository}.git", str(path)],
+                             timeout=CLONE_TIMEOUT, env=env)
+    except SetupError as error:
+        raise SetupError(f"{error}. Check that this machine can reach github.com, or clone the "
+                         f"repository yourself and pass --checkout with its folder") from None
     finally:
         askpass.unlink(missing_ok=True)
         secrets.unlink(missing_ok=True)
-    if cloned.returncode:
-        raise SetupError(f"Could not clone {repository}. Check the token can read it, then run this command again")
+    if code:
+        said = next((line for line in reversed(lines) if line.strip()), "")
+        raise SetupError(f"Could not clone {repository}"
+                         + (f": {said}" if said else "")
+                         + ". Check that the token can read the repository (Contents read for a private "
+                           "one), or clone it yourself and pass --checkout with its folder")
     return path
 
 
@@ -198,9 +256,9 @@ def copilot_probe(model=""):
 
 def copilot_install():
     note("installing the Copilot SDK, about 465 MB; this happens once")
-    installed = run(["npm", "ci", "--include=optional", "--ignore-scripts", "--no-audit", "--no-fund"],
-                    cwd=COPILOT_SDK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    if installed.returncode:
+    code, _ = stream(["npm", "ci", "--include=optional", "--ignore-scripts", "--no-audit", "--no-fund"],
+                     timeout=NPM_TIMEOUT, cwd=COPILOT_SDK)
+    if code:
         raise SetupError("Could not install the Copilot SDK from npm. Check npm registry access, "
                          "then run this command again")
 
@@ -367,10 +425,10 @@ def prepare_engine(engine, settings):
     image = settings["hermes_image"]
     if run([engine, "image", "inspect", image], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         note("downloading the Hermes image, about 1.2 GB; this is the longest step")
-        pulled = run([engine, "pull", image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if pulled.returncode or run([engine, "image", "inspect", image],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-            tail = pulled.stdout.strip().splitlines()[-1] if pulled.stdout.strip() else ""
+        code, lines = stream([engine, "pull", image], timeout=IMAGE_TIMEOUT)
+        if code or run([engine, "image", "inspect", image],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+            tail = lines[-1] if lines else ""
             raise SetupError("Could not download the Hermes image from Docker Hub. Check registry access"
                              + (f" ({tail})" if tail else "") + ", then run this command again")
     network = settings["network"]
