@@ -129,6 +129,41 @@ While the repository is private, add a token that can read it:
 It needs `curl` or `wget` and Python 3.12. Windows installs from the `.zip` archive and runs
 `flywheel.cmd` from the folder it extracted into.
 
+## Behind a proxy or a TLS-inspecting network
+
+Some company networks terminate TLS and re-sign it with their own root certificate. Every
+outbound request Flywheel makes then fails to verify, and the message names the certificate
+rather than the network. Give Flywheel the root certificate once:
+
+```sh
+./flywheel setup --ca-bundle /path/to/corp-root.pem --repo owner/repository --github-token "$GITHUB_TOKEN"
+```
+
+The same certificate is then used by everything the command starts: GitHub calls and intake in
+Python, the model bridge in Node, and the image registry client. `--ca-bundle` sets the four
+variables those clients read (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`,
+`NODE_EXTRA_CA_CERTS`), so a separate export is not needed for that run.
+
+For later runs, keep it without the flag:
+
+```sh
+export FLYWHEEL_CA_BUNDLE=/path/to/corp-root.pem
+flywheel start
+```
+
+`flywheel start --ca-bundle PATH` works too. Setting `SSL_CERT_FILE` on its own is enough for the
+Python and Node parts, which is what an operator who already has it exported will find.
+
+To build the bundle on macOS from the system keychains:
+
+```sh
+security find-certificate -a -p /Library/Keychains/System.keychain > ~/corp-roots.pem
+```
+
+If the certificate cannot be obtained, `--no-publish` completes the rest of setup without draft
+pull requests, and publishing can be connected later in the console once the certificate is
+installed.
+
 ## Where things live
 
 | What | Where |

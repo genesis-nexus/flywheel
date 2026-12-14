@@ -128,6 +128,8 @@ def main():
     parser.add_argument("--github-publisher", type=Path, metavar="PROFILE",
                         help="Enable draft publication using a GitHub publisher profile")
     parser.add_argument("--bin", type=Path, help="Use an existing flywheel binary")
+    parser.add_argument("--ca-bundle", default=os.environ.get("FLYWHEEL_CA_BUNDLE"), metavar="PATH",
+                        help="PEM bundle to trust for the model bridge, GitHub and the image registry")
     parser.add_argument("--hub-port", type=int, default=7400)
     parser.add_argument("--local-port", type=int, default=7401)
     parser.add_argument("--adapter-port", type=int, default=7410)
@@ -135,6 +137,13 @@ def main():
                         help="Operator-owned JSON profiles for Jira, QMetry and GitHub")
     parser.add_argument("--corporate",type=Path,help="Corporate workspace, identity and organization profiles")
     args = parser.parse_args()
+    if args.ca_bundle:
+        bundle = Path(args.ca_bundle).expanduser()
+        if not bundle.is_file():
+            parser.error(f"{bundle} is not a file. Pass --ca-bundle with your organization's root certificate")
+        for name in ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"):
+            os.environ[name] = str(bundle)
+        print(f"trusting the certificates in {bundle}", flush=True)
     if args.copilot_cli is not None:
         model = args.copilot_cli
         saved_file = args.hermes_coding or STATE / "hermes-worker.json"

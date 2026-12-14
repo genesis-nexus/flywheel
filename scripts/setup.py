@@ -117,6 +117,28 @@ def duration(seconds):
     return f"{seconds // 60} minutes" if seconds >= 120 else f"{seconds} seconds"
 
 
+CA_VARIABLES = ("SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS")
+
+
+def use_ca_bundle(path):
+    """Trust one CA bundle for every outbound client this command starts.
+
+    A company laptop that inspects TLS presents its own root certificate, and nothing Flywheel
+    does can verify it otherwise. Python's urllib reads SSL_CERT_FILE, node reads
+    NODE_EXTRA_CA_CERTS, and the container registry client reads CURL_CA_BUNDLE, so one setting
+    has to reach all three.
+    """
+    if not path:
+        return
+    bundle = Path(path).expanduser()
+    if not bundle.is_file():
+        raise SetupError(f"{bundle} is not a file. Pass --ca-bundle with your organization's root "
+                         "certificate in PEM form, or omit it")
+    for name in CA_VARIABLES:
+        os.environ[name] = str(bundle)
+    note(f"trusting the certificates in {bundle}")
+
+
 def preflight(args):
     say(1, "Checking this machine")
     if not shutil.which("git"):
@@ -579,6 +601,9 @@ def main():
                         help="Model for --model copilot, exactly as Copilot names it (for example auto). "
                              "Omit to let Copilot choose")
     parser.add_argument("--engine", choices=["docker", "podman"], help="Container engine to use")
+    parser.add_argument("--ca-bundle", default=os.environ.get("FLYWHEEL_CA_BUNDLE"), metavar="PATH",
+                        help="PEM bundle to trust for GitHub, the model bridge and the image registry, "
+                             "for a network that inspects TLS")
     parser.add_argument("--label", default="flywheel-ready", help="Issue label that starts a run")
     parser.add_argument("--reviewer", default="reviewer", help="Flywheel user who reviews the draft")
     parser.add_argument("--manual", action="store_true", help="Wait for inbox review instead of starting runs")
@@ -590,6 +615,7 @@ def main():
     parser.add_argument("--hub-port", type=int, default=7400, help="Console port for the central workspace")
     args = parser.parse_args()
     try:
+        use_ca_bundle(args.ca_bundle)
         if args.list_models:
             if not shutil.which("node") or not shutil.which("copilot"):
                 raise SetupError("Install Node.js 20.19 or newer and the Copilot CLI "
