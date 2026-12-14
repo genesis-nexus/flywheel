@@ -93,7 +93,7 @@ ChatGPT account a1 ready · fixture
 
 ## What I did not do, and why
 
-- **Token lifetime (§2b) is not measured.** This run's rules forbid pointing anything at `~/.flywheel-subscriptions`, including reading `credential.json`. The operator needs to run the two commands in brief §2b. It is marked TODO in `SEAT-DESIGN.md`.
+- **Token lifetime (§2b):** the session did not measure it, because its rules forbade reading the live directory. The operator measured it afterwards, read-only, and it is now in `SEAT-DESIGN.md` §b: 3600 s exactly, on all four accounts.
 - **The `flywheel-chatgpt@.service` unit's `Restart=` policy is not verified.** The unit file is outside my file list. SEAT-DESIGN §d states the assumption.
 - **No push, no PR, no PR body**, per operator instructions. SEAT-DESIGN.md and this file carry what the PR body needs.
 - **Not changed, and worth a look:**

@@ -19,12 +19,10 @@ Line numbers are from `a0dccc5` (tip of `release/2`), read once at the start of 
 
 ## b) Token lifetime
 
-- **TODO, not measured.** The operator rules for this run forbid pointing anything at `~/.flywheel-subscriptions`, and that includes reading `jq '.expiry' credential.json`. The operator should run the two commands in brief §2b and fill this in.
-- What the code says:
-  - `expiry = Date.now() + expires_in * 1000` (`chatgpt.js:131`).
-  - Fresh while `expiry > now + 30000` (`chatgpt.js:240`). The 30 s skew is the entire safety net today.
-  - The test fixtures use `expires_in: 3600` (`tests/subscriptions.js:395`, `:608`). That is a fixture value, not a measurement.
-- If the real lifetime is tens of minutes, "expiring mid-flight" means: a request goes out with a token that has more than 30 s left, and the provider rejects it anyway (clock skew, server-side revocation, rotation by another process). A3's one retry after a 401 is the fix for that case. The clock check does not cover it.
+- **Measured, operator-run, read-only.** On 14 Dec 2026 at 15:24 UTC, `jq .expiry` against each live `credential.json` plus the file's own mtime gives the same answer for all four accounts (a1, a2, a3, a4): `expiry - mtime = 3600 s`. The access token lifetime is one hour, exactly, and it holds across sign-ins that are 19 hours and 6.6 days old.
+- The margin is thin: `token()` treats a token as fresh while more than 30 seconds remain (`chatgpt.js:240`), so a completion can start on a token with 31 seconds left and finish on an expired one. That 30 s skew is the entire safety net today.
+- Because the lifetime is a full hour, "expiring mid-flight" cannot mean the clock running out inside one request in the common case. It means the provider rejecting a token that still looks fresh: rotation by another process, server-side revocation, or clock skew. A3's single retry after a 401 is the fix for exactly that case; the clock check does not cover it.
+- The test fixtures use `expires_in: 3600` (`tests/subscriptions.js:395`, `:608`), which now matches the measured value rather than approximating it.
 
 ## c) What breaks if this is wrong
 
