@@ -181,10 +181,12 @@ def upgrade(args):
         return 0
 
     tag = release["tag_name"]
-    name = f"flywheel-{available}-{platform_tag()}.tar.gz"
+    platform_name = platform_tag()
+    name = f"flywheel-{available}-{platform_name}.tar.gz"
     destination = Path(args.dir).expanduser() / available if args.dir else DEFAULT_INSTALL_DIR / available
-    if (destination / "flywheel").exists() and not args.force:
-        raise CommandError(f"{destination} already holds {available}. Pass --force to replace it.")
+    new_root = destination / f"flywheel-{available}-{platform_name}"
+    if (new_root / "flywheel").exists() and not args.force:
+        raise CommandError(f"{new_root} already holds {available}. Pass --force to replace it.")
     print(f"Downloading {name} from {tag}.")
     with tempfile.TemporaryDirectory() as scratch:
         archive = download(asset(release, name)["browser_download_url"], Path(scratch) / name, args.github_token)
@@ -196,7 +198,6 @@ def upgrade(args):
             raise CommandError(f"{name} does not match its published checksum. Nothing was installed.")
         unpack(archive, destination)
 
-    new_root = destination / f"flywheel-{available}-{platform_tag()}"
     if not (new_root / "flywheel").is_file():
         raise CommandError(f"{name} does not contain the flywheel command. Nothing was installed.")
     carried = carry_workspace(ROOT, new_root)

@@ -16,7 +16,7 @@ import sys
 import types
 
 from . import commands, install as installation, status as inspection
-from .context import CommandError, version as installed_version
+from .context import DEFAULT_HUB_PORT, DEFAULT_LOCAL_PORT, CommandError, version as installed_version
 
 PASSTHROUGH = {"setup": commands.setup, "start": commands.start}
 
@@ -53,16 +53,16 @@ def parser():
     passthrough("start", "Start the local and central consoles in this folder.")
 
     status = subcommands.add_parser("status", help="Show what is configured and what is running.")
-    status.add_argument("--local-port", type=int, default=7401, help="Port of the local console")
-    status.add_argument("--hub-port", type=int, default=7400, help="Port of the central console")
+    status.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_PORT, help="Port of the local console")
+    status.add_argument("--hub-port", type=int, default=DEFAULT_HUB_PORT, help="Port of the central console")
     status.add_argument("--links", action="store_true", help="Print the sign-in links, with their tokens")
     status.add_argument("--json", action="store_true", help="Print the same facts as JSON")
     status.set_defaults(handler=inspection.status)
 
     doctor = subcommands.add_parser("doctor", help="Check this machine and this install, with one fix per problem.")
     doctor.add_argument("--engine", choices=["docker", "podman"], help="Only look for this container engine")
-    doctor.add_argument("--local-port", type=int, default=7401, help="Port the local console will use")
-    doctor.add_argument("--hub-port", type=int, default=7400, help="Port the central console will use")
+    doctor.add_argument("--local-port", type=int, default=DEFAULT_LOCAL_PORT, help="Port the local console will use")
+    doctor.add_argument("--hub-port", type=int, default=DEFAULT_HUB_PORT, help="Port the central console will use")
     doctor.set_defaults(handler=inspection.doctor)
 
     install = subcommands.add_parser("install", help="Put the flywheel command on PATH.")
