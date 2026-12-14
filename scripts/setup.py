@@ -281,6 +281,8 @@ def console_link(console):
         print("      " + line.rstrip(), flush=True)
         if line.startswith("Local developer"):
             return line.split()[2]
+        if "already in use" in line:
+            raise SetupError(line.strip())
     raise SetupError("The console did not start. Fix the message above and run this command again")
 
 
