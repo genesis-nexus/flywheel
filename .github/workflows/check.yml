@@ -62,7 +62,7 @@ jobs:
           python tests/build_delivery.py
           python tests/build_pilot.py
           python tests/build_followups.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
           name: repository-build-trace
@@ -83,7 +83,7 @@ jobs:
       - name: Build offline preview
         if: runner.os == 'Linux'
         run: python scripts/preview.py Flywheel-Preview.html
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: runner.os == 'Linux'
         with:
           name: Flywheel-Preview
