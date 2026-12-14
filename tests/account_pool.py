@@ -218,6 +218,33 @@ class PoolState(unittest.TestCase):
         with self.assertRaisesRegex(account_pool.AccountsUnavailable, "a1 needs sign-in"):
             pool.acquire_wait("r3")
 
+    def test_the_reset_window_is_clamped_and_the_reason_names_its_source(self):
+        self.assertEqual((account_pool.MIN_REST_SECONDS, account_pool.MAX_REST_SECONDS), (60, 6 * 3600))
+        for window, rested, reason in ((None, 45 * 60, "plan limit (429)"),
+                                       (600, 600, "plan limit (429), resets in 10 min (provider)"),
+                                       ("600", 600, "plan limit (429), resets in 10 min (provider)"),
+                                       (5, 60, "plan limit (429), resets in 1 min (provider)"),
+                                       (10 * 86400, 21600, "plan limit (429), resets in 360 min (provider)")):
+            self.pool.rest("a1", 429, reset_seconds=window)
+            entry = self.pool.get("a1")
+            self.assertEqual((entry["until"] - self.clock.now, entry["reason"]), (rested, reason), window)
+        # The line an operator reads keeps today's prefix and says where the window came from.
+        self.assertIn("a1 resting for 360 more minutes (plan limit (429), resets in 360 min (provider))", self.pool.summary())
+        self.pool.rest("a2", 502, reset_seconds=120)
+        self.assertEqual(self.pool.get("a2")["reason"], "repeated 502, resets in 2 min (provider)")
+        # A rejected sign-in stays out until cleared, whatever window came with it.
+        self.pool.rest("a3", 401, reset_seconds=60)
+        entry = self.pool.get("a3")
+        self.assertEqual((entry["needs_login"], entry["until"], entry["reason"]), (True, 0, "sign-in rejected (401)"))
+
+    def test_a_bad_window_falls_back_to_the_cooldown_instead_of_resting_forever(self):
+        past = subscription_transport.reset_window(b'{"error": {"reset_at": 900}}', now=self.clock.now)
+        self.assertEqual(past, -100)  # a reset_at in the past, as the transport hands it to the pool
+        for bad in ("soon", None, -5, 0, past, float("nan"), float("inf"), "inf", True, [600], {"s": 600}, 10 ** 400):
+            self.pool.rest("a1", 429, reset_seconds=bad)
+            entry = self.pool.get("a1")
+            self.assertEqual((entry["until"] - self.clock.now, entry["reason"]), (45 * 60, "plan limit (429)"), bad)
+
 
 class Profiles(unittest.TestCase):
     def test_accounts_profile_validates(self):
