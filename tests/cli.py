@@ -19,6 +19,9 @@ MODULES = ("__init__.py", "__main__.py", "main.py", "commands.py", "context.py",
 ECHO = """import json, sys
 print(json.dumps(sys.argv[1:]))
 """
+RECORD = """import json, pathlib, sys
+pathlib.Path(__file__).with_name("argv.json").write_text(json.dumps(sys.argv[1:]))
+"""
 ENGINE = """#!/bin/sh
 exit 0
 """
@@ -52,12 +55,13 @@ class CommandTests(unittest.TestCase):
         self.home.mkdir()
         self.state = self.install / ".flywheel"
 
-    def run_command(self, *arguments, path=None, cwd=None):
+    def run_command(self, *arguments, path=None, cwd=None, answers=None):
         environment = dict(os.environ, HOME=str(self.home), PYTHONPATH=str(self.install))
         if path is not None:
             environment["PATH"] = str(path)
         return subprocess.run([sys.executable, "-m", "cli", *arguments], cwd=str(cwd or self.install),
-                              env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                              env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              input=answers)
 
     def configure(self, **overrides):
         self.state.mkdir(mode=0o700, exist_ok=True)
@@ -110,6 +114,35 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("setup", "--repo", "owner/repository", "--check", "--model", "endpoint")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(json.loads(result.stdout), ["--repo", "owner/repository", "--check", "--model", "endpoint"])
+
+    def recorded_setup(self):
+        return json.loads((self.install / "scripts" / "argv.json").read_text(encoding="utf-8"))
+
+    def test_setup_without_options_asks_for_a_first_run(self):
+        write_executable(self.install / "scripts" / "setup.py", RECORD)
+        binaries = self.folder / "bin"
+        binaries.mkdir()
+        write_executable(binaries / "docker", ENGINE)
+        write_executable(binaries / "podman", ENGINE)
+        token = "ghp_notechoed0123456789"
+        result = self.run_command("setup", path=binaries,
+                                  answers=f"owner/repository\n{token}\nchatgpt\ndocker\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository", "--github-token", token,
+                                                 "--model", "chatgpt", "--engine", "docker"])
+        self.assertIn("Repository (owner/repository)", result.stdout)
+        self.assertIn("Container engine [docker/podman]", result.stdout)
+        self.assertNotIn(token, result.stdout)
+
+    def test_setup_questions_fall_back_to_defaults(self):
+        write_executable(self.install / "scripts" / "setup.py", RECORD)
+        binaries = self.folder / "bin"
+        binaries.mkdir()
+        write_executable(binaries / "docker", ENGINE)
+        result = self.run_command("setup", path=binaries, answers="owner/repository\n\n\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository", "--model", "chatgpt"])
+        self.assertNotIn("Container engine", result.stdout)
 
     def test_start_hands_every_option_to_the_launcher(self):
         write_executable(self.install / "scripts" / "dev.py", ECHO)
