@@ -299,6 +299,34 @@ class PhaseTwo(unittest.TestCase):
         for text in (merge,missing,"main","Re-pin the coding profile"):
             self.assertIn(text,str(refused.exception))
 
+    def test_console_built_publisher_writes_the_moved_pin_into_the_console_profile(self):
+        self.prepare();self.publish()
+        checkout=self.publisher.coding["checkout"]
+        def git(*args):
+            return subprocess.check_output(["git","-C",checkout,"-c","user.name=QA","-c","user.email=q@example.invalid",*args],text=True).strip()
+        git("branch","-M","main");git("remote","add","origin",checkout)
+        old=git("rev-parse","HEAD")
+        coding=dict(checkout=checkout,repository=self.repo,revision=old)
+        worker=self.dir/"worker.json";worker.write_text(json.dumps(coding))
+        secret="fixture webhook signing secret"
+        store=self.dir/"publisher.json"
+        store.write_text(json.dumps(dict(auth_method="pat",pat="test-personal-token",repository=self.repo,
+                                         base_branch="main",webhook_secret=secret)))
+        console=CodingConsole(self.path,coding,profile_file=worker,publisher_file=store)
+        self.assertEqual(console.publisher.profile_file,worker)
+        git("commit","-qm","merge","--allow-empty");merge=git("rev-parse","HEAD")
+        pr=dict(self.remote.pr,merged=True,merge_commit_sha=merge)
+        body=json.dumps({"repository":{"full_name":self.repo},"action":"closed","pull_request":pr}).encode()
+        headers={"X-GitHub-Event":"pull_request","X-GitHub-Delivery":str(uuid.uuid4()),
+                 "X-Hub-Signature-256":"sha256="+hmac.new(console.secret,body,hashlib.sha256).hexdigest()}
+        self.assertTrue(console.publisher.webhook(headers,body,console.secret)["accepted"])
+        self.assertEqual(json.loads(worker.read_text())["revision"],merge)
+        # The operator-config construction carries the same profile file.
+        (self.dir/"token").write_text("test-personal-token\n")
+        config=self.dir/"operator.json"
+        config.write_text(json.dumps(dict(auth_method="pat",token_file="token",base_branch="main")))
+        self.assertEqual(CodingConsole(self.path,coding,config,profile_file=worker).publisher.profile_file,worker)
+
     def test_deleted_branch_after_ambiguous_write_keeps_original_pr(self):
         self.prepare()
         self.remote.lose_response=True
