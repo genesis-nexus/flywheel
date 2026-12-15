@@ -308,10 +308,9 @@ class PhaseTwo(unittest.TestCase):
         old=git("rev-parse","HEAD")
         coding=dict(checkout=checkout,repository=self.repo,revision=old)
         worker=self.dir/"worker.json";worker.write_text(json.dumps(coding))
-        secret="fixture webhook signing secret"
         store=self.dir/"publisher.json"
-        store.write_text(json.dumps(dict(auth_method="pat",pat="test-personal-token",repository=self.repo,
-                                         base_branch="main",webhook_secret=secret)))
+        store.write_text(json.dumps({"auth_method":"pat","pat":"test-personal-token","repository":self.repo,"base_branch":"main",
+                                     "webhook_secret":"not-a-credential-fixture-value-for-coding-phase2-tests"}))
         console=CodingConsole(self.path,coding,profile_file=worker,publisher_file=store)
         self.assertEqual(console.publisher.profile_file,worker)
         git("commit","-qm","merge","--allow-empty");merge=git("rev-parse","HEAD")
