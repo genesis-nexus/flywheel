@@ -9,6 +9,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "runner/images/self-build-check.py"
@@ -190,6 +191,29 @@ class SelfBuildCheck(unittest.TestCase):
         self.assertTrue(SCRIPT.read_text().startswith("#!"))
         self.assertTrue(re.search(r"\"check\": \"/opt/checks/self-build-check\.py\"",
                                   (ROOT / "docs/Self-Build.md").read_text()))
+
+
+class KillTree(unittest.TestCase):
+    """The leftover-process stop: SIGKILL to the group on POSIX, kill() on Windows. Both branches run on any host."""
+
+    def test_posix_kills_the_group(self):
+        check = load_check()
+        proc = unittest.mock.Mock(pid=4321)
+        with unittest.mock.patch.object(check, "POSIX", True), \
+                unittest.mock.patch.object(check.os, "killpg", create=True) as killpg:
+            check.kill_tree(proc)
+        killpg.assert_called_once_with(4321, check.signal.SIGKILL)
+        proc.kill.assert_not_called()
+
+    def test_windows_kills_the_process_without_sigkill(self):
+        check = load_check()
+        proc = unittest.mock.Mock(pid=4321)
+        with unittest.mock.patch.object(check, "POSIX", False), \
+                unittest.mock.patch.object(check.os, "killpg", create=True) as killpg, \
+                unittest.mock.patch.object(check, "signal", unittest.mock.Mock(spec=[])):
+            check.kill_tree(proc)
+        proc.kill.assert_called_once_with()
+        killpg.assert_not_called()
 
 
 if __name__ == "__main__":

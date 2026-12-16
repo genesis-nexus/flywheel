@@ -13,11 +13,12 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from types import SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runner import account_pool, hermes_coding, subscription_transport, subscriptions
+from runner import account_pool, file_lock, hermes_coding, subscription_transport, subscriptions
 from runner.hermes_coding import CodingError
 
 SUB = dict(provider="chatgpt", owner="o", accounts=["a1", "a2", "a3"])
@@ -533,6 +534,85 @@ class Production(unittest.TestCase):
         command = subscriptions.worker_command(profile, [sys.executable, "-c", CHILD])
         subprocess.run(command, input=b"{}", capture_output=True, env=dict(os.environ, PYTHONPATH=str(ROOT)), timeout=30)
         self.assertEqual(account_pool.for_profile(self.profile).get("a2")["until"], 0)  # a single account profile is untouched
+
+
+# Run with fcntl unavailable, as on Windows: every caller imports, and its lock goes through the Windows branch.
+NO_FCNTL = r'''
+import importlib.util, sys, tempfile, types
+from pathlib import Path
+sys.modules["fcntl"] = None
+root = Path(sys.argv[1])
+sys.path.insert(0, str(root))
+from runner import account_pool, file_lock, lessons, memory_log
+import runner.console_service  # the import chain scripts/dev.py takes at launch
+spec = importlib.util.spec_from_file_location("worker", root / "apps/flywheel/src/repository_build/worker.py")
+worker = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(worker)
+sys.path.insert(0, str(root / "runner"))
+import account_pool as script_mode  # how subscription_transport loads it when run as a script
+calls = []  # installed only now: a msvcrt module makes subprocess believe it runs on Windows
+sys.modules["msvcrt"] = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=lambda fd, mode, size: calls.append(mode))
+file_lock.POSIX = worker.file_lock.POSIX = False
+with tempfile.TemporaryDirectory() as temp:
+    with account_pool.Pool(["a1"], Path(temp) / "pool.json")._state(write=False):
+        pass
+    with lessons.Library(Path(temp) / "lessons")._locked():
+        pass
+    with memory_log.Archive(Path(temp) / "memory")._locked():
+        pass
+    with open(Path(temp) / "op.lock", "a") as handle:
+        worker.file_lock.lock(handle, blocking=False)
+print(calls)
+'''
+
+
+class FileLockBranches(unittest.TestCase):
+    """runner/file_lock.py holds the account, lesson, memory and build-worker locks. Both branches run on any host."""
+
+    def test_posix_branch_takes_flock(self):
+        calls = []
+        fake = SimpleNamespace(LOCK_EX=2, LOCK_NB=4, LOCK_UN=8, flock=lambda fd, op: calls.append((fd, op)))
+        with patch.object(file_lock, "POSIX", True), patch.dict(sys.modules, fcntl=fake):
+            file_lock.lock(7)
+            file_lock.lock(7, blocking=False)
+            file_lock.unlock(7)
+        self.assertEqual(calls, [(7, 2), (7, 6), (7, 8)])
+
+    def test_windows_branch_locks_the_first_byte_and_waits(self):
+        calls, busy = [], [2]
+
+        def locking(fd, mode, size):
+            calls.append((os.lseek(fd, 0, os.SEEK_CUR), mode, size))
+            if mode == 2 and busy[0]:
+                busy[0] -= 1
+                raise OSError("locked")
+        fake = SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=locking)
+        with tempfile.TemporaryFile() as handle, patch.object(file_lock, "POSIX", False), \
+                patch.dict(sys.modules, msvcrt=fake), patch.object(file_lock.time, "sleep") as sleep:
+            handle.write(b"appended")
+            handle.flush()
+            file_lock.lock(handle)
+            self.assertEqual(sleep.call_count, 2)
+            busy[0] = 1
+            with self.assertRaises(BlockingIOError):
+                file_lock.lock(handle.fileno(), blocking=False)
+            file_lock.unlock(handle)
+        self.assertEqual(calls, [(0, 2, 1)] * 4 + [(0, 0, 1)])
+
+    def test_a_second_holder_is_refused_on_this_host(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "x.lock"
+            with open(path, "a") as first, open(path, "a") as second:
+                file_lock.lock(first)
+                with self.assertRaises(BlockingIOError):
+                    file_lock.lock(second, blocking=False)
+                file_lock.unlock(first)
+                file_lock.lock(second, blocking=False)
+
+    def test_callers_import_and_lock_without_fcntl(self):
+        done = subprocess.run([sys.executable, "-c", NO_FCNTL, str(ROOT)], capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "[2, 2, 0, 2, 2]")
 
 
 if __name__ == "__main__":

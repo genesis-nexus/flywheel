@@ -175,7 +175,11 @@ def check_clean_launch():
                 lines.append(line)
             time.sleep(1)
         finally:
-            p.send_signal(signal.SIGINT)
+            if os.name == "nt":  # Popen.send_signal rejects SIGINT on Windows: end the launcher and its children
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                p.send_signal(signal.SIGINT)
             try:
                 tail = p.communicate(timeout=15)[0]
             except subprocess.TimeoutExpired:

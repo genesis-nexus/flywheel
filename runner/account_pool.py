@@ -9,7 +9,6 @@ A lease belongs to the process that took it. It lasts while that process is aliv
 for a holder that never releases), and is dropped at once when the process is gone.
 """
 import contextlib
-import fcntl
 import http.client
 import json
 import math
@@ -17,6 +16,11 @@ import os
 from pathlib import Path
 import sys
 import time
+
+try:
+    from .file_lock import lock as file_lock
+except ImportError:  # run as a script by the worker command
+    from file_lock import lock as file_lock
 
 COOLDOWN_MINUTES = 45
 LEASE_SECONDS = 4 * 3600
@@ -61,7 +65,7 @@ class Pool:
     def _state(self, write=True):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with open(self.path.with_name(self.path.name + ".lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            file_lock(lock)
             try:
                 state = json.loads(self.path.read_text()) if self.path.exists() else {}
                 if not isinstance(state, dict) or not all(isinstance(v, dict) for v in state.values()):

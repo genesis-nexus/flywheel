@@ -62,6 +62,7 @@ DETAIL_BYTES = 700     # detail gets what is left, up to this
 FAILURE = re.compile(r"^(FAIL|ERROR): (\S+) \(([^)\s]*)\)(.*)$")
 RAN = re.compile(r"^Ran (\d+) tests? in ")
 SKIPPED = re.compile(r"skipped=(\d+)")
+POSIX = os.name != "nt"  # Windows has no process groups or SIGKILL; tests patch this to cover both branches
 
 
 def ignore_candidate(root):
@@ -80,6 +81,14 @@ def prepare(candidate, work):
     return tree
 
 
+def kill_tree(proc):
+    """Hard-stop the test's process group with SIGKILL. Windows ends the process itself."""
+    if POSIX:
+        os.killpg(proc.pid, signal.SIGKILL)
+    else:
+        proc.kill()
+
+
 def run_file(tree, name, home, seconds):
     env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(home),
            "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
@@ -94,7 +103,7 @@ def run_file(tree, name, home, seconds):
         except subprocess.TimeoutExpired:
             rc = None
         try:  # also stop servers or helpers the test left behind
-            os.killpg(proc.pid, signal.SIGKILL)
+            kill_tree(proc)
         except (ProcessLookupError, PermissionError):
             pass
         proc.wait()

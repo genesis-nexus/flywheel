@@ -258,6 +258,33 @@ class GuestTests(GuestBase):
         self.assertEqual((self.work / "value").read_text(), "after\n")
 
 
+class GuestStopTests(unittest.TestCase):
+    """The guest's hard stop: the process group on POSIX, the child itself on Windows. Both branches run on any host."""
+
+    def test_posix_signals_the_group_in_order(self):
+        import runner.harness_guest as guest
+        child = unittest.mock.Mock(pid=4321)
+        with patch.object(guest, "POSIX", True), patch.object(guest.os, "killpg", create=True) as killpg:
+            guest.stop_child(child, False)
+            guest.stop_child(child, True)
+        self.assertEqual(killpg.call_args_list, [unittest.mock.call(4321, guest.signal.SIGTERM),
+                                                 unittest.mock.call(4321, guest.signal.SIGKILL)])
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
+
+    def test_windows_terminates_then_kills_without_sigkill(self):
+        import runner.harness_guest as guest
+        child = unittest.mock.Mock(pid=4321)
+        with patch.object(guest, "POSIX", False), patch.object(guest.os, "killpg", create=True) as killpg, \
+                patch.object(guest, "signal", unittest.mock.Mock(spec=["SIGTERM"])):
+            guest.stop_child(child, False)
+            child.terminate.assert_called_once_with()
+            child.kill.assert_not_called()
+            guest.stop_child(child, True)
+            child.kill.assert_called_once_with()
+        killpg.assert_not_called()
+
+
 class AdapterTests(unittest.TestCase):
     def profile(self, agent, **extra):
         root = Path(tempfile.mkdtemp())

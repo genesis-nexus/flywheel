@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import base64
-import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,9 @@ sys.path[:0]=[str(ROOT/"runtime/native-build"),str(ROOT/"runtime/build-validatio
 from isolation import canonical
 from supervisor import Supervisor
 from validator import Validator
+_spec=importlib.util.spec_from_file_location("flywheel_file_lock",ROOT/"runner/file_lock.py")
+file_lock=importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(file_lock)
 
 
 class Hub:
@@ -65,7 +68,7 @@ class Worker:
         directory.mkdir(mode=0o700,parents=True,exist_ok=True)
         with (directory/(op+".lock")).open("a") as lock:
             try:
-                fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                file_lock.lock(lock,blocking=False)
             except BlockingIOError:
                 return
             # Another poller may have advanced the journal while this poll was in flight.

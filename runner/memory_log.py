@@ -22,10 +22,11 @@ No embeddings and no model calls: the merge is a deterministic join and truncate
 nothing extra and the same log always renders the same cover.
 """
 from contextlib import contextmanager
-import fcntl
 import json
 import os
 from pathlib import Path
+
+from . import file_lock
 
 RECORD_BYTES = 512  # fixed record length; position = index * RECORD_BYTES
 LINE_CHARS = 160  # one memory, or one merged summary, is one line
@@ -101,7 +102,7 @@ class Archive:
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
         handle = os.open(str(self.lock), os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            file_lock.lock(handle)
             yield
         finally:
             os.close(handle)

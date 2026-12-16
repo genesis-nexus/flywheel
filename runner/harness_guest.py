@@ -44,6 +44,17 @@ METER = dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_
 LOCK = threading.Lock()
 TRANSPORT = threading.Lock()  # one completion frame exchange at a time on stdin/stdout
 DEADLINE = [None]  # monotonic time after which upstream calls stop waiting
+POSIX = os.name != "nt"  # Windows has no process groups or SIGKILL; tests patch this to cover both branches
+
+
+def stop_child(child, hard):
+    """Stop the child's process group with SIGTERM, or SIGKILL when hard. Windows ends the child itself."""
+    if POSIX:
+        os.killpg(child.pid, signal.SIGKILL if hard else signal.SIGTERM)
+    elif hard:
+        child.kill()
+    else:
+        child.terminate()
 
 
 def send(kind, data, **fields):
@@ -539,9 +550,9 @@ def main():
                 try:
                     code = child.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    for sig in (signal.SIGTERM, signal.SIGKILL):
+                    for hard in (False, True):
                         try:
-                            os.killpg(child.pid, sig)
+                            stop_child(child, hard)
                             child.wait(timeout=5)
                             break
                         except (ProcessLookupError, subprocess.TimeoutExpired):
@@ -562,9 +573,9 @@ def main():
                     code = child.wait(timeout=spec["timeout"])
                 except subprocess.TimeoutExpired:
                     timed_out = True
-                    for sig in (signal.SIGTERM, signal.SIGKILL):
+                    for hard in (False, True):
                         try:
-                            os.killpg(child.pid, sig)
+                            stop_child(child, hard)
                             code = child.wait(timeout=5)
                             break
                         except (ProcessLookupError, subprocess.TimeoutExpired):

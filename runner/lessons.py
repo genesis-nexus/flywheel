@@ -26,7 +26,6 @@ the directory's name; nothing else in this repository reads or writes it):
 That directory is host state. It is mounted read-only into the agent so a run can read what
 earlier runs learned, and nothing a run does can write it.
 """
-import fcntl
 import fnmatch
 import hashlib
 import os
@@ -35,6 +34,8 @@ import re
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
+
+from . import file_lock
 
 STATE_ROOT = ".hermes-memory"  # the per-repository state directory name; only this library uses it today
 LESSONS = "lessons"
@@ -264,11 +265,11 @@ class Library:
         """
         self.root.parent.mkdir(parents=True, exist_ok=True)
         with open(self.root.parent / ".lessons.lock", "a+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            file_lock.lock(handle)
             try:
                 yield
             finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
+                file_lock.unlock(handle)
 
     def forget(self, task):
         """Drop one entry and rebuild INDEX.md. Unknown tasks are ignored."""
