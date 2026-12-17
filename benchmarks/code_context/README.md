@@ -5,9 +5,15 @@ measures it. No generative model, no embedding model, no vector service and no
 provider credential is used for indexing, ranking, summarising or serving
 context. The existing coding model and its configuration are untouched.
 
-Milestone 1 of the 17 December handoff: the offline comparison and an isolated
-adapter over the pinned Code-Graph-RAG (CGR) package. Nothing here is wired into
-Hermes, and no profile changes behaviour by default.
+The generator, the graph adapter and the token counter now live in the standalone
+`codecontext` package at the repository root, with a CLI, an MCP server and an
+integration contract (`codecontext/contract.md`). This directory keeps the
+comparison: fixtures, the 25 Flywheel cases, the baselines that are Flywheel's own
+packet, and the scoring.
+
+`real_repo.py` runs a second, 25-case suite against a repository that is not
+Flywheel (mcp-use, 382 scoped files, Python and TypeScript) using only the
+standalone package; `scorecard-mcpuse.md` holds that result.
 
 ## What is here
 

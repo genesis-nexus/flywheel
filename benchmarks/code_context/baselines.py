@@ -36,13 +36,19 @@ def literal(snapshots, request, *, budget=600, count_tokens=None):
     header = [f"{s.repository}@{s.sha}" for _, s in sorted(snapshots.items())]
     body, entries, truncated = [], [], False
     hits = []
+    definition = re.compile(r"(?:class|def|function|const|let|var|interface|type)\s+([A-Za-z_$][\w$]*)")
     for key, snapshot in sorted(snapshots.items()):
         for path in sorted(snapshot.files):
             for number, text in enumerate(snapshot.lines(path), 1):
                 folded = text.casefold()
                 coverage = sum(term.casefold() in folded for term in terms)
-                if coverage:
-                    hits.append((-coverage, key, path, number))
+                if not coverage:
+                    continue
+                match = definition.search(text)
+                # A reader greps for the definition first; give literal search that same reach.
+                if match and any(match.group(1).casefold() == term.casefold() for term in terms):
+                    coverage += 2
+                hits.append((-coverage, key, path, number))
     hits.sort()
     for _, key, path, number in hits:
         snapshot = snapshots[key]
