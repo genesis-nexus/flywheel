@@ -1013,8 +1013,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     except (CodingError, OSError, subprocess.SubprocessError, sqlite3.Error):
                         continue  # concurrent edits can spoil a sample; the final diff is authoritative
 
-            rc, init_out, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True,
-                                        output_limit=2048)
+            # The volume is created by the daemon, so it is owned by root with 0755. The
+            # checkout below runs as the unprivileged worker and has to create files in it,
+            # so the directory is both opened up and handed to that uid: a mode alone does
+            # not survive a daemon that maps container ids.
+            rc, init_out, _ = container("init", verifier, "sh",
+                                        ["-c", "chmod 0777 /work && chown 65532:65532 /work"],
+                                        root=True, work=True, output_limit=2048)
             if rc:
                 raise CodingError(f"Could not initialize the coding volume (exit {rc}): "
                                   f"{_tail(init_out)}")
