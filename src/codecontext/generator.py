@@ -18,10 +18,45 @@ from .scope import EXCLUDED_MARKERS, EXCLUDED_PATHS, LOW_PRIORITY_PATHS, matches
 STOPWORDS = frozenset("""a an and are as at be been but by can could did do does for from had has
 have how if in into is it its of on or should so that the their them then there these they this
 to was were what when where which while who why will with would you your""".split())
-DEFINITION = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|const|let|var)\s+"
-                        r"(?:function\s+)?([A-Za-z_$][\w$]*)")
-TS_DEFINITION = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|var)\s+([A-Za-z_$][\w$]*)"
-                           r"\s*(?:=\s*(?:async\s*)?\(|=\s*(?:async\s+)?function|\()")
+# One definition table per language, because no single pattern describes them all.
+# Go spells it `func`, Rust `fn`, Java puts a modifier and a return type in front of a
+# method, and Python and JavaScript share almost nothing. Each entry is (language,
+# pattern); the first pattern that matches a line names the definition on it.
+JAVA_MODIFIERS = r"(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|synchronized|native|default|strictfp)\s+)+"
+TS_MODIFIERS = r"(?:(?:public|private|protected|static|async|readonly|override|abstract|declare)\s+)*"
+KEYWORDS = frozenset("""if for while switch catch return else try do with using throw new delete typeof
+instanceof await yield case default break continue import export package require function class struct
+enum interface trait impl fn func def var let const type namespace module""".split())
+
+DEFINITION_PATTERNS = (
+    # Python
+    ("python", False, re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)")),
+    ("python", False, re.compile(r"^\s*class\s+([A-Za-z_]\w*)")),
+    # Rust
+    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?"
+                        r"(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_]\w*)")),
+    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b[^{]*?\bfor\s+([A-Za-z_]\w*)")),
+    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?impl\s*(?:<[^>]*>)?\s*([A-Za-z_]\w*)")),
+    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?(?:trait|struct|enum|union)\s+([A-Za-z_]\w*)")),
+    # Go
+    ("go", False, re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")),
+    ("go", False, re.compile(r"^type\s+([A-Za-z_]\w*)\s+(?:struct|interface)\b")),
+    # Java
+    ("java", False, re.compile(r"^\s*" + JAVA_MODIFIERS + r"?(?:class|interface|enum|record|@interface)\s+([A-Za-z_$]\w*)")),
+    ("java", True, re.compile(r"^\s*" + JAVA_MODIFIERS + r"(?:<[^>]+>\s+)?(?:[\w$<>\[\],.?]+\s+)?"
+                        r"([A-Za-z_$][\w$]*)\s*\([^;{}]*\)?[^;{}]*[{;]\s*$")),
+    # JavaScript and TypeScript
+    ("javascript", False, re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)")),
+    ("javascript", False, re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)")),
+    ("javascript", False, re.compile(r"^\s*(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*"
+                              r"(?::[^=]+)?=(?!=)")),
+    ("javascript", True, re.compile(r"^\s*" + TS_MODIFIERS + r"(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*\([^()]*\)"
+                              r"\s*(?::\s*[^{;]+)?\{\s*$")),
+)
+
+# Kept for callers that imported them; both now resolve through DEFINITION_PATTERNS.
+DEFINITION = DEFINITION_PATTERNS[0][2]
+TS_DEFINITION = DEFINITION_PATTERNS[11][2]
 SPAN = {"definition": 3, "handler": 3, "selector": 2, "chart_interval": 2, "test": 1, "caller": 0,
         "import": 0, "re_export": 0, "route": 1, "contract": 0, "config": 0, "reader": 1,
         "branch": 1, "validation": 2, "backend_validation": 2, "invocation": 1, "binding": 0,
@@ -111,8 +146,7 @@ def symbol_lines(snapshot, symbol):
     definitions, references = [], []
     for path in sorted(snapshot.files):
         for number, text in enumerate(snapshot.lines(path), 1):
-            match = DEFINITION.match(text) or TS_DEFINITION.match(text)
-            if match and match.group(1) == name:
+            if is_definition(text) == name:
                 definitions.append((path, number))
             elif name in text:
                 references.append((path, number))
@@ -132,14 +166,27 @@ def is_test_path(path):
 
 
 def is_definition(text):
-    """A definition line, not a `const` binding inside a body."""
-    match = DEFINITION.match(text) or TS_DEFINITION.match(text)
-    if not match:
-        return None
+    """The name a line defines, in whichever language it is written.
+
+    The method forms (Java, JavaScript, TypeScript) only count when the line opens a
+    block or ends a declaration, and never when the name is a keyword, so a call and
+    a control statement are not mistaken for a definition.
+    """
     stripped = text.strip()
-    if text == text.lstrip() or stripped.startswith(("def ", "class ", "function ", "async def ",
-                                                    "async function ")):
-        return match.group(1)
+    if not stripped or stripped.startswith(("#", "//", "*", "/*", "--")):
+        return None
+    for language, method, pattern in DEFINITION_PATTERNS:
+        match = pattern.match(text)
+        if not match:
+            continue
+        name = match.group(1)
+        if name in KEYWORDS:
+            return None
+        if method and text == text.lstrip():
+            # A method is indented inside its type. At column 0 the same shape is a
+            # statement or a call, not a declaration.
+            continue
+        return name
     return None
 
 
@@ -328,6 +375,13 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
     wants_docs = any(term.casefold() in ("doc", "docs", "documented", "documentation", "readme", "example",
                                          "examples", "guide")
                      for term in terms)
+    # "Which code calls X?" is a question about call sites, not about the definition:
+    # the definition is context, the callers are the answer.
+    # The question words are stopwords, so intent is read from the request itself.
+    asked = set(re.findall(r"[a-z]+", request.casefold()))
+    wants_callers = ("caller" in asked or "callers" in asked
+                     or (asked & {"which", "who", "what"}
+                         and asked & {"call", "calls", "called", "invoke", "invokes", "invoked", "uses"}))
     names = tuple(sorted(set(symbols) | set(identifiers(request))))
     candidates = []
     nodes_by_corpus = {}
@@ -454,6 +508,11 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
         if not wants_docs and is_doc_path(candidate.path):
             # Documentation and examples describe behaviour; the source implements it.
             weight -= 35
+        if wants_callers:
+            if candidate.role == "caller":
+                weight += 45
+            elif candidate.role in ("definition", "enclosing"):
+                weight -= 25
         score = weight + 2 * coverage + named
         scored.append(((-score, candidate.corpus, candidate.path, candidate.line, candidate.role), candidate))
     return [candidate for _, candidate in sorted(scored, key=lambda pair: pair[0])]
