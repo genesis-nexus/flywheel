@@ -32,6 +32,20 @@ def port():
         return sock.getsockname()[1]
 
 
+def stop(p):
+    """Stop a launched process and the children it started.
+
+    On Windows a terminate() reaches only the parent, and dev.py starts the runtimes
+    itself: the grandchildren keep the inherited stdout pipe open, so waiting for the
+    pipe afterwards blocks for as long as they live. taskkill /T takes the tree.
+    """
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                       capture_output=True, timeout=30)
+    else:
+        p.send_signal(signal.SIGINT)
+
+
 def stage(name):
     """Name the section being exercised, so a hang says where it happened."""
     print("smoke:", name, flush=True)
@@ -191,16 +205,16 @@ def check_clean_launch():
             time.sleep(1)
         finally:
             # Ctrl+C to a child is a POSIX capability; Windows raises "Unsupported signal: 2"
-            # for it, so the same shutdown is requested with terminate() there.
-            if sys.platform == "win32":
-                p.terminate()
-            else:
-                p.send_signal(signal.SIGINT)
+            # for it, so the whole process tree is stopped there instead.
+            stop(p)
             try:
                 tail = p.communicate(timeout=15)[0]
             except subprocess.TimeoutExpired:
                 p.kill()
-                tail = p.communicate()[0]
+                try:
+                    tail = p.communicate(timeout=15)[0]
+                except subprocess.TimeoutExpired:
+                    tail = ""  # a surviving grandchild still holds the pipe
         output = "".join(lines) + tail
         assert "could not reach its queue" not in output, output
 
@@ -550,7 +564,10 @@ def main():
         finally:
             for p in procs:
                 if p.poll() is None:
-                    p.terminate()
+                    if sys.platform == "win32":
+                        stop(p)
+                    else:
+                        p.terminate()
             for p in procs:
                 try:
                     p.wait(timeout=20)
