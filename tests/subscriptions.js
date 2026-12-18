@@ -989,7 +989,8 @@ test('a rejected refresh is recorded and stops the bridge', async () => {
     assert.equal(session.needs_login, true);
     assert.equal(session.reason, 'status 400, invalid_grant');
     assert.ok(Number.isFinite(Date.parse(session.at)));
-    assert.equal((await fs.stat(marker)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32')  // Windows reports a synthetic mode; access is ACL-based
+      assert.equal((await fs.stat(marker)).mode & 0o777, 0o600);
     assert.doesNotMatch(await fs.readFile(marker, 'utf8'), /synthetic/);
     await assert.rejects(fs.stat(lock), {code:'ENOENT'});
     // serve refuses a dead seat, after the lock, with one line naming the sign-in commands.
@@ -1004,7 +1005,8 @@ test('a rejected refresh is recorded and stops the bridge', async () => {
     assert.deepEqual(Object.keys(await headless.refreshFor('a1')).sort(), ['expires_in', 'expiry']);
     await assert.rejects(fs.stat(marker), {code:'ENOENT'});
     assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'credential.json'), 'utf8')).refresh, 'synthetic-refresh-' + grants.length);
-    assert.equal((await fs.stat(path.join(dir, 'credential.json'))).mode & 0o777, 0o600);
+    if (process.platform !== 'win32')  // Windows reports a synthetic mode; access is ACL-based
+      assert.equal((await fs.stat(path.join(dir, 'credential.json'))).mode & 0o777, 0o600);
 
     // Serving: the route refreshes inside the lock holder, and a rejection stops the bridge with exit status.
     let {res, running} = await serving((base, auth) => fetch(base + 'refresh', {method:'POST', headers:auth}));
