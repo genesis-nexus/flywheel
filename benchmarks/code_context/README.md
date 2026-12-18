@@ -58,10 +58,10 @@ python tests/code_context.py -v
 
 | Arm | Recall of labelled locations | Mean tokens per case | Tokens per location found |
 |---|---|---|---|
-| literal search | 0.521 | 561 | 561 |
-| map + SQLite (existing) | 0.417 | 621 | 776 |
-| CGR alone | 0.200 | 139 | 355 |
-| combined generator | 0.792 | 594 | 391 |
+| literal search | 0.521 | 575 | 575 |
+| map + SQLite (existing) | 0.417 | 619 | 776 |
+| CGR alone | 0.200 | 141 | 355 |
+| combined generator | 0.729 | 592 | 397 |
 
 The same ordering holds at 300 and at 1200 tokens. The generator's advantage is
 largest on Python wiring (`c05`: dispatch, parameter binding and the default

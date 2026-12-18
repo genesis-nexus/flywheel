@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codecontext-map"
+version = "0.1.0"
+description = "A deterministic, model-free first-turn context map for any repository"
+readme = "src/codecontext/README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Achintha Reemal"}]
+keywords = ["code-context", "repository-map", "mcp", "agent", "offline"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.12",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX",
+]
+dependencies = []
+
+[project.optional-dependencies]
+graph = ["code-graph-rag[treesitter-full]==0.7.294"]
+tokens = ["tiktoken==0.12.0"]
+all = ["code-graph-rag[treesitter-full]==0.7.294", "tiktoken==0.12.0"]
+
+[project.scripts]
+codecontext = "codecontext.cli:main"
+codecontext-mcp = "codecontext.cli:serve_main"
+
+[project.urls]
+Homepage = "https://github.com/genesis-nexus/flywheel/tree/main/src/codecontext"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+codecontext = ["contract.md", "README.md"]

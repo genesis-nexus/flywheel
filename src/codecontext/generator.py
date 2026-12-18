@@ -1,10 +1,10 @@
 """Build the first-turn task map: find starting points, expand narrowly, verify, pack.
 
 Everything here is deterministic and offline. There is no model, no embedding and
-no network. Starting points come from literal text, the Flywheel SQLite index and,
+no network. Starting points come from literal text, the native SQLite index and,
 when an adapter is supplied, the pinned graph's allowlisted tools. Expansion keeps
-Flywheel's native Python wiring (dispatch, parameter binding, default callback) and
-uses the graph only for relationships the native index cannot see. Every excerpt is
+the native Python wiring (dispatch, parameter binding, default callback) and uses
+the graph only for relationships the native index cannot see. Every excerpt is
 re-read through the admitted snapshot before it is packed, so a path outside the
 grant cannot be delivered even if an index names it.
 """
@@ -156,7 +156,7 @@ def term_hits(snapshot, terms, limit=16, per_file=3):
 
 
 def index_hits(snapshot, index, terms, fallbacks):
-    """Lexical hits and Python nodes from the existing Flywheel index."""
+    """Lexical hits and Python nodes from the native index."""
     rows = []
     if not index:
         return rows, {}

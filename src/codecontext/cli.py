@@ -53,7 +53,7 @@ def main(argv=None):
         command.add_argument("--all", action="store_true", help="scope every regular text file")
         command.add_argument("--state", type=Path, default=Path.home() / ".cache/codecontext")
         command.add_argument("--budget", type=int, default=600)
-        command.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/flywheel-tokenizer")
+        command.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/codecontext-tokenizer")
         command.add_argument("--graph-python", default=None,
                              help="interpreter holding code-graph-rag==0.7.294; omit for text only")
         if name == "map":
@@ -83,6 +83,12 @@ def main(argv=None):
         return 0
     finally:
         session.close()
+
+
+def serve_main(argv=None):
+    """Console entry point for the MCP server: `codecontext-mcp --repo ... --rev ...`."""
+    argv = list(sys.argv[1:] if argv is None else argv)
+    return main(["serve", *argv])
 
 
 if __name__ == "__main__":

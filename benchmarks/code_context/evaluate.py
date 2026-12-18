@@ -5,7 +5,8 @@ import shutil
 import tempfile
 import time
 
-from benchmarks.repository_context.retrieval import build_index
+from benchmarks.repository_context.retrieval import build_index as build_flywheel_index
+from codecontext.index import build_index
 from . import baselines, cases, cgr as cgr_module, corpora, generator
 
 ARMS = ("literal", "map_sqlite", "cgr", "combined")
@@ -72,11 +73,21 @@ class Workspace:
         return self.snapshots[cache_key]
 
     def index(self, key, snapshot):
+        """The package's index, for the generator arms."""
         if snapshot.key not in self.indexes:
-            target = self.root / "index" / (snapshot.key + ".sqlite")
+            target = self.root / "index" / (snapshot.key + ".codecontext.sqlite")
             build_index(snapshot, target)
             self.indexes[snapshot.key] = target
         return self.indexes[snapshot.key]
+
+    def map_index(self, key, snapshot):
+        """Flywheel's own index, for the map+SQLite baseline arm only."""
+        cache_key = "flywheel:" + snapshot.key
+        if cache_key not in self.indexes:
+            target = self.root / "index" / (snapshot.key + ".flywheel.sqlite")
+            build_flywheel_index(snapshot, target)
+            self.indexes[cache_key] = target
+        return self.indexes[cache_key]
 
     def graph(self, key, snapshot):
         if snapshot.key in self.graphs:
@@ -144,11 +155,12 @@ def run_case(workspace, case, *, count_tokens=None, unit="utf8_bytes", cgr_enabl
     labels = cases.resolve(case, snapshots)
     budget = max(60, int(case.budget * budget_scale))
     indexes = {key: workspace.index(key, snapshot) for key, snapshot in snapshots.items()}
+    map_indexes = {key: workspace.map_index(key, snapshot) for key, snapshot in snapshots.items()}
     server, graph_errors = workspace.graphs_for(snapshots) if (cgr_enabled and not disabled) else (None, [])
     started = time.monotonic()
     results = {
         "literal": baselines.literal(snapshots, case.request, budget=budget, count_tokens=count_tokens),
-        "map_sqlite": baselines.map_sqlite(snapshots, case.request, indexes=indexes, budget=budget,
+        "map_sqlite": baselines.map_sqlite(snapshots, case.request, indexes=map_indexes, budget=budget,
                                            count_tokens=count_tokens),
         "cgr": baselines.cgr(snapshots, case.request, server=server, symbols=case.symbols,
                              budget=budget, count_tokens=count_tokens),
@@ -194,6 +206,7 @@ def stale_case(workspace, *, count_tokens=None, unit="utf8_bytes", cgr_enabled=F
     budget = max(60, int(case.budget * budget_scale))
     old = workspace.snapshot("web")
     stale_index = workspace.index("web", old)
+    stale_map_index = workspace.map_index("web", old)
     if cgr_enabled:
         workspace.graph("web", old)
     edited = corpora.edit_fixture("helios-web", workspace.corpora["web"].mirror, "src/ui/assets/coding.js",
@@ -209,7 +222,7 @@ def stale_case(workspace, *, count_tokens=None, unit="utf8_bytes", cgr_enabled=F
     arms = {
         "literal": score(baselines.literal(snapshots, case.request, budget=budget,
                                            count_tokens=count_tokens), labels),
-        "map_sqlite": score(baselines.map_sqlite(snapshots, case.request, indexes={"web": stale_index},
+        "map_sqlite": score(baselines.map_sqlite(snapshots, case.request, indexes={"web": stale_map_index},
                                                  budget=budget, count_tokens=count_tokens), labels),
         "cgr": score({"status": "not_run", "entries": []}, labels),
         "combined": score(combined, labels),

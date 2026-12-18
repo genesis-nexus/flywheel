@@ -80,7 +80,7 @@ class StdioServer:
         self.project = project
         self._id = 0
         self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                 "clientInfo": {"name": "flywheel-code-context", "version": "1"}})
+                                 "clientInfo": {"name": "codecontext", "version": "0.1.0"}})
 
     def _rpc(self, method, params=None):
         self._id += 1

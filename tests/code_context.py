@@ -13,9 +13,11 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 from benchmarks.code_context import baselines, cases, cgr, corpora, generator, index_worker, tokens
-from benchmarks.repository_context.retrieval import build_index, retrieve
+from benchmarks.repository_context.retrieval import build_index as build_flywheel_index, retrieve
+from codecontext.index import build_index
 
 
 class Fixture(unittest.TestCase):
@@ -37,9 +39,10 @@ class Fixture(unittest.TestCase):
         return {key: self.corpora[key].open(paths=case.grant_paths.get(key)) for key in case.corpora}
 
     def indexes(self, snapshots):
+        """The package index, which is what the generator arms read."""
         out = {}
         for key, snapshot in snapshots.items():
-            target = self.root / "index" / (snapshot.key + ".sqlite")
+            target = self.root / "index" / (snapshot.key + ".codecontext.sqlite")
             build_index(snapshot, target)
             out[key] = target
         return out
@@ -172,9 +175,10 @@ class GeneratorTests(Fixture):
     def test_existing_map_and_sqlite_packet_is_unchanged_when_the_generator_is_off(self):
         case = cases.by_id("c23")
         snapshots = self.snapshots(case)
-        indexes = self.indexes(snapshots)
-        baseline = retrieve(snapshots["web"], "C", case.request, index=indexes["web"], cap=case.budget)
-        again = retrieve(snapshots["web"], "C", case.request, index=indexes["web"], cap=case.budget)
+        target = self.root / "index" / (snapshots["web"].key + ".flywheel.sqlite")
+        build_flywheel_index(snapshots["web"], target)
+        baseline = retrieve(snapshots["web"], "C", case.request, index=target, cap=case.budget)
+        again = retrieve(snapshots["web"], "C", case.request, index=target, cap=case.budget)
         self.assertEqual(baseline["content"], again["content"])
         self.assertEqual(baseline["packet_sha256"], again["packet_sha256"])
 
