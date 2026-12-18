@@ -22,7 +22,10 @@ No embeddings and no model calls: the merge is a deterministic join and truncate
 nothing extra and the same log always renders the same cover.
 """
 from contextlib import contextmanager
-import fcntl
+try:
+    from .filelock import exclusive_handle
+except ImportError:  # imported as a top-level module by the transport
+    from filelock import exclusive_handle
 import json
 import os
 from pathlib import Path
@@ -99,12 +102,12 @@ class Archive:
     def _locked(self):
         """One writer at a time across processes: two runs of a repository can finish together."""
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handle = os.open(str(self.lock), os.O_CREAT | os.O_RDWR, 0o600)
+        handle = os.fdopen(os.open(str(self.lock), os.O_CREAT | os.O_RDWR, 0o600), "r+b")
         try:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            yield
+            with exclusive_handle(handle):
+                yield
         finally:
-            os.close(handle)
+            handle.close()
 
     def append(self, entries, rejected=()):
         """Append the entries that are not already archived. Returns how many were new.

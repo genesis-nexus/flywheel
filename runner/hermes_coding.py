@@ -147,6 +147,35 @@ def load_profile(path, personal=None):
     return validate_profile(p, path.parent, personal)
 
 
+def agent_seconds(profile):
+    """The agent step budget, or its documented default when the profile never set one."""
+    return profile.get("agent_seconds") or 2700
+
+
+def job_seconds(profile):
+    """The whole-step budget, which covers the verifier as well as the agent."""
+    return profile.get("job_seconds") or agent_seconds(profile) + 600
+
+
+def budgets(p):
+    """The time ladder's defaults and bounds, applied wherever a profile enters the runner.
+
+    A caller that builds a profile itself instead of loading one from disk has no budget
+    keys; taking the defaults here keeps a dispatched run from dying on a missing key.
+    """
+    def whole(key, default, low, high):
+        value = p.get(key, default)
+        if type(value) is not int or not low <= value <= high:
+            raise CodingError(f"{key} must be a whole number of seconds between {low} and {high}")
+        return value
+    p["agent_seconds"] = whole("agent_seconds", 2700, 60, 6 * 3600)
+    p["idle_seconds"] = whole("idle_seconds", 600, 60, 3600)
+    p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
+    if p["job_seconds"] <= p["agent_seconds"]:
+        raise CodingError("job_seconds must be larger than agent_seconds")
+    return p
+
+
 def validate_profile(value, base_dir, personal=None):
     if not isinstance(value, dict):
         raise CodingError("Expected a Hermes worker profile")
@@ -197,16 +226,7 @@ def validate_profile(value, base_dir, personal=None):
     harnesses.validate(p)
     if type(p.setdefault("lessons", False)) is not bool:
         raise CodingError("lessons must be true or false")
-    def whole(key, default, low, high):
-        value = p.get(key, default)
-        if type(value) is not int or not low <= value <= high:
-            raise CodingError(f"{key} must be a whole number of seconds between {low} and {high}")
-        return value
-    p["agent_seconds"] = whole("agent_seconds", 2700, 60, 6 * 3600)
-    p["idle_seconds"] = whole("idle_seconds", 600, 60, 3600)
-    p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
-    if p["job_seconds"] <= p["agent_seconds"]:
-        raise CodingError("job_seconds must be larger than agent_seconds")
+    budgets(p)
     p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
 
@@ -258,6 +278,16 @@ def memory_mount(profile):
     return ["--volume", str(memory_home(profile)) + ":" + MEMORY_DIR]
 
 
+def _tail(output, limit=400):
+    """The end of a container's output, for an error a human has to read in CI."""
+    if output is None:
+        return "no output"
+    if isinstance(output, (bytes, bytearray)):
+        output = bytes(output).decode("utf-8", "replace")
+    text = " ".join(str(output).split())
+    return text[-limit:] if len(text) > limit else text
+
+
 # The Git metadata is private to the helper container. Hermes can only edit /work.
 INDEX = """set -eu
 git init --bare -q /tmp/base.git
@@ -265,7 +295,7 @@ export GIT_DIR=/tmp/base.git GIT_WORK_TREE=/work
 git index-pack --stdin </inputs/base.pack >/dev/null
 git read-tree "$1"
 """
-CHECKOUT = INDEX + 'git checkout-index -a --prefix=/work/\n'
+CHECKOUT = INDEX + 'git checkout-index -a --prefix=/work/\nchmod -R a+rwX /work\n'
 DIFF = INDEX + """
 cd /work
 test -z "$(find . -name .git -print -quit)"
@@ -474,9 +504,12 @@ def _cover(profile):
 def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
+    # A profile that never went through validate_profile (a caller that builds one itself,
+    # as the issue-workflow test does) has no budget keys. The ladder is read through
+    # agent_seconds()/job_seconds() so the caller's profile is never rewritten.
     sub = profile.get("subscription") or {}
     worker = session if isinstance(session, WorkerSession) else None
-    heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
+    heartbeat = worker.heartbeat(agent_seconds(profile), sub.get("account")) if worker else nullcontext()
     try:
         try:
             with heartbeat:
@@ -522,7 +555,7 @@ def _with_account(profile, job, session, metrics):
         started = time.time()
         try:
             if isinstance(session, WorkerSession):
-                session.renew(profile["agent_seconds"], account)
+                session.renew(agent_seconds(profile), account)
             result = _coding_artifact(dict(profile, subscription=dict(base, account=account, pooled=True)),
                                       job, session, metrics)
             if metrics is not None:
@@ -803,7 +836,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
     listing = subprocess.check_output([*repo, "ls-tree", "-r", tree], timeout=30)
     if any(row.startswith(b"160000 ") for row in listing.splitlines()):
         raise CodingError("The coding runner does not yet support submodules")
-    deadline = time.monotonic() + profile["job_seconds"]
+    deadline = time.monotonic() + job_seconds(profile)
     env = dict(os.environ)
     key = profile.get("key_env")
     if key:
@@ -880,9 +913,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     from .activity import telemetry_stream
                     # The agent's stdout is also read for a rolling tail, kept only if the step fails.
                     read = bool(output_limit) or stage == "agent"
+                    # A helper stage has no agent telemetry to protect, and its error output is
+                    # the only thing that can explain a failure, so stderr joins the tail there.
+                    merge_errors = read and stage != "agent"
                     with telemetry_stream(profile if stage=="agent" else {}) as err, subprocess.Popen(
                                           cmd, stdin=stdin, env=env,
-                                          stderr=subprocess.PIPE if collect_summary else err,
+                                          stderr=subprocess.STDOUT if merge_errors else (
+                                              subprocess.PIPE if collect_summary else err),
                                           stdout=subprocess.PIPE if read else subprocess.DEVNULL) as proc:
                         summary_reader = None
                         if collect_summary:
@@ -999,13 +1036,20 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     except (CodingError, OSError, subprocess.SubprocessError, sqlite3.Error):
                         continue  # concurrent edits can spoil a sample; the final diff is authoritative
 
-            rc, _, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
+            # The volume is created by the daemon, owned by root with 0755. Handing it to the
+            # worker uid is refused on a runner that maps container ids ("chown: /work:
+            # Operation not permitted"), so the directory is opened up instead and the checkout
+            # below writes the tree as root and opens the files to everyone.
+            rc, init_out, _ = container("init", verifier, "sh", ["-c", "chmod 0777 /work"],
+                                        root=True, work=True, output_limit=2048)
             if rc:
-                raise CodingError("Could not initialize the coding volume")
-            rc, _, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
-                              inputs_mount=True, work=True)
+                raise CodingError(f"Could not initialize the coding volume (exit {rc}): "
+                                  f"{_tail(init_out)}")
+            rc, checkout_out, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
+                              inputs_mount=True, work=True, root=True, output_limit=2048)
             if rc:
-                raise CodingError("Could not check out the pinned revision")
+                raise CodingError(f"Could not check out the pinned revision {tree} "
+                                  f"(exit {rc}): {_tail(checkout_out)}")
             agent_name = "Hermes" if agent == "hermes" else agent
             agent_name += " (ACP)" if profile.get("driver") == "acp" else ""
             if guest:
@@ -1036,7 +1080,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             cover = _cover(profile) if memory else ""
             warned = False
             started = time.monotonic()
-            agent_deadline = started + profile["agent_seconds"]
+            agent_deadline = started + agent_seconds(profile)
             while True:
                 summary.clear()
                 notes, through = session.turn() if session else ([], 0)

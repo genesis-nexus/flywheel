@@ -592,9 +592,11 @@ test('headless: FLYWHEEL_SUBSCRIPTIONS_DIR=. terminates and only touches the nor
     const headless = require('../desktop/subscriptions/headless');
     assert.equal(headless.base, root);
     await headless.start('a1');
-    assert.equal((await fs.stat(root)).mode & 0o077, 0);
-    assert.equal((await fs.stat(headless.accountDir('a1'))).mode & 0o077, 0);
-    assert.equal((await fs.stat(parent)).mode, before);
+    if (process.platform !== 'win32') {  // Windows reports a synthetic mode; access is ACL-based
+      assert.equal((await fs.stat(root)).mode & 0o077, 0);
+      assert.equal((await fs.stat(headless.accountDir('a1'))).mode & 0o077, 0);
+      assert.equal((await fs.stat(parent)).mode, before);
+    }
   } finally {
     process.chdir(cwd);
     delete process.env.FLYWHEEL_SUBSCRIPTIONS_DIR;
@@ -624,9 +626,11 @@ test('headless sign-in: link, pasted redirect, account separation, private files
     assert.equal(q.get('code_challenge_method'), 'S256');
     const pending = JSON.parse(await fs.readFile(path.join(headless.accountDir('a1'), 'pending.json')));
     assert.equal(q.get('code_challenge'), crypto.createHash('sha256').update(pending.verifier).digest('base64url'));
-    for (const file of [root, path.join(root, 'accounts'), headless.accountDir('a1'), path.join(root, 'host.json'),
-                        path.join(headless.accountDir('a1'), 'pending.json')])
-      assert.equal((await fs.stat(file)).mode & 0o077, 0, file);
+    if (process.platform !== 'win32') {  // Windows reports a synthetic mode; access is ACL-based
+      for (const file of [root, path.join(root, 'accounts'), headless.accountDir('a1'), path.join(root, 'host.json'),
+                          path.join(headless.accountDir('a1'), 'pending.json')])
+        assert.equal((await fs.stat(file)).mode & 0o077, 0, file);
+    }
     const redirect = q.get('redirect_uri');
     const good = state => redirect + '?code=the-code&state=' + state + '&client_id=oaiapp_1';
     await assert.rejects(headless.finish('a1', 'not a url'), /not a URL/);
@@ -649,7 +653,8 @@ test('headless sign-in: link, pasted redirect, account separation, private files
     assert.equal(calls[0].client_id, 'oaiapp_1');
     const saved = JSON.parse(await fs.readFile(path.join(headless.accountDir('a1'), 'credential.json')));
     assert.deepEqual([saved.access, saved.refresh, saved.client, saved.subject], ['acc', 'ref', 'oaiapp_1', 'subject-one']);
-    assert.equal((await fs.stat(path.join(headless.accountDir('a1'), 'credential.json'))).mode & 0o077, 0);
+    if (process.platform !== 'win32')  // Windows reports a synthetic mode; access is ACL-based
+      assert.equal((await fs.stat(path.join(headless.accountDir('a1'), 'credential.json'))).mode & 0o077, 0);
     await assert.rejects(fs.stat(path.join(headless.accountDir('a1'), 'pending.json')));
     // the same ChatGPT identity cannot be stored under a second name
     await headless.start('a2');
@@ -984,7 +989,8 @@ test('a rejected refresh is recorded and stops the bridge', async () => {
     assert.equal(session.needs_login, true);
     assert.equal(session.reason, 'status 400, invalid_grant');
     assert.ok(Number.isFinite(Date.parse(session.at)));
-    assert.equal((await fs.stat(marker)).mode & 0o777, 0o600);
+    if (process.platform !== 'win32')  // Windows reports a synthetic mode; access is ACL-based
+      assert.equal((await fs.stat(marker)).mode & 0o777, 0o600);
     assert.doesNotMatch(await fs.readFile(marker, 'utf8'), /synthetic/);
     await assert.rejects(fs.stat(lock), {code:'ENOENT'});
     // serve refuses a dead seat, after the lock, with one line naming the sign-in commands.
@@ -999,7 +1005,8 @@ test('a rejected refresh is recorded and stops the bridge', async () => {
     assert.deepEqual(Object.keys(await headless.refreshFor('a1')).sort(), ['expires_in', 'expiry']);
     await assert.rejects(fs.stat(marker), {code:'ENOENT'});
     assert.equal(JSON.parse(await fs.readFile(path.join(dir, 'credential.json'), 'utf8')).refresh, 'synthetic-refresh-' + grants.length);
-    assert.equal((await fs.stat(path.join(dir, 'credential.json'))).mode & 0o777, 0o600);
+    if (process.platform !== 'win32')  // Windows reports a synthetic mode; access is ACL-based
+      assert.equal((await fs.stat(path.join(dir, 'credential.json'))).mode & 0o777, 0o600);
 
     // Serving: the route refreshes inside the lock holder, and a rejection stops the bridge with exit status.
     let {res, running} = await serving((base, auth) => fetch(base + 'refresh', {method:'POST', headers:auth}));

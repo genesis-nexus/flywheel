@@ -9,3 +9,6 @@
 /benchmarks/repository_context/agent_demo.py export-ignore
 /benchmarks/repository_context/agent_pilot.py export-ignore
 /benchmarks/repository_context/paired* export-ignore
+
+# A patch must be byte-exact: a CRLF checkout makes git apply reject it.
+*.patch -text
