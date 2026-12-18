@@ -450,11 +450,20 @@ class IssueWorkflow(unittest.TestCase):
                 time.sleep(.3)
             if not card:
                 # A run that failed never reaches the review lane, so print what the
-                # boards hold: a failed run and a slow one look the same from here.
+                # boards hold and the run's own events: a failed run and a slow one
+                # look the same from the assertion alone.
+                requester=self.intake.board(self.users[0])
+                run=next((c["run"] for c in requester if c.get("run")),None)
+                detail={}
+                if run:
+                    try:
+                        detail=api(self.intake.hub,"/api/runs/"+run,self.users[0]["token"])
+                    except Exception as exc:
+                        detail={"unreadable":repr(exc)}
                 print("no review card after 120s; boards:",
-                      json.dumps({"requester":self.intake.board(self.users[0]),
-                                  "reviewer":self.intake.board(self.users[1])}, default=str)[:4000],
-                      flush=True)
+                      json.dumps({"requester":requester,"reviewer":self.intake.board(self.users[1])},
+                                 default=str)[:3000], flush=True)
+                print("run detail:",json.dumps(detail,default=str)[:6000], flush=True)
             self.assertTrue(card,"Timed out waiting for the container-backed issue workflow")
         else:
             card=wait(pending)
