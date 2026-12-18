@@ -47,6 +47,10 @@ sign-in link printed in the terminal, and keep the terminal running while you us
 a workflow before connecting any accounts, jump to [Try a delivery review](#try-a-delivery-review).
 Every command is in [the command reference](docs/CLI.md).
 
+The repository also ships a standalone tool, `codecontext`, that gives an agent a
+short map of where to start in any repository, with no model and no network. It is
+not part of a Flywheel run yet: [code context for your repository](docs/Code-Context.md).
+
 ### Install with one line
 
 On macOS or Linux with Python 3.12 installed:
