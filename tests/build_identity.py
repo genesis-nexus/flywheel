@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import secrets
 import sqlite3
+from contextlib import closing
 import subprocess
 import time
 import unittest
@@ -91,7 +92,7 @@ class Identity(unittest.TestCase):
                 state=api(base,"/api/intake/board",pilot.owner)
                 self.assertEqual(state[0]["run"],op)
                 self.assertEqual(api(base,"/api/intake/board",pilot.member),[])
-            with sqlite3.connect(root/"hub.sqlite") as db:
+            with closing(sqlite3.connect(root/"hub.sqlite")) as db:
                 db.execute("UPDATE build_decisions SET decision='pending', head=?,observed=? WHERE operation=?",("a"*40,"a"*40,op))
             view=api(pilot.urls[1],"/api/builds/"+op,pilot.reviewer)
             self.assertNotIn("source_id",view)
@@ -104,7 +105,7 @@ class Identity(unittest.TestCase):
             api(pilot.hub,"/api/worker/demand",short["token"],status=401)
             trust(Ed25519PrivateKey.generate())
             api(pilot.hub,"/api/state",pilot.owner,status=401)
-            with sqlite3.connect(root/"hub.sqlite") as db:
+            with closing(sqlite3.connect(root/"hub.sqlite")) as db:
                 audit=db.execute("SELECT issued,uses,revoked FROM identity_grants WHERE id=?",(second["id"],)).fetchone()
                 self.assertTrue(all(audit))
                 transcript=str(db.execute("SELECT * FROM identity_grants").fetchall())
