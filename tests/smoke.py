@@ -168,11 +168,21 @@ def check_clean_launch():
              "--local-port", str(port()), "--adapter-port", str(port())],
             cwd=copy, env=dict(os.environ, HOME=temp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            lines = []
-            while not any("Ctrl+C" in line for line in lines):
-                line = p.stdout.readline()
-                assert line, "".join(lines)
-                lines.append(line)
+            # A launch that never prints its prompt must fail with what it did print,
+            # not hang the job: a plain readline() blocks forever on a platform where
+            # the child dies before the banner.
+            lines, seen = [], threading.Event()
+
+            def read():
+                for line in p.stdout:
+                    lines.append(line)
+                    if "Ctrl+C" in line:
+                        seen.set()
+                seen.set()
+
+            threading.Thread(target=read, daemon=True).start()
+            if not seen.wait(timeout=120):
+                raise AssertionError("the console never printed its Ctrl+C prompt: " + "".join(lines))
             time.sleep(1)
         finally:
             # Ctrl+C to a child is a POSIX capability; Windows raises "Unsupported signal: 2"
