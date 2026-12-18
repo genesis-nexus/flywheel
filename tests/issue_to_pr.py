@@ -51,7 +51,7 @@ class IssueWorkflow(unittest.TestCase):
         self.console.secret = b"fixture-webhook-secret-for-issues"
         self.console.publisher = Publisher(self.path, {}, {"installation_id":123, "repository":REPO,"base_branch":"main"})
         self.issue = {"node_id":"I_42","number":42,"state":"open","labels":[],"title":"Update value",
-                      "body":"Set value to new. The independent check must pass.","updated_at":"v1",
+                      "body":"Set value to new. The independent check must pass.\n\n## Files in scope\n\n- value\n","updated_at":"v1",
                       "html_url":f"https://github.com/{REPO}/issues/42"}
         self.intake = self.new_intake()
         token = patch.dict(os.environ, ISSUE_TEST_TOKEN="fixture"); token.start(); self.addCleanup(token.stop)
