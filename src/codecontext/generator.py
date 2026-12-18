@@ -72,6 +72,10 @@ def identifiers(text):
     names.extend(re.findall(r"\b([A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*)\b", text))
     names.extend(re.findall(r"\b([a-z]+_[a-z_0-9]+)\b", text))
     names.extend(re.findall(r"\b([a-z]+[A-Z][A-Za-z0-9]*)\b", text))
+    # A type named the way Go, TypeScript and Java name types: upper camel case with
+    # no backticks and no dot. Without this a request that names such a symbol
+    # resolves nothing and the map comes back empty.
+    names.extend(re.findall(r"\b([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+)\b", text))
     return sorted({name for name in names if name.casefold() not in STOPWORDS})
 
 
