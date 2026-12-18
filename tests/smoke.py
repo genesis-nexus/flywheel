@@ -175,7 +175,12 @@ def check_clean_launch():
                 lines.append(line)
             time.sleep(1)
         finally:
-            p.send_signal(signal.SIGINT)
+            # Ctrl+C to a child is a POSIX capability; Windows raises "Unsupported signal: 2"
+            # for it, so the same shutdown is requested with terminate() there.
+            if sys.platform == "win32":
+                p.terminate()
+            else:
+                p.send_signal(signal.SIGINT)
             try:
                 tail = p.communicate(timeout=15)[0]
             except subprocess.TimeoutExpired:

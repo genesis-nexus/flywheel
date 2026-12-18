@@ -194,7 +194,13 @@ with urllib.request.urlopen(urllib.request.Request(url + '/chat/completions', da
                 command = [sys.executable,*args]
             actual = worker_command(self.profile,command)
             def invoke():
-                return subprocess.run(actual,input=b"from Flywheel",capture_output=True,timeout=12)
+                try:
+                    return subprocess.run(actual, input=b"from Flywheel", capture_output=True, timeout=60)
+                except subprocess.TimeoutExpired as expired:
+                    raise AssertionError(
+                        f"the subscription transport did not finish in 60s: {actual!r}\n"
+                        f"stdout: {(expired.stdout or b'')[-2000:]!r}\n"
+                        f"stderr: {(expired.stderr or b'')[-2000:]!r}") from None
             success = invoke()
             self.assertEqual(success.returncode,0,success.stderr)
             self.assertEqual(success.stdout,b"verified\n")

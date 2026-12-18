@@ -258,6 +258,16 @@ def memory_mount(profile):
     return ["--volume", str(memory_home(profile)) + ":" + MEMORY_DIR]
 
 
+def _tail(output, limit=400):
+    """The end of a container's output, for an error a human has to read in CI."""
+    if output is None:
+        return "no output"
+    if isinstance(output, (bytes, bytearray)):
+        output = bytes(output).decode("utf-8", "replace")
+    text = " ".join(str(output).split())
+    return text[-limit:] if len(text) > limit else text
+
+
 # The Git metadata is private to the helper container. Hermes can only edit /work.
 INDEX = """set -eu
 git init --bare -q /tmp/base.git
@@ -999,13 +1009,15 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     except (CodingError, OSError, subprocess.SubprocessError, sqlite3.Error):
                         continue  # concurrent edits can spoil a sample; the final diff is authoritative
 
-            rc, _, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
+            rc, init_out, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
             if rc:
-                raise CodingError("Could not initialize the coding volume")
-            rc, _, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
+                raise CodingError(f"Could not initialize the coding volume (exit {rc}): "
+                                  f"{_tail(init_out)}")
+            rc, checkout_out, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
                               inputs_mount=True, work=True)
             if rc:
-                raise CodingError("Could not check out the pinned revision")
+                raise CodingError(f"Could not check out the pinned revision {tree} "
+                                  f"(exit {rc}): {_tail(checkout_out)}")
             agent_name = "Hermes" if agent == "hermes" else agent
             agent_name += " (ACP)" if profile.get("driver") == "acp" else ""
             if guest:
