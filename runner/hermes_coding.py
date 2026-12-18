@@ -147,6 +147,25 @@ def load_profile(path, personal=None):
     return validate_profile(p, path.parent, personal)
 
 
+def budgets(p):
+    """The time ladder's defaults and bounds, applied wherever a profile enters the runner.
+
+    A caller that builds a profile itself instead of loading one from disk has no budget
+    keys; taking the defaults here keeps a dispatched run from dying on a missing key.
+    """
+    def whole(key, default, low, high):
+        value = p.get(key, default)
+        if type(value) is not int or not low <= value <= high:
+            raise CodingError(f"{key} must be a whole number of seconds between {low} and {high}")
+        return value
+    p["agent_seconds"] = whole("agent_seconds", 2700, 60, 6 * 3600)
+    p["idle_seconds"] = whole("idle_seconds", 600, 60, 3600)
+    p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
+    if p["job_seconds"] <= p["agent_seconds"]:
+        raise CodingError("job_seconds must be larger than agent_seconds")
+    return p
+
+
 def validate_profile(value, base_dir, personal=None):
     if not isinstance(value, dict):
         raise CodingError("Expected a Hermes worker profile")
@@ -197,16 +216,7 @@ def validate_profile(value, base_dir, personal=None):
     harnesses.validate(p)
     if type(p.setdefault("lessons", False)) is not bool:
         raise CodingError("lessons must be true or false")
-    def whole(key, default, low, high):
-        value = p.get(key, default)
-        if type(value) is not int or not low <= value <= high:
-            raise CodingError(f"{key} must be a whole number of seconds between {low} and {high}")
-        return value
-    p["agent_seconds"] = whole("agent_seconds", 2700, 60, 6 * 3600)
-    p["idle_seconds"] = whole("idle_seconds", 600, 60, 3600)
-    p["job_seconds"] = whole("job_seconds", p["agent_seconds"] + 600, 60, 12 * 3600)
-    if p["job_seconds"] <= p["agent_seconds"]:
-        raise CodingError("job_seconds must be larger than agent_seconds")
+    budgets(p)
     p["checkout"] = str((base_dir / p["checkout"]).resolve(strict=True))
     return p
 
@@ -485,10 +495,9 @@ def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
     # A profile that never went through validate_profile (a caller that builds one itself,
-    # as the issue-workflow test does) has no budget keys; take the documented default
-    # rather than failing on the key while a run is already dispatched.
-    profile = dict(profile)
-    profile.setdefault("agent_seconds", 2700)
+    # as the issue-workflow test does) has no budget keys; apply the same ladder here
+    # rather than failing on a missing key while a run is already dispatched.
+    profile = budgets(dict(profile))
     sub = profile.get("subscription") or {}
     worker = session if isinstance(session, WorkerSession) else None
     heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
