@@ -418,6 +418,12 @@ def connect_model(args):
     return dict(provider="chatgpt", owner="developer", account=account), model, bridge
 
 
+# The install path still pins Hermes: its image is published on Docker Hub, while the OpenCode image is built
+# from runner/images/opencode. The engine's default agent is OpenCode (runner/harnesses.DEFAULT_AGENT); switch
+# this once that image is published.
+INSTALL_AGENT = "hermes"
+
+
 def write_profile(args, engine, path, repository, revision, subscription, model):
     say(4, "Writing the Hermes worker")
     settings = {
@@ -427,7 +433,7 @@ def write_profile(args, engine, path, repository, revision, subscription, model)
         # A plan connection reaches the model through the host bridge, so the worker runs with
         # no network at all. Only a model server needs a network to reach.
         "network": "none" if subscription else DEFAULT_MODEL_NETWORK,
-        "verification": "patch", "check": "", "agent": "hermes", "model": model,
+        "verification": "patch", "check": "", "agent": INSTALL_AGENT, "model": model,
     }
     if subscription:
         settings["subscription"] = subscription

@@ -153,7 +153,7 @@ def validate_profile(value, base_dir, personal=None):
     p = dict(value)
     p.pop("api_key", None)
     from . import harnesses
-    if p.setdefault("agent", "hermes") not in harnesses.NAMES:
+    if p.setdefault("agent", harnesses.DEFAULT_AGENT) not in harnesses.NAMES:
         raise CodingError("Choose one of the coding agents: " + ", ".join(harnesses.NAMES))
     if personal is not None:
         provider, owner, model = personal
@@ -667,10 +667,19 @@ def _drain_session_summary(stream, telemetry, summary):
                     pass
 
 
+def _secret_names(profile):
+    """Environment variables whose values must never reach a log: the model key and the Copilot token."""
+    from . import harnesses
+    copilot = harnesses.native_copilot(profile) or {}
+    names = [profile.get("key_env"), copilot.get("token_env")]
+    return [name for name in names if name]
+
+
 def _redact(text, profile):
-    key = profile.get("key_env")
-    if key and os.environ.get(key):
-        text = text.replace(os.environ[key], "[redacted]")
+    for name in _secret_names(profile):
+        value = os.environ.get(name)
+        if value:
+            text = text.replace(value, "[redacted]")
     return SECRET.sub(lambda m: (m.group(1) or "") + "[redacted]", text)
 
 
@@ -812,7 +821,15 @@ def _coding_run(profile, job, session, metrics, phase, tail):
         env["OPENAI_API_KEY"] = env[key]
     from . import harnesses
     from .subscriptions import hermes_command, worker_command
-    agent = profile.get("agent", "hermes")
+    agent = profile.get("agent", harnesses.DEFAULT_AGENT)
+    copilot = harnesses.native_copilot(profile) or {}
+    # The volume holding a device-login credential is the normal case; a bare token is the fallback for a
+    # container with no persistent home. Only the fallback needs a variable in the runner's environment.
+    copilot_token = None if copilot.get("auth_volume") else copilot.get("token_env")
+    if copilot_token and not env.get(copilot_token):
+        raise CodingError(f"{copilot_token} is not set, so OpenCode cannot reach GitHub Copilot. Sign in once with "
+                          "`opencode auth login github-copilot` and keep that store on opencode.auth_volume, or "
+                          "export the token for a container with no persistent home")
     guest = harnesses.uses_guest(profile)
     collect_hermes_session = agent == "hermes" and profile.get("driver") != "acp"
     summary = {}
@@ -1029,6 +1046,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 entry, *args = _with_session_summary([entry, *args])
             if key:
                 extra += ["--env", "OPENAI_API_KEY"]
+            if copilot.get("auth_volume"):
+                # Read-only: the agent copies the store into the home it owns, so parallel runs never write here.
+                extra += ["--volume", copilot["auth_volume"] + ":" + harnesses.COPILOT_AUTH_MOUNT + ":ro"]
+            if copilot_token:
+                # Named only: the container inherits the value from the runner's environment, so it is never
+                # written to the image, the generated config, the run record or the telemetry log.
+                extra += ["--env", copilot_token]
             # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
             extra += lessons.mount(profile)
             harness = None

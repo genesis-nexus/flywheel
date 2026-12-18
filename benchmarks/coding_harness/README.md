@@ -27,6 +27,23 @@ usage in the stream. Hermes is run through the same guest when the profile has `
 benchmark sets. Cost is an estimate from `pricing` in the config (per million tokens, same table for every
 harness); subscription runs do not bill per token. `reported` in `results.json` keeps what a harness printed itself.
 
+## OpenCode on GitHub Copilot, and why the comparison does not use it
+
+A profile can put OpenCode on its own GitHub Copilot provider (`"opencode": {"provider": "github-copilot",
+"auth_volume": ...}`; see [docs/Coding-Profile.md](../../docs/Coding-Profile.md)). OpenCode then calls
+`api.githubcopilot.com` itself, so the guest has nothing to meter: the run reports `meter: null` and the row
+carries `tokens_metered: false`. That is right for real work and wrong for a comparison, so the harness
+comparison keeps every harness on the ChatGPT subscription through the shim, where tokens are counted in one
+place. `config.opencode-vs-hermes.json` is that comparison: Hermes as the control, OpenCode as the candidate,
+same model, same caps, two repeats per task.
+
+```sh
+python -m benchmarks.coding_harness run --config benchmarks/coding_harness/config.opencode-vs-hermes.json --out results/opencode-vs-hermes
+```
+
+The summary reports pass rate, wall clock, tokens per accepted patch (`tokens_per_pass`) and the runs a person
+would have had to pick up (`needs_human`: the stage failed, ran out of time, or left no patch to review).
+
 ## Native adapters versus ACP
 
 Hermes, OpenCode, goose and Pi can also be driven over the [Agent Client Protocol](https://agentclientprotocol.com)

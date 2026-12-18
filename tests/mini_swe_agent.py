@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from runner import mini_swe_agent as mini
+from runner import harnesses, mini_swe_agent as mini
 from runner.hermes_coding import CodingError, coding_artifact, validate_profile
 
 try:
@@ -100,7 +100,9 @@ class MiniTests(unittest.TestCase):
                 validate_profile(base_profile(self.root, mini=bad), self.root)
         with self.assertRaises(CodingError):
             validate_profile(dict(base_profile(self.root), agent="other"), self.root)
-        self.assertEqual(validate_profile({k: v for k, v in base_profile(self.root).items() if k != "agent"}, self.root)["agent"], "hermes")
+        self.assertEqual(validate_profile({k: v for k, v in base_profile(self.root).items() if k != "agent"}, self.root)["agent"],
+                         harnesses.DEFAULT_AGENT)
+        self.assertEqual(validate_profile({**base_profile(self.root), "agent": "hermes"}, self.root)["agent"], "hermes")
 
     def test_status_mapping(self):
         mk = lambda status, error="": dict(exit_status=status, error=error)
