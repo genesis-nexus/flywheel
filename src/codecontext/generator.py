@@ -115,6 +115,18 @@ def symbol_lines(snapshot, symbol):
     return definitions, references
 
 
+def is_doc_path(path):
+    return (path.startswith(("docs/", "doc/", "examples/", "example/", "samples/"))
+            or path.casefold().endswith((".md", ".rst", ".txt")))
+
+
+def is_test_path(path):
+    name = path.rsplit("/", 1)[-1]
+    return ("tests/" in path or path.startswith("test_") or "/test_" in path
+            or name.startswith("test_") or ".test." in name or "_test." in name
+            or name.endswith("_test.py"))
+
+
 def is_definition(text):
     """A definition line, not a `const` binding inside a body."""
     match = DEFINITION.match(text) or TS_DEFINITION.match(text)
@@ -307,6 +319,11 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
     index_paths = index_paths or {}
     fallbacks = fallbacks if fallbacks is not None else []
     terms = words(request)
+    wants_test = any(term.casefold() in ("test", "tests", "asserts", "assert", "spec", "specs")
+                     for term in terms)
+    wants_docs = any(term.casefold() in ("doc", "docs", "documented", "documentation", "readme", "example",
+                                         "examples", "guide")
+                     for term in terms)
     names = tuple(sorted(set(symbols) | set(identifiers(request))))
     candidates = []
     nodes_by_corpus = {}
@@ -342,7 +359,7 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
         for path, line, role, reason in rows:
             if path in snapshot.files:
                 candidates.append(Candidate(key, path, line, role, 3, reason=reason))
-        wants_test = any(term.casefold() in ("test", "tests", "asserts", "assert") for term in terms)
+        # wants_test is decided once per request, above.
         def components(name):
             return {part.casefold() for part in re.split(r"[_\W]+|(?<=[a-z])(?=[A-Z])", name) if part}
 
@@ -427,6 +444,12 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
             weight -= 400
         elif low_priority(candidate.path):
             weight -= 40
+        if not wants_test and is_test_path(candidate.path):
+            # A test proves a behaviour; it is not where the behaviour lives.
+            weight -= 35
+        if not wants_docs and is_doc_path(candidate.path):
+            # Documentation and examples describe behaviour; the source implements it.
+            weight -= 35
         score = weight + 2 * coverage + named
         scored.append(((-score, candidate.corpus, candidate.path, candidate.line, candidate.role), candidate))
     return [candidate for _, candidate in sorted(scored, key=lambda pair: pair[0])]

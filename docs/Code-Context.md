@@ -18,25 +18,30 @@ repository.
 ```sh
 pip install "git+https://github.com/genesis-nexus/flywheel@feat/codecontext-standalone-package"
 cd /path/to/your/repo
-codecontext map --request "where is the prompt helper"
+codecontext map --request "where is a parameter value converted by its type"
 ```
 
 The branch in that first line is the pull request branch while the package is under
 review; once it is merged, the same line becomes `pip install codecontext-map`.
 
-That prints, on this repository's own clone of `pallets/click`, exactly this:
+That prints, on a clone of `pallets/click`, exactly this:
 
 ```text
 qs-click@656c391b60c93f2cb052967f7e9c66a8d678900d
-definition docs/testing.md:235 def prompt(foo):
-   click.echo(f"foo={foo}")
-definition src/click/core.py:4052     def prompt_for_value(self, ctx: Context) -> t.Any:
-        """This is an alternative flow that can be activated in the full
-        value processing if a value does not exist.  It will prompt the
-        user until a valid value exists and then returns the processed
-definition src/click/termui.py:79 def hidden_prompt_func(prompt: str) -> str:
-    import getpass
+definition src/click/core.py:3093     def type_cast_value(self, ctx: Context, value: t.Any) -> t.Any:
+        """Convert and validate a value against the parameter's
+        :attr:`type`, :attr:`multiple`, and :attr:`nargs`.
+        """
+definition src/click/types.py:65 class ParamType(t.Generic[_ValueT_co, _InputT_contra], abc.ABC):
+    """Represents the type of a parameter. Validates and converts values
+    from the command line or Python into the correct type.
+definition src/click/types.py:242 class CompositeParamType(ParamType[_ValueT_co]):
 ```
+
+For comparison, `grep -rn "converted" src/click/*.py | head -6` on the same
+checkout returns six lines of docstring prose, none of which is the method that
+does the converting. That is the difference the tool is for: a definition and the
+type it validates against, rather than every line that mentions the word.
 
 The first line is the repository and the exact commit the answer came from. Every
 line after it starts with what the excerpt is, then the file and line number.
@@ -155,6 +160,12 @@ distribution's `python3` package); the module cannot be added from Python.
 **The map is empty** — nothing in scope matched strongly enough to be worth
 delivering. Try different words, name the file with `--path`, or raise `--budget`.
 An empty map is deliberate: the tool never pads.
+
+**The map leads with documentation or a test** — it does when the request's own
+words appear there. Ask about the behaviour rather than the word ("where is a
+parameter value converted by its type", not "where is the prompt helper"), or add
+`--path src/` to keep the scope on implementation. Tests and docs are still shown
+when you ask about tests or docs.
 
 **`"truncated": true` in `--json`** — the budget ran out before every candidate
 fitted. Raise `--budget`, or narrow the request.
