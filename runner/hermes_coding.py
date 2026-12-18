@@ -890,9 +890,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     from .activity import telemetry_stream
                     # The agent's stdout is also read for a rolling tail, kept only if the step fails.
                     read = bool(output_limit) or stage == "agent"
+                    # A helper stage has no agent telemetry to protect, and its error output is
+                    # the only thing that can explain a failure, so stderr joins the tail there.
+                    merge_errors = read and stage != "agent"
                     with telemetry_stream(profile if stage=="agent" else {}) as err, subprocess.Popen(
                                           cmd, stdin=stdin, env=env,
-                                          stderr=subprocess.PIPE if collect_summary else err,
+                                          stderr=subprocess.STDOUT if merge_errors else (
+                                              subprocess.PIPE if collect_summary else err),
                                           stdout=subprocess.PIPE if read else subprocess.DEVNULL) as proc:
                         summary_reader = None
                         if collect_summary:
@@ -1009,12 +1013,13 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     except (CodingError, OSError, subprocess.SubprocessError, sqlite3.Error):
                         continue  # concurrent edits can spoil a sample; the final diff is authoritative
 
-            rc, init_out, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True)
+            rc, init_out, _ = container("init", verifier, "chmod", ["0777", "/work"], root=True, work=True,
+                                        output_limit=2048)
             if rc:
                 raise CodingError(f"Could not initialize the coding volume (exit {rc}): "
                                   f"{_tail(init_out)}")
             rc, checkout_out, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
-                              inputs_mount=True, work=True)
+                              inputs_mount=True, work=True, output_limit=2048)
             if rc:
                 raise CodingError(f"Could not check out the pinned revision {tree} "
                                   f"(exit {rc}): {_tail(checkout_out)}")
