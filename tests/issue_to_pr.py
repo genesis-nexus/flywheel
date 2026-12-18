@@ -448,6 +448,13 @@ class IssueWorkflow(unittest.TestCase):
             deadline=time.monotonic()+120
             while not (card:=pending()) and time.monotonic()<deadline:
                 time.sleep(.3)
+            if not card:
+                # A run that failed never reaches the review lane, so print what the
+                # boards hold: a failed run and a slow one look the same from here.
+                print("no review card after 120s; boards:",
+                      json.dumps({"requester":self.intake.board(self.users[0]),
+                                  "reviewer":self.intake.board(self.users[1])}, default=str)[:4000],
+                      flush=True)
             self.assertTrue(card,"Timed out waiting for the container-backed issue workflow")
         else:
             card=wait(pending)
