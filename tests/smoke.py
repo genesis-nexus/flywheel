@@ -32,6 +32,11 @@ def port():
         return sock.getsockname()[1]
 
 
+def stage(name):
+    """Name the section being exercised, so a hang says where it happened."""
+    print("smoke:", name, flush=True)
+
+
 def wait(fn):
     for _ in range(120):
         try:
@@ -201,8 +206,11 @@ def check_clean_launch():
 
 
 def main():
+    stage("cli shims")
     check_cli_shims()
+    stage("clean launch")
     check_clean_launch()
+    stage("hub workflow")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         hub_port = port()
@@ -436,7 +444,7 @@ def main():
             review(r, "approve", status=409)
             assert review(v, "approve", base=local)["status"] == "completed"
             central.terminate()
-            central.wait()
+            central.wait(timeout=20)
             central = start("hub", FLYWHEEL_BIND=f"127.0.0.1:{hub_port}")
             wait(lambda: get(r)["status"] == "completed")
             # Real HTTP round trips against local fixture implementations of both protocols.
@@ -507,7 +515,7 @@ def main():
                         },
                     )
                     try:
-                        with urlopen(req) as res:
+                        with urlopen(req, timeout=10) as res:
                             return res.status
                     except HTTPError as e:
                         return e.code
@@ -544,7 +552,11 @@ def main():
                 if p.poll() is None:
                     p.terminate()
             for p in procs:
-                p.wait()
+                try:
+                    p.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
             fake.shutdown()
             fake.server_close()
 

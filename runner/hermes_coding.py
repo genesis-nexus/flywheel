@@ -484,6 +484,11 @@ def _cover(profile):
 def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
+    # A profile that never went through validate_profile (a caller that builds one itself,
+    # as the issue-workflow test does) has no budget keys; take the documented default
+    # rather than failing on the key while a run is already dispatched.
+    profile = dict(profile)
+    profile.setdefault("agent_seconds", 2700)
     sub = profile.get("subscription") or {}
     worker = session if isinstance(session, WorkerSession) else None
     heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
