@@ -1,17 +1,18 @@
 """Command line: build the map, build the index, or serve the map over stdio.
 
-    codecontext map   --repo /srv/acme --rev <sha> --scope paths.txt --request "..." [--budget 600]
-    codecontext index --repo /srv/acme --rev <sha> --scope paths.txt [--state DIR]
-    codecontext serve --repo /srv/acme --rev <sha> --scope paths.txt [--budget 600]
-    codecontext scope --repo /srv/acme --rev <sha> [--all]
+    codecontext map   --request "..." [--repo .] [--rev HEAD] [--budget 600]
+    codecontext index [--repo .] [--rev HEAD] [--state DIR]
+    codecontext serve [--repo .] [--rev HEAD] [--budget 600]
+    codecontext scope [--repo .] [--rev HEAD]
 
-`--scope` takes a file with one repository-relative path per line, or repeated
-`--path`. With neither, `scope --all` lists what a full scope would be; `map` and
-`serve` refuse to guess.
+The scope defaults to every tracked text file at that revision, with generated and
+vendored paths left out. `--scope FILE` or repeated `--path` narrows or replaces it.
+`--rev` defaults to HEAD, resolved to a full commit SHA.
 """
 import argparse
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 from . import mcp, tokens
@@ -19,16 +20,25 @@ from .scope import Scope, Source, discover_paths
 from .service import Session
 
 
+def resolve_revision(repo, revision):
+    """HEAD means the commit checked out now; anything else must already be a full SHA."""
+    if revision and revision != "HEAD":
+        return revision
+    return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+
 def read_scope(args):
+    repo = Path(args.repo).resolve()
+    revision = resolve_revision(repo, args.rev)
     paths = list(args.path or ())
     if args.scope:
         paths.extend(line.strip() for line in Path(args.scope).read_text(encoding="utf-8").splitlines()
                      if line.strip() and not line.startswith("#"))
-    if args.all:
-        paths = list(discover_paths(args.repo, args.rev))
     if not paths:
-        raise SystemExit("Refusing to guess a scope: pass --scope FILE, --path PATH, or --all")
-    return Scope(args.repository or Path(args.repo).name, args.rev, tuple(paths), root=str(Path(args.repo).resolve()))
+        paths = list(discover_paths(repo, revision))
+        if not paths:
+            raise SystemExit("No tracked text files at that revision; pass --scope or --path")
+    return Scope(args.repository or repo.name, revision, tuple(paths), root=str(repo))
 
 
 def session_for(args):
@@ -45,12 +55,12 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("map", "index", "serve", "scope"):
         command = commands.add_parser(name)
-        command.add_argument("--repo", type=Path, required=True)
-        command.add_argument("--rev", required=True, help="full 40-character commit SHA")
+        command.add_argument("--repo", type=Path, default=Path("."))
+        command.add_argument("--rev", default="HEAD", help="commit SHA, or HEAD (the default)")
         command.add_argument("--repository", default=None, help="owner/name recorded in provenance")
         command.add_argument("--scope", type=Path, default=None, help="file with one path per line")
         command.add_argument("--path", action="append", default=[])
-        command.add_argument("--all", action="store_true", help="scope every regular text file")
+
         command.add_argument("--state", type=Path, default=Path.home() / ".cache/codecontext")
         command.add_argument("--budget", type=int, default=600)
         command.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/codecontext-tokenizer")

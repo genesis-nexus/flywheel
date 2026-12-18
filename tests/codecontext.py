@@ -125,9 +125,17 @@ class InterfaceTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("acme/", out.getvalue())
         self.assertIn("app.py", out.getvalue())
-        with self.assertRaises(SystemExit):
-            cli.main(["map", "--repo", str(self.root), "--rev", self.revision,
-                      "--request", "x", "--state", str(self.state)])
+        # No scope and no revision: the default is every tracked file at HEAD.
+        default = io.StringIO()
+        stdout, sys.stdout = sys.stdout, default
+        try:
+            code = cli.main(["map", "--repo", str(self.root), "--request", "where is the handler",
+                             "--state", str(self.state), "--budget", "400"])
+        finally:
+            sys.stdout = stdout
+        self.assertEqual(code, 0)
+        self.assertIn(self.revision, default.getvalue())
+        self.assertIn("app.py", default.getvalue())
 
     def test_the_mcp_server_lists_only_deterministic_read_only_tools(self):
         session = Session(Source(Scope("acme/app", self.revision, tuple(FILES), root=str(self.root))),
