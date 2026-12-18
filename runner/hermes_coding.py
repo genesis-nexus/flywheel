@@ -275,7 +275,7 @@ export GIT_DIR=/tmp/base.git GIT_WORK_TREE=/work
 git index-pack --stdin </inputs/base.pack >/dev/null
 git read-tree "$1"
 """
-CHECKOUT = INDEX + 'git checkout-index -a --prefix=/work/\n'
+CHECKOUT = INDEX + 'git checkout-index -a --prefix=/work/\nchmod -R a+rwX /work\n'
 DIFF = INDEX + """
 cd /work
 test -z "$(find . -name .git -print -quit)"
@@ -1013,18 +1013,17 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     except (CodingError, OSError, subprocess.SubprocessError, sqlite3.Error):
                         continue  # concurrent edits can spoil a sample; the final diff is authoritative
 
-            # The volume is created by the daemon, so it is owned by root with 0755. The
-            # checkout below runs as the unprivileged worker and has to create files in it,
-            # so the directory is both opened up and handed to that uid: a mode alone does
-            # not survive a daemon that maps container ids.
-            rc, init_out, _ = container("init", verifier, "sh",
-                                        ["-c", "chmod 0777 /work && chown 65532:65532 /work"],
+            # The volume is created by the daemon, owned by root with 0755. Handing it to the
+            # worker uid is refused on a runner that maps container ids ("chown: /work:
+            # Operation not permitted"), so the directory is opened up instead and the checkout
+            # below writes the tree as root and opens the files to everyone.
+            rc, init_out, _ = container("init", verifier, "sh", ["-c", "chmod 0777 /work"],
                                         root=True, work=True, output_limit=2048)
             if rc:
                 raise CodingError(f"Could not initialize the coding volume (exit {rc}): "
                                   f"{_tail(init_out)}")
             rc, checkout_out, _ = container("checkout", verifier, "sh", ["-c", CHECKOUT, "checkout", tree],
-                              inputs_mount=True, work=True, output_limit=2048)
+                              inputs_mount=True, work=True, root=True, output_limit=2048)
             if rc:
                 raise CodingError(f"Could not check out the pinned revision {tree} "
                                   f"(exit {rc}): {_tail(checkout_out)}")
