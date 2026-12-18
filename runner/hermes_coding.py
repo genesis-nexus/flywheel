@@ -147,6 +147,16 @@ def load_profile(path, personal=None):
     return validate_profile(p, path.parent, personal)
 
 
+def agent_seconds(profile):
+    """The agent step budget, or its documented default when the profile never set one."""
+    return profile.get("agent_seconds") or 2700
+
+
+def job_seconds(profile):
+    """The whole-step budget, which covers the verifier as well as the agent."""
+    return profile.get("job_seconds") or agent_seconds(profile) + 600
+
+
 def budgets(p):
     """The time ladder's defaults and bounds, applied wherever a profile enters the runner.
 
@@ -495,12 +505,11 @@ def coding_artifact(profile, job, session=None, metrics=None):
     """Run one coding step. With subscription.accounts, take one free account for the run and repeat it on
     another when this one hits its plan limit or has its sign-in rejected before the run could finish."""
     # A profile that never went through validate_profile (a caller that builds one itself,
-    # as the issue-workflow test does) has no budget keys; apply the same ladder here
-    # rather than failing on a missing key while a run is already dispatched.
-    profile = budgets(dict(profile))
+    # as the issue-workflow test does) has no budget keys. The ladder is read through
+    # agent_seconds()/job_seconds() so the caller's profile is never rewritten.
     sub = profile.get("subscription") or {}
     worker = session if isinstance(session, WorkerSession) else None
-    heartbeat = worker.heartbeat(profile["agent_seconds"], sub.get("account")) if worker else nullcontext()
+    heartbeat = worker.heartbeat(agent_seconds(profile), sub.get("account")) if worker else nullcontext()
     try:
         try:
             with heartbeat:
@@ -546,7 +555,7 @@ def _with_account(profile, job, session, metrics):
         started = time.time()
         try:
             if isinstance(session, WorkerSession):
-                session.renew(profile["agent_seconds"], account)
+                session.renew(agent_seconds(profile), account)
             result = _coding_artifact(dict(profile, subscription=dict(base, account=account, pooled=True)),
                                       job, session, metrics)
             if metrics is not None:
@@ -827,7 +836,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
     listing = subprocess.check_output([*repo, "ls-tree", "-r", tree], timeout=30)
     if any(row.startswith(b"160000 ") for row in listing.splitlines()):
         raise CodingError("The coding runner does not yet support submodules")
-    deadline = time.monotonic() + profile["job_seconds"]
+    deadline = time.monotonic() + job_seconds(profile)
     env = dict(os.environ)
     key = profile.get("key_env")
     if key:
@@ -1071,7 +1080,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             cover = _cover(profile) if memory else ""
             warned = False
             started = time.monotonic()
-            agent_deadline = started + profile["agent_seconds"]
+            agent_deadline = started + agent_seconds(profile)
             while True:
                 summary.clear()
                 notes, through = session.turn() if session else ([], 0)
