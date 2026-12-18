@@ -73,8 +73,10 @@ def call_tool(session, unit, name, arguments):
     if extra:
         raise ValueError(f"{name} does not accept {sorted(extra)}")
     if name == "scope_info":
+        report = session.scope_report or {}
         return {"repository": session.source.scope.repository, "revision": session.source.scope.revision,
                 "files": len(session.source.files), "budget_tokens": session.budget, "unit": unit,
+                "truncated": bool(report.get("truncated")), "scope": report or None,
                 "graph": "available" if session.graph() else f"unavailable: {session.graph_error}"}
     if name == "files":
         prefix = arguments.get("prefix", "")
