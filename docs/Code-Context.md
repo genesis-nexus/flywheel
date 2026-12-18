@@ -16,20 +16,26 @@ From a clean shell, in three lines. The only thing to change is the path to your
 repository.
 
 ```sh
-pip install "git+https://github.com/genesis-nexus/flywheel@release/2"
+pip install "git+https://github.com/genesis-nexus/flywheel@feat/codecontext-standalone-package"
 cd /path/to/your/repo
 codecontext map --request "where is the prompt helper"
 ```
 
-That prints something like this:
+The branch in that first line is the pull request branch while the package is under
+review; once it is merged, the same line becomes `pip install codecontext-map`.
+
+That prints, on this repository's own clone of `pallets/click`, exactly this:
 
 ```text
-clickrepo@656c391b60c93f2cb052967f7e9c66a8d678900d
-definition src/click/testing.py:504         def visible_input(prompt: str | None = None) -> str:
-            sys.stdout.write(prompt or "")
-            try:
-                val = next(text_input).rstrip("\r\n")
-definition tests/test_termui.py:1390 def test_confirmation_prompt(runner, prompt, input, default, expect):
+qs-click@656c391b60c93f2cb052967f7e9c66a8d678900d
+definition docs/testing.md:235 def prompt(foo):
+   click.echo(f"foo={foo}")
+definition src/click/core.py:4052     def prompt_for_value(self, ctx: Context) -> t.Any:
+        """This is an alternative flow that can be activated in the full
+        value processing if a value does not exist.  It will prompt the
+        user until a valid value exists and then returns the processed
+definition src/click/termui.py:79 def hidden_prompt_func(prompt: str) -> str:
+    import getpass
 ```
 
 The first line is the repository and the exact commit the answer came from. Every
@@ -53,7 +59,7 @@ That is the whole setup. Everything below is optional.
 From this repository, either way works:
 
 ```sh
-pip install "git+https://github.com/genesis-nexus/flywheel@release/2"   # a normal install
+pip install "git+https://github.com/genesis-nexus/flywheel@feat/codecontext-standalone-package"  # a normal install
 pip install -e .                                                        # editable, from a checkout
 pip install dist/codecontext_map-0.1.0-py3-none-any.whl                 # a built wheel
 ```
