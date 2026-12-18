@@ -94,6 +94,7 @@ class Identity(unittest.TestCase):
                 self.assertEqual(api(base,"/api/intake/board",pilot.member),[])
             with closing(sqlite3.connect(root/"hub.sqlite")) as db:
                 db.execute("UPDATE build_decisions SET decision='pending', head=?,observed=? WHERE operation=?",("a"*40,"a"*40,op))
+                db.commit()  # closing() ends the transaction, so the write is committed explicitly
             view=api(pilot.urls[1],"/api/builds/"+op,pilot.reviewer)
             self.assertNotIn("source_id",view)
             api(pilot.hub,path+"/"+second["id"]+"/revoke",pilot.member,{},404)
