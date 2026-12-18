@@ -15,7 +15,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
-from benchmarks.code_context import baselines, cases, cgr, corpora, generator, index_worker, tokens
+from benchmarks.code_context import baselines, cases, cgr, corpora, generator, index_worker
+from codecontext import tokens
 from benchmarks.repository_context.retrieval import build_index as build_flywheel_index, retrieve
 from codecontext.index import build_index
 

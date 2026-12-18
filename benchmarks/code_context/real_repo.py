@@ -222,7 +222,7 @@ def main(argv=None):
     parser.add_argument("--scope", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cgr-python", default=None)
-    parser.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/flywheel-tokenizer")
+    parser.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/codecontext-tokenizer")
     parser.add_argument("--budget", type=int, default=600)
     args = parser.parse_args(argv)
     result = run(args.repo, args.rev, args.scope, args.out, cgr_python=args.cgr_python,

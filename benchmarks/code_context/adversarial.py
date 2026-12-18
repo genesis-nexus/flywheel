@@ -414,7 +414,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--cgr-python", default=None)
-    parser.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/flywheel-tokenizer")
+    parser.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/codecontext-tokenizer")
     args = parser.parse_args(argv)
     print(json.dumps(run(args.out, cgr_python=args.cgr_python, token_cache=args.tokenizer_cache),
                      indent=2, sort_keys=True))

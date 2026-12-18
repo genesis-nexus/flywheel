@@ -9,7 +9,9 @@ import json
 from pathlib import Path
 import sys
 
-from . import cgr, evaluate, tokens
+from codecontext import counter as token_counter, tokens as package_tokens
+
+from . import cgr, evaluate
 
 
 def main(argv=None):
@@ -19,7 +21,7 @@ def main(argv=None):
     run.add_argument("--out", type=Path, required=True)
     run.add_argument("--cgr-python", default=cgr.interpreter(),
                      help="interpreter holding code-graph-rag==0.7.294 (env FLYWHEEL_CGR_PYTHON)")
-    run.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/flywheel-tokenizer")
+    run.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/codecontext-tokenizer")
     run.add_argument("--bytes", action="store_true", help="count UTF-8 bytes instead of model tokens")
     run.add_argument("--repository", type=Path, default=None)
     run.add_argument("--keep", action="store_true", help="keep the temporary corpus directory")
@@ -31,7 +33,7 @@ def main(argv=None):
         payload = json.loads((args.directory / "results.json").read_text(encoding="utf-8"))
         print(json.dumps(payload["summary"], indent=2, sort_keys=True))
         return 0
-    count, unit = (None, "utf8_bytes") if args.bytes else tokens.counter(args.tokenizer_cache)
+    count, unit = (None, "utf8_bytes") if args.bytes else token_counter(args.tokenizer_cache)
     if args.cgr_python:
         ready, detail = cgr.available(args.cgr_python)
         if not ready:
