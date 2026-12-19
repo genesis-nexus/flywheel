@@ -18,45 +18,9 @@ from .scope import EXCLUDED_MARKERS, EXCLUDED_PATHS, LOW_PRIORITY_PATHS, matches
 STOPWORDS = frozenset("""a an and are as at be been but by can could did do does for from had has
 have how if in into is it its of on or should so that the their them then there these they this
 to was were what when where which while who why will with would you your""".split())
-# One definition table per language, because no single pattern describes them all.
-# Go spells it `func`, Rust `fn`, Java puts a modifier and a return type in front of a
-# method, and Python and JavaScript share almost nothing. Each entry is (language,
-# pattern); the first pattern that matches a line names the definition on it.
-JAVA_MODIFIERS = r"(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|synchronized|native|default|strictfp)\s+)+"
-TS_MODIFIERS = r"(?:(?:public|private|protected|static|async|readonly|override|abstract|declare)\s+)*"
-KEYWORDS = frozenset("""if for while switch catch return else try do with using throw new delete typeof
-instanceof await yield case default break continue import export package require function class struct
-enum interface trait impl fn func def var let const type namespace module""".split())
+from .definitions import (DEFINITION, TS_DEFINITION, DEFINITION_PATTERNS, KEYWORDS,
+                          is_definition, kind_of)
 
-DEFINITION_PATTERNS = (
-    # Python
-    ("python", False, re.compile(r"^\s*(?:async\s+)?def\s+([A-Za-z_]\w*)")),
-    ("python", False, re.compile(r"^\s*class\s+([A-Za-z_]\w*)")),
-    # Rust
-    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?"
-                        r"(?:extern\s+\"[^\"]*\"\s+)?fn\s+([A-Za-z_]\w*)")),
-    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b[^{]*?\bfor\s+([A-Za-z_]\w*)")),
-    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?impl\s*(?:<[^>]*>)?\s*([A-Za-z_]\w*)")),
-    ("rust", False, re.compile(r"^\s*(?:pub(?:\s*\([^)]*\))?\s+)?(?:unsafe\s+)?(?:trait|struct|enum|union)\s+([A-Za-z_]\w*)")),
-    # Go
-    ("go", False, re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")),
-    ("go", False, re.compile(r"^type\s+([A-Za-z_]\w*)\s+(?:struct|interface)\b")),
-    # Java
-    ("java", False, re.compile(r"^\s*" + JAVA_MODIFIERS + r"?(?:class|interface|enum|record|@interface)\s+([A-Za-z_$]\w*)")),
-    ("java", True, re.compile(r"^\s*" + JAVA_MODIFIERS + r"(?:<[^>]+>\s+)?(?:[\w$<>\[\],.?]+\s+)?"
-                        r"([A-Za-z_$][\w$]*)\s*\([^;{}]*\)?[^;{}]*[{;]\s*$")),
-    # JavaScript and TypeScript
-    ("javascript", False, re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)")),
-    ("javascript", False, re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)")),
-    ("javascript", False, re.compile(r"^\s*(?:export\s+)?(?:declare\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*"
-                              r"(?::[^=]+)?=(?!=)")),
-    ("javascript", True, re.compile(r"^\s*" + TS_MODIFIERS + r"(?:get\s+|set\s+)?([A-Za-z_$][\w$]*)\s*\([^()]*\)"
-                              r"\s*(?::\s*[^{;]+)?\{\s*$")),
-)
-
-# Kept for callers that imported them; both now resolve through DEFINITION_PATTERNS.
-DEFINITION = DEFINITION_PATTERNS[0][2]
-TS_DEFINITION = DEFINITION_PATTERNS[11][2]
 # How far below a definition a nested condition may sit and still be carried with it.
 CONDITION_REACH = 16
 CONDITION = re.compile(r"^\s*(?:if|elif|else if|switch|case|when|match|guard|unless)\b")
@@ -169,31 +133,6 @@ def is_test_path(path):
     return ("tests/" in path or path.startswith("test_") or "/test_" in path
             or name.startswith("test_") or ".test." in name or "_test." in name
             or name.endswith("_test.py"))
-
-
-def is_definition(text):
-    """The name a line defines, in whichever language it is written.
-
-    The method forms (Java, JavaScript, TypeScript) only count when the line opens a
-    block or ends a declaration, and never when the name is a keyword, so a call and
-    a control statement are not mistaken for a definition.
-    """
-    stripped = text.strip()
-    if not stripped or stripped.startswith(("#", "//", "*", "/*", "--")):
-        return None
-    for language, method, pattern in DEFINITION_PATTERNS:
-        match = pattern.match(text)
-        if not match:
-            continue
-        name = match.group(1)
-        if name in KEYWORDS:
-            return None
-        if method and text == text.lstrip():
-            # A method is indented inside its type. At column 0 the same shape is a
-            # statement or a call, not a declaration.
-            continue
-        return name
-    return None
 
 
 def enclosing(snapshot, path, line):
