@@ -2,14 +2,17 @@
 
 Started as `python3 -I -c <this file> MODE SPEC_JSON`. The step context arrives on stdin.
 
-MODE is "subscription" or "direct".
+MODE is "subscription", "direct" or "native".
 - subscription: the container is offline. Completions leave through the transport frames on
   stdin/stdout (see subscription_transport.py), exactly like subscription_guest.py. The result
   goes back in a "result" frame.
 - direct: completions are forwarded over HTTP to SPEC["upstream"] with $OPENAI_API_KEY. The result
   is printed on stdout.
+- native: the harness calls its own provider (OpenCode on GitHub Copilot), so nothing passes through
+  the loopback server and there is no meter to report. The result carries `meter: null` rather than a
+  meter of zeros, and the runner records the run as unmetered. Input and output are as in "direct".
 
-In both modes the harness only ever talks to an OpenAI-compatible Chat Completions server on
+In the first two modes the harness only ever talks to an OpenAI-compatible Chat Completions server on
 loopback, so every harness is configured the same way and every model call is counted in one
 place. The result is the tail of the harness stdout followed by one FLYWHEEL_HARNESS_RESULT line.
 
@@ -493,7 +496,13 @@ def main():
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as handle:
                 handle.write(fill(content))
-        env = dict(os.environ, HOME=home, OPENAI_API_KEY="local-session", OPENAI_BASE_URL=origin + "/v1")
+        env = dict(os.environ, HOME=home)
+        if spec.get("meter") is not False:
+            env.update(OPENAI_API_KEY="local-session", OPENAI_BASE_URL=origin + "/v1")
+        else:
+            # A native run must not inherit a stray OpenAI credential: OpenCode would offer it as a provider.
+            for name in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
+                env.pop(name, None)
         env.update({k: fill(v) for k, v in (spec.get("env") or {}).items()})
         if spec.get("hermes_observer"):
             install_hermes_observer(env["HERMES_HOME"])
@@ -576,8 +585,9 @@ def main():
         stopper.start()
         stopper.join(5)
         output.flush()
-        result = dict(exit_code=code, timed_out=timed_out, error=error, wall_seconds=wall,
-                      meter={k: round(v, 3) if isinstance(v, float) else v for k, v in METER.items()})
+        meter = None if spec.get("meter") is False else {k: round(v, 3) if isinstance(v, float) else v
+                                                         for k, v in METER.items()}
+        result = dict(exit_code=code, timed_out=timed_out, error=error, wall_seconds=wall, meter=meter)
         if acp is not None:
             result["acp"] = acp
         data = (tail(output.name).rstrip("\n") + "\n" + RESULT_PREFIX + json.dumps(result) + "\n").encode()

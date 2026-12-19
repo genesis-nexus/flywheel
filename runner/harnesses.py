@@ -12,6 +12,12 @@ An adapter is a function `profile -> spec` returning:
   env     extra environment variables (placeholders allowed)
   files   {path: content} written before launch (placeholders allowed)
   stdin   "task" (prompt text), "context" (raw step context JSON) or None
+  meter   False when the harness talks to its own provider instead of the loopback shim, so the run
+          reports no token meter rather than a meter of zeros
+
+A profile's `opencode` settings can put OpenCode on its own GitHub Copilot provider instead of the
+shim (`guest_mode` returns "native" for that profile). Nothing else changes: same image, same stage
+cap, same patch collection and verifier. See docs/Coding-Profile.md.
 
 Profile field "driver" picks how the harness is driven: "native" (default, the adapter's own headless
 command above) or "acp" (the Agent Client Protocol over stdio, for the harnesses in ACP_COMMANDS). The
@@ -22,7 +28,20 @@ from pathlib import Path
 import re
 
 HERMES = "hermes"
-NAMES = (HERMES, "mini-swe-agent", "pi", "opencode", "freehand", "goose")
+OPENCODE = "opencode"
+NAMES = (HERMES, "mini-swe-agent", "pi", OPENCODE, "freehand", "goose")
+# The coding agent a profile runs when it does not name one. OpenCode is the default harness; Hermes stays
+# selectable and is the benchmark control. Switching back is this one line.
+DEFAULT_AGENT = OPENCODE
+# OpenCode's own GitHub Copilot provider. The supported way in is one device login as the run user, whose
+# credential store is kept on a volume the runner mounts read-only: OpenCode 1.19.6 reads
+# <data>/opencode/auth.json, and <data> is $XDG_DATA_HOME/opencode, verified on the real binary. The env
+# variable is the fallback for a container with no persistent home; a token is never written to an image or
+# a generated config, and the runner forwards it by name only.
+COPILOT_TOKEN_ENV = "COPILOT_GITHUB_TOKEN"
+COPILOT_PROVIDER = "github-copilot"
+COPILOT_AUTH_MOUNT = "/auth"
+COPILOT_AUTH_FILE = "opencode/auth.json"
 # The agent stage is killed by the runner at 600 seconds. The guest stops the harness earlier so the
 # patch is still collected and checked (and reported as incomplete, never as a pass).
 STAGE_SECONDS = 600
@@ -51,6 +70,8 @@ def _pi(profile):
 
 
 def _opencode(profile):
+    if opencode_settings(profile)["provider"] == COPILOT_PROVIDER:
+        return _opencode_copilot(profile)
     # Config schema of opencode 1.19.6 (`provider`, `npm`, `options`), verified on a real run. The docs for a newer
     # "native" format (`providers`, `package`, `settings`) are ignored by this version with a compatibility warning.
     config = {"$schema": "https://opencode.ai/config.json", "model": "flywheel/{model}",
@@ -62,6 +83,44 @@ def _opencode(profile):
                      "OPENCODE_DISABLE_AUTOUPDATE": "1", "XDG_DATA_HOME": "{home}/opencode/data",
                      "XDG_CONFIG_HOME": "{home}/opencode/config", "XDG_CACHE_HOME": "{home}/opencode/cache"},
                 files={"{home}/opencode/opencode.json": _json(config)})
+
+
+def _opencode_copilot(profile):
+    """OpenCode on its own GitHub Copilot provider, with no loopback shim in the path.
+
+    GitHub supports Copilot subscriptions in OpenCode directly (changelog, 16 January 2026), so this is the
+    sanctioned route rather than a wrapper. Sign-in is the ordinary device flow, done once as the run user;
+    OpenCode persists the credential and every later run is non-interactive.
+
+    The credential store is <data>/opencode/auth.json with <data> = $XDG_DATA_HOME/opencode (checked on
+    opencode 1.19.6 with `opencode auth list` and `opencode debug paths`). The runner mounts the volume that
+    holds it read-only at /auth, and this command copies it into the run's own data directory: a run never
+    writes to the shared volume, so parallel runs cannot corrupt one store. Without a volume the run falls
+    back to COPILOT_GITHUB_TOKEN, which the runner forwards by name from its own environment.
+
+    OpenCode calls api.githubcopilot.com itself, so Flywheel cannot meter these runs: the spec reports no
+    meter rather than a meter of zeros, and the container needs egress to the Copilot API and github.com.
+    """
+    settings = opencode_settings(profile)
+    model = COPILOT_PROVIDER + "/{model}"
+    config = {"$schema": "https://opencode.ai/config.json", "model": model}
+    env = {"OPENCODE_CONFIG": "{home}/opencode/opencode.json", "OPENCODE_DISABLE_AUTOUPDATE": "1",
+           "XDG_DATA_HOME": "{home}/opencode/data", "XDG_CONFIG_HOME": "{home}/opencode/config",
+           "XDG_CACHE_HOME": "{home}/opencode/cache"}
+    if settings.get("auth_volume"):
+        # `sh` because the copy has to happen inside the container, in the home this run owns.
+        command = ("set -e; mkdir -p \"$XDG_DATA_HOME/opencode\"; "
+                   f"if [ -f {COPILOT_AUTH_MOUNT}/{COPILOT_AUTH_FILE} ]; then "
+                   f"cp -f {COPILOT_AUTH_MOUNT}/{COPILOT_AUTH_FILE} \"$XDG_DATA_HOME/opencode/auth.json\"; "
+                   'elif [ -z "$COPILOT_GITHUB_TOKEN" ]; then '
+                   f'echo "opencode: no GitHub Copilot login in {COPILOT_AUTH_MOUNT}/{COPILOT_AUTH_FILE} and no '
+                   'COPILOT_GITHUB_TOKEN. Run the one-time device login into the auth volume (see '
+                   'docs/Coding-Profile.md)."; exit 78; fi; '
+                   f'exec opencode run --auto --format json -m {model} "$1"')
+        return dict(argv=["sh", "-c", command, "sh", "{task}"], env=env,
+                    files={"{home}/opencode/opencode.json": _json(config)}, meter=False)
+    return dict(argv=["opencode", "run", "--auto", "--format", "json", "-m", model, "{task}"], env=env,
+                files={"{home}/opencode/opencode.json": _json(config)}, meter=False)
 
 
 def _freehand(profile):
@@ -111,8 +170,33 @@ ADAPTERS = {"mini-swe-agent": _mini, "pi": _pi, "opencode": _opencode, "freehand
 IMAGES = {name: f"flywheel-{name}:local" for name in NAMES}
 
 
+def opencode_settings(profile):
+    """Normalized `opencode` settings: which model connection this profile's OpenCode uses.
+
+    Absent settings mean the metered loopback shim, which is what every existing profile and the whole
+    benchmark matrix use. Nothing is normalized or written back here; `validate` does that.
+    """
+    raw = profile.get(OPENCODE)
+    settings = dict(raw) if isinstance(raw, dict) else {}
+    settings.setdefault("provider", "flywheel")
+    return settings
+
+
+def native_copilot(profile):
+    """The `opencode` settings when this profile runs OpenCode on its own Copilot provider, else None."""
+    settings = opencode_settings(profile)
+    return settings if settings["provider"] == COPILOT_PROVIDER else None
+
+
+def guest_mode(profile):
+    """How the harness reaches the model: the desktop transport, a direct endpoint, or its own provider."""
+    if native_copilot(profile):
+        return "native"
+    return "subscription" if "subscription" in profile else "direct"
+
+
 def uses_guest(profile):
-    return profile.get("agent", HERMES) != HERMES or bool(profile.get("metered")) or profile.get("driver") == "acp"
+    return profile.get("agent", DEFAULT_AGENT) != HERMES or bool(profile.get("metered")) or profile.get("driver") == "acp"
 
 
 def validate(profile):
@@ -128,6 +212,7 @@ def validate(profile):
         raise CodingError("driver must be native or acp")
     if profile["driver"] == "acp" and profile["agent"] not in ACP_COMMANDS:
         raise CodingError("No ACP command is known for " + profile["agent"] + ". ACP harnesses: " + ", ".join(ACP_COMMANDS))
+    _validate_opencode(profile, CodingError)
     timeout = profile.setdefault("harness_timeout_seconds", DEFAULT_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 30 <= timeout <= STAGE_SECONDS - 15:
         raise CodingError(f"harness_timeout_seconds must be a whole number from 30 to {STAGE_SECONDS - 15}")
@@ -139,23 +224,60 @@ def validate(profile):
     return profile
 
 
+def _validate_opencode(profile, error):
+    """Check and normalize `opencode` settings: only its own GitHub Copilot provider is configurable."""
+    if OPENCODE not in profile:
+        return
+    raw = profile[OPENCODE]
+    if not isinstance(raw, dict):
+        raise error("opencode settings must be an object")
+    unknown = set(raw) - {"provider", "auth_volume", "token_env"}
+    if unknown:
+        raise error("Unknown opencode setting: " + ", ".join(sorted(unknown)))
+    if raw.get("provider", COPILOT_PROVIDER) != COPILOT_PROVIDER:
+        raise error(f"opencode.provider is {COPILOT_PROVIDER}; omit the block to keep the metered loopback shim")
+    if profile["agent"] != OPENCODE:
+        raise error(f"opencode settings need agent {OPENCODE}, not {profile['agent']}")
+    if "subscription" in profile:
+        raise error("The native Copilot provider carries its own login and needs egress; it is not a desktop subscription")
+    if profile.get("network") in (None, "none"):
+        raise error("The native Copilot provider needs a container network that can reach the Copilot API")
+    settings = {"provider": COPILOT_PROVIDER}
+    volume = raw.get("auth_volume")
+    if volume is not None:
+        # A volume name, or an absolute host path. No colon and no leading dash: this value becomes a mount.
+        if not isinstance(volume, str) or not re.fullmatch(r"/?[A-Za-z0-9][A-Za-z0-9_./-]*", volume):
+            raise error("opencode.auth_volume is a Docker volume name or an absolute host path")
+        settings["auth_volume"] = volume
+    token_env = raw.get("token_env")
+    if token_env is not None:
+        if not isinstance(token_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", token_env):
+            raise error("Invalid Copilot token environment variable")
+        settings["token_env"] = token_env
+    if not (settings.get("auth_volume") or settings.get("token_env")):
+        raise error("The native Copilot provider needs opencode.auth_volume (one device login, persisted) "
+                    "or opencode.token_env (ephemeral container)")
+    profile[OPENCODE] = settings
+
+
 def command(profile):
     """Entrypoint and arguments of the agent container for a guest-run harness."""
-    spec = ADAPTERS[profile["agent"]](profile)
+    # A profile that skipped `validate` still has to launch: an unvalidated dict is the default agent.
+    agent = profile.get("agent", DEFAULT_AGENT)
+    spec = ADAPTERS[agent](profile)
     if profile.get("driver") == "acp":
-        spec["argv"] = list(ACP_COMMANDS[profile["agent"]])
+        spec["argv"] = list(ACP_COMMANDS[agent])
         spec.update(driver="acp", stdin=None)
-        spec["files"] = {**(spec.get("files") or {}), **ACP_FILES.get(profile["agent"], dict)()}
-    if profile["agent"] == HERMES:
+        spec["files"] = {**(spec.get("files") or {}), **ACP_FILES.get(agent, dict)()}
+    if agent == HERMES:
         if profile.get("driver") == "acp" or "bundle" in profile:
             spec["env"] = {**(spec.get("env") or {}), "HERMES_HOME": "{home}/hermes"}
         if "bundle" in profile:
             spec["hermes_observer"] = True
-    spec.update(model=profile["model"], timeout=profile["harness_timeout_seconds"])
-    if "subscription" in profile:
-        mode = "subscription"
-    else:
-        mode, spec["upstream"] = "direct", profile["base_url"]
+    spec.update(model=profile["model"], timeout=profile.get("harness_timeout_seconds", DEFAULT_TIMEOUT))
+    mode = guest_mode(profile)
+    if mode == "direct":
+        spec["upstream"] = profile["base_url"]
     guest = Path(__file__).with_name("harness_guest.py").read_text(encoding="utf-8")
     return "python3", ["-I", "-c", guest, mode, json.dumps(spec)]
 
@@ -169,7 +291,9 @@ def parse(raw):
                 result = json.loads(lines[index][len(RESULT_PREFIX):])
             except ValueError:
                 return None
-            if not isinstance(result, dict) or not isinstance(result.get("meter"), dict):
+            if not isinstance(result, dict) or "meter" not in result:
+                return None
+            if result["meter"] is not None and not isinstance(result["meter"], dict):
                 return None
             result["tail"] = "\n".join(lines[:index])
             return result
@@ -229,11 +353,14 @@ def outcome(agent, result):
 
 def evidence(agent, result):
     """Bounded text for the artifact body."""
-    meter = result["meter"]
+    meter = result.get("meter")
     lines = [f"{agent}: exit {result.get('exit_code')}{' (stopped at the time limit)' if result.get('timed_out') else ''}, "
-             f"{result.get('wall_seconds')}s",
-             f"Model calls: {meter['requests']} ({meter['errors']} failed), tokens in/out/cached: "
-             f"{meter['prompt_tokens']}/{meter['completion_tokens']}/{meter['cached_tokens']}"]
+             f"{result.get('wall_seconds')}s"]
+    if meter is None:
+        lines.append("Model calls: not metered (the harness called its own provider)")
+    else:
+        lines.append(f"Model calls: {meter['requests']} ({meter['errors']} failed), tokens in/out/cached: "
+                     f"{meter['prompt_tokens']}/{meter['completion_tokens']}/{meter['cached_tokens']}")
     acp = result.get("acp")
     if acp:
         lines.append(f"ACP v{acp['protocol']}: stop {acp['stop_reason']}, tool calls {acp['tool_calls']}, permissions "

@@ -1,0 +1,15 @@
+{
+  "harnesses": ["hermes", "opencode"],
+  "model": "gpt-6.2-sol",
+  "subscription": {
+    "provider": "chatgpt",
+    "owner": "REPLACE_WITH_LOCAL_FLYWHEEL_OWNER",
+    "accounts": ["a1", "a2", "a3", "a4"]
+  },
+  "verifier_image": "flywheel-bench-verifier:local",
+  "images": {
+    "hermes": "REPLACE_WITH_YOUR_HERMES_IMAGE",
+    "opencode": "flywheel-opencode:1.19.6"
+  },
+  "repeats": 2
+}

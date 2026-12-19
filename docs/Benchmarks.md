@@ -5,10 +5,12 @@ customer install.
 
 The benchmark compares Hermes (the control), mini-swe-agent, Pi, OpenCode,
 Freehand and goose on the same coding tasks, with the same model, limits and
-independent verifier. For Hermes, Pi, OpenCode and goose, include both the plain
+independent verifier. OpenCode is the default coding harness
+(`runner/harnesses.DEFAULT_AGENT`) and Hermes stays selectable as the control. For Hermes, Pi, OpenCode and goose, include both the plain
 name and its `@acp` variant (for example, `pi` and `pi@acp`) to compare the native
 adapter with the Agent Client Protocol (ACP) driver. Results report pass/fail,
-wall time, tokens and estimated cost when pricing is configured. See the
+wall time, tokens per accepted patch, the runs a person would have had to pick
+up, and estimated cost when pricing is configured. See the
 [benchmark README](../benchmarks/coding_harness/README.md) for the full matrix,
 image setup and subscription configuration.
 
