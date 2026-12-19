@@ -35,6 +35,19 @@ the version each reported. Set `FLYWHEEL_PYTHON` to choose an interpreter yourse
 `scripts/dev.py`. That keeps one implementation of each step, so `flywheel setup --help` and
 `flywheel start --help` print the options that script actually accepts.
 
+`flywheel setup` with no options at all asks for what a first run needs, then hands the answers to
+`scripts/setup.py` exactly as typed:
+
+| Question | Passed as | When left empty |
+| --- | --- | --- |
+| `Repository (owner/repository)` | `--repo` | asked again |
+| `GitHub token` | `--github-token` | omitted, so `GITHUB_TOKEN` from the environment is used |
+| `Model connection [chatgpt/copilot/endpoint]` | `--model` | `chatgpt` |
+| `Container engine [docker/podman]` | `--engine` | `docker`; only asked when both are installed |
+
+The token is read without echoing it. Questions go to stdout and answers are read from stdin, so
+they can be piped in. Any option at all skips the questions and goes straight to the script.
+
 ```sh
 ./flywheel setup --repo owner/repository --github-token "$GITHUB_TOKEN"
 ./flywheel setup --checkout ~/code/widgets --model endpoint --endpoint-url http://127.0.0.1:11434/v1
