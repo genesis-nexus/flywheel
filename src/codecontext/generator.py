@@ -57,6 +57,10 @@ DEFINITION_PATTERNS = (
 # Kept for callers that imported them; both now resolve through DEFINITION_PATTERNS.
 DEFINITION = DEFINITION_PATTERNS[0][2]
 TS_DEFINITION = DEFINITION_PATTERNS[11][2]
+# How far below a definition a nested condition may sit and still be carried with it.
+CONDITION_REACH = 16
+CONDITION = re.compile(r"^\s*(?:if|elif|else if|switch|case|when|match|guard|unless)\b")
+
 SPAN = {"definition": 3, "handler": 3, "selector": 2, "chart_interval": 2, "test": 1, "caller": 0,
         "import": 0, "re_export": 0, "route": 1, "contract": 0, "config": 0, "reader": 1,
         "branch": 1, "validation": 2, "backend_validation": 2, "invocation": 1, "binding": 0,
@@ -96,7 +100,9 @@ def low_priority(path):
 
 
 def words(text):
-    found = [w for w in re.findall(r"[A-Za-z_][\w.]*", text) if len(w) > 2 and w.casefold() not in STOPWORDS]
+    # Two-letter tokens matter: a region, a unit or a flag is often spelled that way
+    # ("in the EU"), and dropping them loses the only distinctive word in the request.
+    found = [w for w in re.findall(r"[A-Za-z_][\w.]*", text) if len(w) > 1 and w.casefold() not in STOPWORDS]
     found.extend(re.findall(r"\b\d{2,}\b", text))
     return found
 
@@ -570,8 +576,11 @@ def render(snapshots, candidates, budget, count_tokens, ambiguity=(), terms=()):
             seen.add((candidate.path, candidate.line))
             span = SPAN.get(candidate.role, 1)
             if candidate.role in ("definition", "enclosing") and terms:
-                # A branch or a value the request names can sit inside the body: reach
-                # the first line below the signature that matches a term, within reason.
+                # A branch or a value the request names can sit inside the body. Reach the
+                # first line below the signature that matches a term, and then keep going to
+                # the deepest condition that also matches one: when the answer is a rule
+                # nested three levels down, the chain of conditions is the answer, and
+                # stopping at the outer match hides it.
                 for offset in range(1, 21):
                     if candidate.line + offset > len(lines):
                         break
@@ -579,6 +588,12 @@ def render(snapshots, candidates, budget, count_tokens, ambiguity=(), terms=()):
                     if any(term.casefold() in body for term in terms):
                         span = max(span, offset)
                         break
+                for offset in range(1, CONDITION_REACH):
+                    if candidate.line + offset > len(lines):
+                        break
+                    body = lines[candidate.line + offset - 1]
+                    if CONDITION.match(body) and any(term.casefold() in body.casefold() for term in terms):
+                        span = max(span, offset)
             candidates_text = []
             for extra in range(span, -1, -1):
                 end = min(candidate.line + extra, len(lines))
