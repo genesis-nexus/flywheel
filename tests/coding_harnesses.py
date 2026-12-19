@@ -1209,7 +1209,7 @@ class BenchTests(unittest.TestCase):
             self.assertTrue(profile["metered"])
             win = profile["agent"] == "pi"
             metrics.update(meter=dict(requests=2, errors=0, prompt_tokens=1000, completion_tokens=100, cached_tokens=0, model_seconds=1),
-                           passed=win, patch_verified=win, timed_out=False, agent_seconds=3.0, patch_bytes=120)
+                           passed=win, patch_verified=win, tests_passed=win, timed_out=False, agent_seconds=3.0, patch_bytes=120)
             if not win:
                 raise CodingError("goose did not complete the coding step")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1275,6 +1275,28 @@ class BenchTests(unittest.TestCase):
         md = bench.markdown(rows[:2], dict(model="m", verifier_image="v", base_url="http://x"))
         self.assertIn("Tokens per pass", md)
         self.assertIn("| opencode | 1/2 | 50% | 1 |", md)
+
+    def test_a_cell_passes_on_the_independent_check_not_the_production_rubric(self):
+        config = dict(model="m", verifier_image="v", base_url="http://x", harnesses=["opencode"])
+        task = bench.load_tasks(["paginate"])[0]
+
+        def cell(values=None, error=None):
+            def fake(profile, job, metrics=None):
+                metrics.update(**(values or {}))
+                if error:
+                    raise CodingError(error)
+            return bench.run_one(config, "opencode", task, "/tmp", "0" * 40, 1, fake)
+
+        # The rubric reads a brief's files-in-scope list, which a benchmark cell does not have. It fails, the
+        # independent check passes, and the cell passes with the rubric verdict kept on the row.
+        row = cell(dict(tests_passed=True, patch_verified=True, rubric={"passed": False}, patch_bytes=10, timed_out=False))
+        self.assertTrue(row["passed"])
+        self.assertIs(row["rubric_passed"], False)
+        # A run the harness stopped short of finishing keeps its checked patch and still never passes.
+        row = cell(dict(tests_passed=False, patch_verified=True, patch_bytes=10, timed_out=False))
+        self.assertFalse(row["passed"])
+        self.assertTrue(row["patch_verified"])
+        self.assertFalse(cell(dict(tests_passed=True, patch_verified=True), error="opencode did not complete")["passed"])
 
     def test_unknown_usage_is_not_reported_as_zero(self):
         config = dict(model="m", verifier_image="v", base_url="http://x", harnesses=["pi"], pricing=dict(input_per_mtok=1.0, output_per_mtok=2.0))
@@ -1345,7 +1367,8 @@ class AccountPoolTests(unittest.TestCase):
             limited = account == "a1"
             metrics.update(meter=dict(requests=1, errors=int(limited), prompt_tokens=1, completion_tokens=1, cached_tokens=0,
                                       model_seconds=1, statuses={"429": 1} if limited else {}),
-                           passed=not limited, patch_verified=not limited, timed_out=False, agent_seconds=1.0, patch_bytes=1)
+                           passed=not limited, patch_verified=not limited, tests_passed=not limited,
+                           timed_out=False, agent_seconds=1.0, patch_bytes=1)
             if limited:
                 raise CodingError("pi subscription run failed")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1364,7 +1387,8 @@ class AccountPoolTests(unittest.TestCase):
 
         def limited(profile, job, metrics=None):
             metrics.update(meter=dict(requests=1, errors=1, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1,
-                                      statuses={"429": 1}), passed=False, patch_verified=False, timed_out=False)
+                                      statuses={"429": 1}), passed=False, patch_verified=False, tests_passed=False,
+                           timed_out=False)
             raise CodingError("pi subscription run failed")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -1375,7 +1399,7 @@ class AccountPoolTests(unittest.TestCase):
 
             def fine(profile, job, metrics=None):
                 metrics.update(meter=dict(requests=1, errors=0, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1),
-                               passed=True, patch_verified=True, timed_out=False)
+                               passed=True, patch_verified=True, tests_passed=True, timed_out=False)
             state = json.loads((out / "accounts.json").read_text())
             state["a1"]["until"] = 0
             (out / "accounts.json").write_text(json.dumps(state))

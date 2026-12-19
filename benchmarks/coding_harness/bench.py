@@ -204,8 +204,17 @@ def run_one(config, harness, task, checkout, revision, repeat, run=None, account
     meter = metrics.get("meter") or None
     used = meter or dict.fromkeys(("requests", "errors", "prompt_tokens", "completion_tokens", "cached_tokens", "model_seconds"))
     reported = metrics.get("reported") or {}
+    # The benchmark measures the independent check, as this module README says. The production rubric
+    # (scope, size, lessons) needs a brief with a file list, which a benchmark task does not have, so
+    # scoring it here would fail every cell regardless of the patch. It is kept in the row, not folded
+    # into the pass.
+    # `tests_passed` is the runner's own verdict on the independent check: it already excludes a run the
+    # harness stopped short of finishing (a time limit, an ACP stop reason, a mini-swe-agent limit), which
+    # `patch_verified` on its own does not. Such a run keeps its checked patch and still never counts as a pass.
+    rubric = metrics.get("rubric") or {}
+    passed = bool(metrics.get("tests_passed")) and not error
     return dict(task=task["id"], harness=harness, repeat=repeat, model=config["model"],
-                passed=bool(metrics.get("passed")), patch_verified=bool(metrics.get("patch_verified")),
+                passed=passed, rubric_passed=rubric.get("passed"), patch_verified=bool(metrics.get("patch_verified")),
                 timed_out=bool(metrics.get("timed_out")), error=error, wall_seconds=wall,
                 agent_seconds=metrics.get("agent_seconds"), model_seconds=used["model_seconds"],
                 requests=used["requests"], failed_requests=used["errors"], prompt_tokens=used["prompt_tokens"],

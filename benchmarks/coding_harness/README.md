@@ -85,9 +85,30 @@ Output: `results/run1/results.md` (summary and per-task tables), `results.json` 
 task, so plan limits and time of day hit every harness alike. Set `repeats` above 1 for variance; four tasks with one
 attempt each only separate harnesses that differ a lot.
 
+### Rebuild the verifier image before a run you intend to trust
+
+`build-verifier` bakes every task's `check/run.sh` into the image under `/opt/checks/<id>`. A cached image from an
+earlier commit is missing the checks of tasks added since, and a cell whose check is absent fails for every harness,
+which looks like a harness result and is not one. Rebuild it whenever tasks change, and rebuild it before a
+comparison:
+
+```sh
+python3 -m benchmarks.coding_harness build-verifier --engine podman --tag flywheel-bench-verifier:local
+```
+
+`--engine` takes `docker` or `podman`; `--tag` must match `verifier_image` in the config. The run never rebuilds it.
+
+### What a pass is
+
+A pass is the independent check (`tests_passed`), not the production rubric. The rubric scores scope, size and
+lessons against a brief's files-in-scope list, and a benchmark cell has no brief, so scoring it here would fail
+every cell whatever the patch. Its verdict is still recorded on every row as `rubric_passed` in `results.json`, so a
+reader can see it; it is not folded into the pass column. A run the harness stopped short of finishing keeps its
+checked patch, shows `patch_verified`, and never counts as a pass.
+
 Config keys: `harnesses`, `model`, exactly one of `subscription` or `base_url` (+ `key_env`, `network`),
 `verifier_image`, `images` (agent image per harness), `pricing`, `repeats`, `tasks`, `harness_timeout_seconds`,
-`container_engine`, `mini`.
+`container_engine`, `mini`, `opencode` (only for the `opencode` harness; see the section above).
 
 ## Several ChatGPT accounts
 

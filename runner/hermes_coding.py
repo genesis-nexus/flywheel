@@ -1183,7 +1183,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
             tests_passed = rc == 0 and not incomplete
             passed = tests_passed and rubric["passed"]
             metrics.update(patch_bytes=len(patch), verifier_exit=rc, patch_verified=rc == 0,
-                           rubric=rubric, passed=passed)
+                           tests_passed=tests_passed, rubric=rubric, passed=passed)
             result = "passed" if rc == 0 else f"failed (exit {rc})"
             phase("publish")
             if incomplete:
