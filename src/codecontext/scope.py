@@ -28,6 +28,15 @@ SKIPPED_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".
                     ".pyc", ".lock")
 
 
+PROSE_PATHS = (r"(^|/)docs?/", r"(^|/)examples?/", r"(^|/)samples?/", r"(^|/)site/", r"(^|/)website/",
+               r"(^|/)testdata/", r"(^|/)fixtures?/", r"(^|/)benchmarks?/", r"\.(md|mdx|rst|txt|adoc)$")
+
+
+def is_prose(path):
+    """Documentation and fixture data: kept, but after source when a ceiling bites."""
+    return matches(path, PROSE_PATHS)
+
+
 def matches(path, patterns):
     return any(re.search(pattern, path) for pattern in patterns)
 MAX_FILE = 256 * 1024
@@ -143,31 +152,56 @@ class Source:
         return self.scope.revision
 
 
-def discover_paths(root, revision, *, max_files=4000, max_total=MAX_TOTAL):
-    """The default scope: every tracked text file at that revision, policy applied.
+def discover_scope(root, revision, *, max_files=4000, max_total=MAX_TOTAL):
+    """The default scope, and an honest report of what the ceilings cut.
 
-    Generated and vendored paths are left out, binary and archive suffixes are
-    skipped, and the list stops at the size limit instead of failing, so a large
-    repository still produces a usable scope.
+    Generated and vendored paths are left out and binary and archive suffixes are
+    skipped. The list stops at the file or size ceiling rather than failing, so a
+    large repository still produces a usable scope, and the report says exactly
+    what was left behind: how many tracked files there were, how many are in scope,
+    and which ceiling stopped the walk.
     """
     def git(*args):
         return subprocess.check_output(["git", "-C", str(root), *args], text=True, timeout=60)
 
     listing = git("ls-tree", "-r", "-l", "--full-tree", revision)
-    paths, total = [], 0
-    for row in listing.splitlines():
+    paths, total, tracked, tracked_bytes, skipped_bytes = [], 0, 0, 0, 0
+    cut = None
+    rows = listing.splitlines()
+    # When a ceiling bites, source should survive it before prose does. Documentation,
+    # examples and test data are read in a second pass, so a repository whose tree
+    # starts with a docs/ directory still reaches its code inside the same ceiling.
+    rows = ([row for row in rows if not is_prose(row.partition("\t")[2])]
+            + [row for row in rows if is_prose(row.partition("\t")[2])])
+    for row in rows:
         meta, _, name = row.partition("\t")
         mode, kind, blob, size = meta.split()
         if kind != "blob" or mode not in ("100644", "100755"):
             continue
+        tracked += 1
+        tracked_bytes += int(size)
+        if cut:
+            continue
         if int(size) > MAX_FILE or name.casefold().endswith(SKIPPED_SUFFIXES):
+            skipped_bytes += int(size)
             continue
         if matches(name, EXCLUDED_PATHS):
+            skipped_bytes += int(size)
+            continue
+        if total + int(size) > max_total:
+            cut = "bytes"
+            continue
+        if len(paths) == max_files:
+            cut = "files"
             continue
         total += int(size)
-        if total > max_total:
-            break
         paths.append(name)
-        if len(paths) == max_files:
-            break
-    return tuple(paths)
+    report = {"truncated": cut is not None, "cut_by": cut, "files": len(paths),
+              "tracked_files": tracked, "bytes": total, "tracked_bytes": tracked_bytes,
+              "skipped_bytes": skipped_bytes, "max_files": max_files, "max_total": max_total}
+    return tuple(paths), report
+
+
+def discover_paths(root, revision, *, max_files=4000, max_total=MAX_TOTAL):
+    """The default scope only, for callers that do not need the report."""
+    return discover_scope(root, revision, max_files=max_files, max_total=max_total)[0]

@@ -13,6 +13,7 @@ class Session:
     budget: int = 600
     count_tokens: object = None
     graph_python: str = None
+    scope_report: dict = None
 
     def __post_init__(self):
         self.state = Path(self.state)

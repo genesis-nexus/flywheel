@@ -10,6 +10,28 @@ same scope and request always produce the same bytes.
 
 Runtime dependencies: the Python standard library and the `git` binary. Nothing else.
 
+## What it answers, and what it does not
+
+The map is good at what you name and bad at what you describe.
+
+Ask where a symbol is defined, who calls it, what tests reach it, or where a term
+appears, and the packet usually starts you in the right file. Ask a sentence about
+behaviour with no symbol in it, the kind of question you would put to a colleague
+("where does a worker take over a task another worker has queued?"), and it does not
+reliably get you there: on the behaviour family of our own suite it resolved one of
+twenty implementation sites across ten behaviour requests, against zero for plain
+search on the same requests. That is a narrow advantage, not a working feature.
+
+Three designs were measured for that family and none paid for itself: generating
+candidate terms from the request, weighting rare words with a check on name
+components, and a separate ranking profile for requests that name no symbol. The
+first two moved no case. The third found one real answer and cost more than it gave,
+pushing the right file lower on five of ten cases and losing a test-location on guava,
+net zero. None of the three ships.
+
+So use the map to start a search, not to end one. For a question about behaviour,
+phrase it around the words the code itself uses, or pin the path with `--path`.
+
 ## Install
 
 ```sh

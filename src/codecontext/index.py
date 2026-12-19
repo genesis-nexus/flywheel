@@ -6,9 +6,10 @@ import sqlite3
 import tempfile
 import time
 
+from .definitions import is_definition, kind_of
 from .scope import canonical
 
-RANKING = "fts5-bm25-v1"
+RANKING = "fts5-bm25-v2"
 
 
 def readonly(path):
@@ -100,9 +101,13 @@ def imported_file(path, module, level, available):
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+CALL_TOKEN = __import__("re").compile(r"\b([A-Za-z_$][\w$]*)\s*\(")
+
+
 def export_graph(source):
     nodes, edges, lexical = {}, set(), []
     functions, modules = [], {}
+    foreign = []  # (path, ident, start, end) for every definition outside Python
 
     def record(path, name, kind, start, end):
         ident = key(path, name)
@@ -121,6 +126,32 @@ def export_graph(source):
         file_id = record(path, "", "file", 1, len(lines))
         lexical.extend(dict(path=path, line=n, text=s) for n, s in enumerate(lines, 1) if s.strip())
         if not path.endswith(".py"):
+            # Every language contributes its definitions, so the node table is not a
+            # Python-only view of a mixed repository. The block ends where the next
+            # definition at the same or a shallower indent begins, or at the closing brace.
+            for number, text in enumerate(lines, 1):
+                name = is_definition(text)
+                if not name:
+                    continue
+                indent = len(text) - len(text.lstrip())
+                end = number
+                depth = text.count("{") - text.count("}")
+                for following in range(number + 1, min(number + 200, len(lines) + 1)):
+                    body = lines[following - 1]
+                    if body.strip():
+                        body_indent = len(body) - len(body.lstrip())
+                        if is_definition(body) and body_indent <= indent:
+                            break
+                        if depth <= 0 and body_indent <= indent and not body.lstrip().startswith(
+                                ("}", ")", "]", ".", "else", "catch", "finally")):
+                            break
+                    depth += body.count("{") - body.count("}")
+                    end = following
+                    if depth <= 0 and body.strip() and body.rstrip().endswith(("}", ";")):
+                        break
+                ident = record(path, name, kind_of(text), number, end)
+                edge(file_id, "defines", ident, path, number)
+                foreign.append((path, ident, number, end))
             continue
         try:
             tree = ast.parse("\n".join(lines))
@@ -208,6 +239,26 @@ def export_graph(source):
             if dst in nodes:
                 edge(ident, "calls", dst, path, call.lineno)
 
+    # Calls outside Python come from the text: a name that the index already knows,
+    # used with an opening paren inside a recorded body, is a call to it. It is a
+    # lexical edge, so a same-named method on another type can be attributed wrongly;
+    # it is still the difference between "callers" answering and answering nothing.
+    by_name = {}
+    for ident, node in nodes.items():
+        if node["kind"] in ("function", "class") and node["name"]:
+            by_name.setdefault(node["name"], []).append(ident)
+    for path, ident, start, end in foreign:
+        lines = source.lines(path)
+        added = 0
+        for number in range(start, min(end, len(lines)) + 1):
+            if added >= 40:
+                break
+            for token in CALL_TOKEN.findall(lines[number - 1]):
+                if token == nodes[ident]["name"]:
+                    continue
+                for dst in by_name.get(token, ())[:2]:
+                    edge(ident, "calls", dst, path, number)
+                    added += 1
     return {"identity": dict(source.identity), "generation": source.key,
             "files": [{"path": p, "blob": source.files[p][0]} for p in sorted(source.files)
                       if key(p) in nodes],
