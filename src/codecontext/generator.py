@@ -18,10 +18,13 @@ from .scope import EXCLUDED_MARKERS, EXCLUDED_PATHS, LOW_PRIORITY_PATHS, matches
 STOPWORDS = frozenset("""a an and are as at be been but by can could did do does for from had has
 have how if in into is it its of on or should so that the their them then there these they this
 to was were what when where which while who why will with would you your""".split())
-DEFINITION = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|const|let|var)\s+"
-                        r"(?:function\s+)?([A-Za-z_$][\w$]*)")
-TS_DEFINITION = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|var)\s+([A-Za-z_$][\w$]*)"
-                           r"\s*(?:=\s*(?:async\s*)?\(|=\s*(?:async\s+)?function|\()")
+from .definitions import (DEFINITION, TS_DEFINITION, DEFINITION_PATTERNS, KEYWORDS,
+                          is_definition, kind_of)
+
+# How far below a definition a nested condition may sit and still be carried with it.
+CONDITION_REACH = 16
+CONDITION = re.compile(r"^\s*(?:if|elif|else if|switch|case|when|match|guard|unless)\b")
+
 SPAN = {"definition": 3, "handler": 3, "selector": 2, "chart_interval": 2, "test": 1, "caller": 0,
         "import": 0, "re_export": 0, "route": 1, "contract": 0, "config": 0, "reader": 1,
         "branch": 1, "validation": 2, "backend_validation": 2, "invocation": 1, "binding": 0,
@@ -61,7 +64,9 @@ def low_priority(path):
 
 
 def words(text):
-    found = [w for w in re.findall(r"[A-Za-z_][\w.]*", text) if len(w) > 2 and w.casefold() not in STOPWORDS]
+    # Two-letter tokens matter: a region, a unit or a flag is often spelled that way
+    # ("in the EU"), and dropping them loses the only distinctive word in the request.
+    found = [w for w in re.findall(r"[A-Za-z_][\w.]*", text) if len(w) > 1 and w.casefold() not in STOPWORDS]
     found.extend(re.findall(r"\b\d{2,}\b", text))
     return found
 
@@ -72,6 +77,10 @@ def identifiers(text):
     names.extend(re.findall(r"\b([A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*)\b", text))
     names.extend(re.findall(r"\b([a-z]+_[a-z_0-9]+)\b", text))
     names.extend(re.findall(r"\b([a-z]+[A-Z][A-Za-z0-9]*)\b", text))
+    # A type named the way Go, TypeScript and Java name types: upper camel case with
+    # no backticks and no dot. Without this a request that names such a symbol
+    # resolves nothing and the map comes back empty.
+    names.extend(re.findall(r"\b([A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)+)\b", text))
     return sorted({name for name in names if name.casefold() not in STOPWORDS})
 
 
@@ -107,8 +116,7 @@ def symbol_lines(snapshot, symbol):
     definitions, references = [], []
     for path in sorted(snapshot.files):
         for number, text in enumerate(snapshot.lines(path), 1):
-            match = DEFINITION.match(text) or TS_DEFINITION.match(text)
-            if match and match.group(1) == name:
+            if is_definition(text) == name:
                 definitions.append((path, number))
             elif name in text:
                 references.append((path, number))
@@ -125,18 +133,6 @@ def is_test_path(path):
     return ("tests/" in path or path.startswith("test_") or "/test_" in path
             or name.startswith("test_") or ".test." in name or "_test." in name
             or name.endswith("_test.py"))
-
-
-def is_definition(text):
-    """A definition line, not a `const` binding inside a body."""
-    match = DEFINITION.match(text) or TS_DEFINITION.match(text)
-    if not match:
-        return None
-    stripped = text.strip()
-    if text == text.lstrip() or stripped.startswith(("def ", "class ", "function ", "async def ",
-                                                    "async function ")):
-        return match.group(1)
-    return None
 
 
 def enclosing(snapshot, path, line):
@@ -324,6 +320,13 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
     wants_docs = any(term.casefold() in ("doc", "docs", "documented", "documentation", "readme", "example",
                                          "examples", "guide")
                      for term in terms)
+    # "Which code calls X?" is a question about call sites, not about the definition:
+    # the definition is context, the callers are the answer.
+    # The question words are stopwords, so intent is read from the request itself.
+    asked = set(re.findall(r"[a-z]+", request.casefold()))
+    wants_callers = ("caller" in asked or "callers" in asked
+                     or (asked & {"which", "who", "what"}
+                         and asked & {"call", "calls", "called", "invoke", "invokes", "invoked", "uses"}))
     names = tuple(sorted(set(symbols) | set(identifiers(request))))
     candidates = []
     nodes_by_corpus = {}
@@ -450,6 +453,11 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
         if not wants_docs and is_doc_path(candidate.path):
             # Documentation and examples describe behaviour; the source implements it.
             weight -= 35
+        if wants_callers:
+            if candidate.role == "caller":
+                weight += 45
+            elif candidate.role in ("definition", "enclosing"):
+                weight -= 25
         score = weight + 2 * coverage + named
         scored.append(((-score, candidate.corpus, candidate.path, candidate.line, candidate.role), candidate))
     return [candidate for _, candidate in sorted(scored, key=lambda pair: pair[0])]
@@ -507,8 +515,11 @@ def render(snapshots, candidates, budget, count_tokens, ambiguity=(), terms=()):
             seen.add((candidate.path, candidate.line))
             span = SPAN.get(candidate.role, 1)
             if candidate.role in ("definition", "enclosing") and terms:
-                # A branch or a value the request names can sit inside the body: reach
-                # the first line below the signature that matches a term, within reason.
+                # A branch or a value the request names can sit inside the body. Reach the
+                # first line below the signature that matches a term, and then keep going to
+                # the deepest condition that also matches one: when the answer is a rule
+                # nested three levels down, the chain of conditions is the answer, and
+                # stopping at the outer match hides it.
                 for offset in range(1, 21):
                     if candidate.line + offset > len(lines):
                         break
@@ -516,6 +527,12 @@ def render(snapshots, candidates, budget, count_tokens, ambiguity=(), terms=()):
                     if any(term.casefold() in body for term in terms):
                         span = max(span, offset)
                         break
+                for offset in range(1, CONDITION_REACH):
+                    if candidate.line + offset > len(lines):
+                        break
+                    body = lines[candidate.line + offset - 1]
+                    if CONDITION.match(body) and any(term.casefold() in body.casefold() for term in terms):
+                        span = max(span, offset)
             candidates_text = []
             for extra in range(span, -1, -1):
                 end = min(candidate.line + extra, len(lines))

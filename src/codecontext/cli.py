@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 from . import mcp, tokens
-from .scope import Scope, Source, discover_paths
+from .scope import Scope, Source, discover_scope
 from .service import Session
 
 
@@ -28,24 +28,40 @@ def resolve_revision(repo, revision):
 
 
 def read_scope(args):
+    """The scope, and the report of what the ceilings cut when we discovered it."""
     repo = Path(args.repo).resolve()
     revision = resolve_revision(repo, args.rev)
+    limit = int(args.max_total_mb * 1024 * 1024)
     paths = list(args.path or ())
+    report = None
     if args.scope:
         paths.extend(line.strip() for line in Path(args.scope).read_text(encoding="utf-8").splitlines()
                      if line.strip() and not line.startswith("#"))
     if not paths:
-        paths = list(discover_paths(repo, revision))
+        paths, report = discover_scope(repo, revision, max_files=args.max_files, max_total=limit)
         if not paths:
             raise SystemExit("No tracked text files at that revision; pass --scope or --path")
-    return Scope(args.repository or repo.name, revision, tuple(paths), root=str(repo))
+    return Scope(args.repository or repo.name, revision, tuple(paths), root=str(repo),
+                 max_total=limit), report
+
+
+def warn_truncation(report):
+    """Say it on stderr, because a silently partial scope is a wrong answer."""
+    if not report or not report.get("truncated"):
+        return
+    ceiling = (f"{report['max_total'] // (1024 * 1024)} MB" if report["cut_by"] == "bytes"
+               else f"{report['max_files']:,} files")
+    print(f"codecontext: warning: the default scope stopped at the {ceiling} ceiling and covers "
+          f"{report['files']:,} of {report['tracked_files']:,} tracked files. Raise it with "
+          f"--max-total-mb or --max-files, or narrow the scope with --scope.", file=sys.stderr)
 
 
 def session_for(args):
-    scope = read_scope(args)
+    scope, report = read_scope(args)
+    warn_truncation(report)
     count, unit = tokens.counter(args.tokenizer_cache)
     session = Session(Source(scope), args.state, budget=args.budget, count_tokens=count,
-                      graph_python=args.graph_python)
+                      graph_python=args.graph_python, scope_report=report)
     return session, unit
 
 
@@ -61,6 +77,11 @@ def main(argv=None):
         command.add_argument("--scope", type=Path, default=None, help="file with one path per line")
         command.add_argument("--path", action="append", default=[])
 
+        command.add_argument("--max-files", type=int, default=4000,
+                             help="ceiling on the files the default scope may keep")
+        command.add_argument("--max-total-mb", type=float, default=8.0,
+                             help="ceiling on the megabytes the default scope may keep")
+
         command.add_argument("--state", type=Path, default=Path.home() / ".cache/codecontext")
         command.add_argument("--budget", type=int, default=600)
         command.add_argument("--tokenizer-cache", type=Path, default=Path.home() / ".cache/codecontext-tokenizer")
@@ -73,10 +94,13 @@ def main(argv=None):
             command.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     if args.command == "scope":
-        scope = read_scope(args)
+        scope, report = read_scope(args)
         source = Source(scope)
+        warn_truncation(report)
         print(json.dumps({"repository": scope.repository, "revision": scope.revision,
-                          "files": len(source.files), "identity": scope.key}, indent=2, sort_keys=True))
+                          "files": len(source.files), "identity": scope.key,
+                          "truncated": bool(report and report["truncated"]), "scope": report},
+                         indent=2, sort_keys=True))
         return 0
     session, unit = session_for(args)
     try:
@@ -87,7 +111,10 @@ def main(argv=None):
             return mcp.serve(session, unit)
         result = session.map(args.request, symbols=tuple(args.symbol), phrases=tuple(args.phrase))
         if args.json:
-            print(json.dumps({k: v for k, v in result.items() if k != "entries"}, indent=2, sort_keys=True))
+            payload = {k: v for k, v in result.items() if k != "entries"}
+            payload["scope"] = session.scope_report
+            payload["scope_truncated"] = bool(session.scope_report and session.scope_report["truncated"])
+            print(json.dumps(payload, indent=2, sort_keys=True))
         else:
             print(result["packet"])
         return 0
