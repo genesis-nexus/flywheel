@@ -13,7 +13,7 @@ In the tables, **runner** means [`runner/hermes_coding.py`](../runner/hermes_cod
 | `repository` | String | Required | Runner checks `owner/repository` (letters, digits, or hyphens for the owner; also underscores and periods for the repository). Invalid names are rejected at load. The publisher uses this same repository. |
 | `checkout` | String path | Required | Runner resolves it relative to the profile file's directory, unless absolute. A blank or nonexistent path fails load. An existing path that Git cannot use for the pinned commit fails at run time. |
 | `revision` | String | Required | Runner rejects anything other than 40 lowercase hex characters at load. At run time the SHA must resolve to that exact commit object in `checkout`; an unknown SHA or a non-commit object fails the run. See the additional publishing rule below. |
-| `agent` | String | `hermes` | Runner and harnesses reject names other than `hermes`, `mini-swe-agent`, `pi`, `opencode`, `freehand`, and `goose`. |
+| `agent` | String | `opencode` | Runner and harnesses reject names other than `hermes`, `mini-swe-agent`, `pi`, `opencode`, `freehand`, and `goose`. |
 | `driver` | String | `native` | Harnesses reject values other than `native` or `acp`. Only `hermes`, `pi`, `opencode`, and `goose` support `acp`; other combinations are rejected at load. |
 | `model` | String | Required unless supplied by `--subscription` | Launcher can take it from the selected desktop connection. Runner requires a nonblank string; harnesses require 1–128 characters, starting with an ASCII letter or digit and using only ASCII letters, digits, `.`, `_`, `:`, `/`, `@`, or `-`. An ID that passes validation but is not served by the endpoint or connection can fail at run time. |
 | `container_engine` | String | `docker` | Runner accepts `docker` or `podman`. The launcher rejects an engine not found on `PATH`; engine or daemon failures can still stop a run. |
@@ -46,6 +46,43 @@ For the `mini-swe-agent` adapter only, harnesses delegate validation of `mini` t
 | `mini.wall_time_limit_seconds` | Number | `540` | Must be 30–570 inclusive and strictly below `harness_timeout_seconds`, or load fails. |
 | `mini.command_timeout` | Number (seconds) | `60` | Values outside 1–300 inclusive are rejected. |
 | `mini.model_class` | String or null | Unset (use the adapter's model configuration) | If not null, it must contain only ASCII letters, digits, `_`, or `.`, and must not be empty. Unknown classes can fail at run time. |
+
+### OpenCode on its own GitHub Copilot provider
+
+OpenCode can use GitHub Copilot directly instead of the metered loopback shim. GitHub supports Copilot
+subscriptions in OpenCode itself ([changelog, 16 January 2026](https://blog.github.com/changelog/2026-01-16-github-copilot-now-supports-opencode/)),
+so this is the sanctioned route rather than a wrapper. Only OpenCode reads these settings.
+
+Sign in once, as the same user id the runs use, with the volume that will hold the credential store mounted:
+
+```sh
+docker volume create flywheel-opencode-auth
+docker run --rm -it --user 65532:65532 -e HOME=/tmp -e XDG_DATA_HOME=/auth \
+  -v flywheel-opencode-auth:/auth flywheel-opencode:local opencode auth login
+```
+
+Pick **GitHub Copilot** in the provider list and finish the device flow. `opencode auth login` takes no
+provider argument in 1.19.6: `opencode auth login github-copilot` is read as a URL and fails with
+`fetch() URL is invalid`, so the list is the way in.
+
+That writes `/auth/opencode/auth.json`. OpenCode 1.19.6 reads its credential store from
+`$XDG_DATA_HOME/opencode/auth.json`, and `$XDG_DATA_HOME` defaults to `~/.local/share/opencode`; both were
+checked on the real binary with `opencode auth list` and `opencode debug paths`. Every later run is
+non-interactive. The runner mounts the volume read-only at `/auth`, and the agent copies the file into the
+home it owns, so parallel runs never write to one store.
+
+| Field | JSON type | Default if omitted | Who reads it and what happens if invalid |
+| --- | --- | --- | --- |
+| `opencode` | Object | Unset: the metered loopback shim, as before | Only `opencode` accepts it. Unknown keys, a `provider` other than `github-copilot`, or an `agent` other than `opencode` are rejected. |
+| `opencode.provider` | String | `github-copilot` | The only accepted value. Omit the whole block to keep the shim. |
+| `opencode.auth_volume` | Docker volume name or absolute host path | Unset | Mounted read-only at `/auth`. No colon, so the value cannot add mount options. |
+| `opencode.token_env` | Environment variable name | Unset | The fallback for a container with no persistent home. The runner forwards the variable by name and redacts its value from captured output. |
+
+At least one of `opencode.auth_volume` and `opencode.token_env` is required; the volume wins when both are
+set. A profile with `opencode` settings is rejected if it also has `subscription`, or if its `network` is
+`none`, because OpenCode then calls `api.githubcopilot.com` and `github.com` itself and the container needs
+egress to both. Nothing meters those runs: the run record carries no token meter, and the harness's own
+usage, if it prints any, is kept as `reported`.
 
 ## Model connection
 

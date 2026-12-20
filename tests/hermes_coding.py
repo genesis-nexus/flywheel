@@ -42,7 +42,9 @@ class CodingTests(unittest.TestCase):
         git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "base")
         self.base = git("rev-parse", "HEAD")
         self.tree = git("rev-parse", "HEAD^{tree}")
-        self.profile = dict(repository="acme/fixture", checkout="repo", revision=self.base,
+        # These tests cover the native Hermes path, so they name the agent: a profile without one now
+        # defaults to OpenCode (runner/harnesses.DEFAULT_AGENT) and runs through the metering guest.
+        self.profile = dict(agent="hermes", repository="acme/fixture", checkout="repo", revision=self.base,
                             hermes_image="localhost/flywheel-coding-fixture:test", verifier_image="localhost/flywheel-coding-fixture:test",
                             network="none", model="fixture", base_url="http://model/v1", check="/opt/check")
         self.path = self.root / "profile.json"

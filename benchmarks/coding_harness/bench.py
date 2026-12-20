@@ -30,7 +30,8 @@ ROOT = HERE.parents[1]
 GIT = ["git", "-c", "user.name=bench", "-c", "user.email=bench@example.invalid"]
 DATE = {"GIT_AUTHOR_DATE": "2026-01-01T00:00:00+00:00", "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+00:00"}
 CONFIG_KEYS = {"harnesses", "images", "verifier_image", "container_engine", "network", "model", "base_url",
-               "key_env", "subscription", "pricing", "tasks", "repeats", "harness_timeout_seconds", "mini"}
+               "key_env", "subscription", "pricing", "tasks", "repeats", "harness_timeout_seconds", "mini",
+               "opencode"}
 PRICE_KEYS = {"input_per_mtok", "output_per_mtok", "cached_input_per_mtok"}
 
 
@@ -163,7 +164,8 @@ def experiment_id(config, label, task):
         base_url=config.get("base_url"), key_env=config.get("key_env"),
         subscription={k: subscription.get(k) for k in ("provider", "owner")} if subscription else None,
         pricing=config.get("pricing"), timeout=config.get("harness_timeout_seconds"),
-        mini=config.get("mini") if harness == "mini-swe-agent" else None, task=task_digest(task))
+        mini=config.get("mini") if harness == "mini-swe-agent" else None,
+        opencode=config.get("opencode") if harness == "opencode" else None, task=task_digest(task))
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -176,8 +178,8 @@ def build_profile(config, label, task, checkout, revision, account=None):
                    verifier_image=config["verifier_image"], network=config.get("network", "flywheel-model"),
                    model=config["model"], base_url=config.get("base_url", ""), check=f"/opt/checks/{task['id']}/run.sh",
                    metered=True, container_engine=config.get("container_engine", "docker"))
-    for key in ("key_env", "harness_timeout_seconds", "mini"):
-        if key in config and (key != "mini" or harness == "mini-swe-agent"):
+    for key in ("key_env", "harness_timeout_seconds", "mini", "opencode"):
+        if key in config and (key not in ("mini", "opencode") or harness == key):
             profile[key] = config[key]
     if "subscription" in config:
         profile = {k: v for k, v in profile.items() if k not in ("network", "base_url", "key_env")}
@@ -202,15 +204,24 @@ def run_one(config, harness, task, checkout, revision, repeat, run=None, account
     meter = metrics.get("meter") or None
     used = meter or dict.fromkeys(("requests", "errors", "prompt_tokens", "completion_tokens", "cached_tokens", "model_seconds"))
     reported = metrics.get("reported") or {}
+    # The benchmark measures the independent check, as this module README says. The production rubric
+    # (scope, size, lessons) needs a brief with a file list, which a benchmark task does not have, so
+    # scoring it here would fail every cell regardless of the patch. It is kept in the row, not folded
+    # into the pass.
+    # `tests_passed` is the runner's own verdict on the independent check: it already excludes a run the
+    # harness stopped short of finishing (a time limit, an ACP stop reason, a mini-swe-agent limit), which
+    # `patch_verified` on its own does not. Such a run keeps its checked patch and still never counts as a pass.
+    rubric = metrics.get("rubric") or {}
+    passed = bool(metrics.get("tests_passed")) and not error
     return dict(task=task["id"], harness=harness, repeat=repeat, model=config["model"],
-                passed=bool(metrics.get("passed")), patch_verified=bool(metrics.get("patch_verified")),
+                passed=passed, rubric_passed=rubric.get("passed"), patch_verified=bool(metrics.get("patch_verified")),
                 timed_out=bool(metrics.get("timed_out")), error=error, wall_seconds=wall,
                 agent_seconds=metrics.get("agent_seconds"), model_seconds=used["model_seconds"],
                 requests=used["requests"], failed_requests=used["errors"], prompt_tokens=used["prompt_tokens"],
                 completion_tokens=used["completion_tokens"], cached_tokens=used["cached_tokens"],
                 tokens_metered=meter is not None, est_cost_usd=estimate_cost(meter, config.get("pricing")),
                 reported_cost_usd=reported.get("cost_usd") if isinstance(reported.get("cost_usd"), (int, float)) else None,
-                patch_bytes=metrics.get("patch_bytes"), acp=metrics.get("acp"),
+                patch_bytes=metrics.get("patch_bytes"), acp=metrics.get("acp"), reported=reported,
                 subscription=config["subscription"]["provider"] if "subscription" in config else None,
                 account=account, statuses=(meter or {}).get("statuses") or {},
                 finished=datetime.now(timezone.utc).isoformat(timespec="seconds"))
@@ -224,6 +235,13 @@ def summarize(rows):
         costs = [r["est_cost_usd"] for r in mine if r["est_cost_usd"] is not None]
         metered = [r for r in mine if r["tokens_metered"]]
         total_cost = round(sum(costs), 6) if costs and len(costs) == len(mine) else None
+        # Tokens per accepted change: every model token a harness spent divided by the patches the verifier
+        # accepted. Only comparable when every run in the group was metered, so an unmetered run reports n/a.
+        tokens = sum(r["prompt_tokens"] + r["completion_tokens"] for r in metered)
+        tokens_per_pass = round(tokens / len(passed), 1) if passed and len(metered) == len(mine) else None
+        # Runs a person would have had to pick up: the stage failed, ran out of time, or left no patch to
+        # review. A patch the verifier rejected is a harness result, not an intervention, and is not counted.
+        needs_human = sum(1 for r in mine if r["error"] or r["timed_out"] or not r.get("patch_bytes"))
         out.append(dict(
             harness=harness, runs=len(mine), passed=len(passed), pass_rate=round(len(passed) / len(mine), 3),
             patch_verified=sum(r["patch_verified"] for r in mine), errors=sum(bool(r["error"]) for r in mine),
@@ -233,7 +251,8 @@ def summarize(rows):
             prompt_tokens=sum(r["prompt_tokens"] for r in metered), completion_tokens=sum(r["completion_tokens"] for r in metered),
             requests=sum(r["requests"] for r in metered), unmetered_runs=len(mine) - len(metered),
             est_cost_usd=total_cost,
-            est_cost_per_pass_usd=round(total_cost / len(passed), 6) if total_cost is not None and passed else None))
+            est_cost_per_pass_usd=round(total_cost / len(passed), 6) if total_cost is not None and passed else None,
+            tokens_per_pass=tokens_per_pass, needs_human=needs_human))
     return out
 
 
@@ -246,11 +265,12 @@ def markdown(rows, config):
              "submitted patch (`tests_passed`). Tokens are counted at the model endpoint the harness talks to, so they are "
              "comparable across harnesses. Cost is an estimate at the configured API list prices, not a bill; subscription runs "
              "spend plan allowance instead.", "",
-             "| Harness | Passed | Pass rate | Errors | Mean s | Median s | Prompt tok | Completion tok | Calls | Est. cost | Est. cost per pass |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| Harness | Passed | Pass rate | Needs human | Mean s | Median s | Prompt tok | Completion tok | Tokens per pass | Calls | Est. cost | Est. cost per pass |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for s in summary:
-        lines.append(f"| {s['harness']} | {s['passed']}/{s['runs']} | {s['pass_rate']:.0%} | {s['errors']} | {s['mean_wall_seconds']} | "
-                     f"{s['median_wall_seconds']} | {fmt(s['prompt_tokens'])} | {fmt(s['completion_tokens'])} | {s['requests']} | "
+        lines.append(f"| {s['harness']} | {s['passed']}/{s['runs']} | {s['pass_rate']:.0%} | {s['needs_human']} | "
+                     f"{s['mean_wall_seconds']} | {s['median_wall_seconds']} | {fmt(s['prompt_tokens'])} | "
+                     f"{fmt(s['completion_tokens'])} | {fmt(s['tokens_per_pass'])} | {s['requests']} | "
                      f"{fmt(s['est_cost_usd'], '$')} | {fmt(s['est_cost_per_pass_usd'], '$')} |")
     unmetered = [s["harness"] for s in summary if s["unmetered_runs"]]
     if unmetered:

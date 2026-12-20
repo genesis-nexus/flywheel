@@ -572,6 +572,133 @@ class AcpAdapterTests(unittest.TestCase):
         self.assertIn("permissions allowed 2 / denied 1", artifact["body"])
 
 
+NATIVE = 'import os\nassert "OPENAI_BASE_URL" not in os.environ\nassert "OPENAI_API_KEY" not in os.environ\nprint("native-ok")\n'
+
+
+class OpenCodeCopilotTests(unittest.TestCase):
+    """OpenCode as the default harness, and its own GitHub Copilot provider instead of the loopback shim."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
+    def profile(self, **extra):
+        return validate_profile({**base_profile(self.root), "agent": "opencode", **extra}, self.root)
+
+    def spec(self, profile):
+        entry, args = harnesses.command(profile)
+        self.assertEqual(entry, "python3")
+        return args[3], json.loads(args[4])
+
+    def test_a_profile_without_an_agent_runs_opencode(self):
+        settings = {key: value for key, value in base_profile(self.root).items() if key != "agent"}
+        self.assertEqual(harnesses.DEFAULT_AGENT, "opencode")
+        self.assertEqual(validate_profile(settings, self.root)["agent"], "opencode")
+        self.assertTrue(harnesses.uses_guest({"agent": "opencode"}))
+        self.assertFalse(harnesses.uses_guest({"agent": "hermes"}))
+
+    def test_opencode_without_settings_keeps_the_metered_shim(self):
+        profile = self.profile()
+        self.assertIsNone(harnesses.native_copilot(profile))
+        mode, spec = self.spec(profile)
+        self.assertEqual(mode, "direct")
+        self.assertNotIn("meter", spec)
+        self.assertEqual(spec["argv"][spec["argv"].index("-m") + 1], "flywheel/{model}")
+        self.assertIn("flywheel", spec["files"]["{home}/opencode/opencode.json"])
+        self.assertEqual(spec["upstream"], profile["base_url"])
+
+    def test_native_copilot_copies_a_persisted_device_login_into_the_run(self):
+        profile = self.profile(opencode={"provider": "github-copilot", "auth_volume": "flywheel-opencode-auth"})
+        self.assertEqual(harnesses.guest_mode(profile), "native")
+        mode, spec = self.spec(profile)
+        self.assertEqual(mode, "native")
+        self.assertIs(spec["meter"], False)
+        self.assertEqual(spec["argv"][:2], ["sh", "-c"])
+        command = spec["argv"][2]
+        self.assertIn("cp -f /auth/opencode/auth.json", command)
+        self.assertIn('"$XDG_DATA_HOME/opencode/auth.json"', command)
+        self.assertIn("exec opencode run --auto --format json -m github-copilot/{model} \"$1\"", command)
+        self.assertEqual(spec["argv"][-1], "{task}")
+        config = json.loads(spec["files"]["{home}/opencode/opencode.json"])
+        self.assertEqual(config["model"], "github-copilot/{model}")
+        self.assertNotIn("provider", config)  # the built-in provider, not a custom OpenAI-compatible one
+        self.assertEqual(spec["env"]["XDG_DATA_HOME"], "{home}/opencode/data")
+        self.assertNotIn("FLYWHEEL_API_KEY", spec["env"])
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", spec["env"])
+
+    def test_native_copilot_can_fall_back_to_a_token_variable(self):
+        profile = self.profile(opencode={"provider": "github-copilot", "token_env": "COPILOT_GITHUB_TOKEN"})
+        mode, spec = self.spec(profile)
+        self.assertEqual(mode, "native")
+        self.assertEqual(spec["argv"][0], "opencode")
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", spec["env"])  # the runner forwards it by name, not through the spec
+
+    def test_native_copilot_needs_a_login_and_its_own_transport(self):
+        base = {**base_profile(self.root), "agent": "opencode"}
+        for extra, message in (
+                ({"opencode": {"provider": "github-copilot"}}, "auth_volume"),
+                ({"opencode": {"provider": "github-copilot", "auth_volume": "vol:/etc"}}, "auth_volume"),
+                ({"opencode": {"provider": "github-copilot", "auth_volume": "vol"}, "network": "none"}, "network"),
+                ({"opencode": {"provider": "github-copilot", "auth_volume": "vol"}, "agent": "hermes"}, "opencode settings"),
+                ({"opencode": {"provider": "other", "auth_volume": "vol"}}, "github-copilot"),
+                ({"opencode": {"provider": "github-copilot", "auth_volume": "vol", "extra": 1}}, "Unknown opencode")):
+            with self.assertRaisesRegex(CodingError, message):
+                validate_profile({**base, **extra}, self.root)
+        with self.assertRaisesRegex(ValueError, "subscription"):
+            harnesses.validate(dict(agent="opencode", model="m-1", network="models", driver="native",
+                                    subscription={"provider": "chatgpt", "owner": "dev"},
+                                    opencode={"provider": "github-copilot", "auth_volume": "vol"}))
+
+    def test_a_native_run_reports_no_meter_and_inherits_no_model_key(self):
+        work = self.root / "work"
+        work.mkdir()
+        spec = dict(argv=[sys.executable, "-c", NATIVE], model="m-1", timeout=30, cwd=str(work), meter=False)
+        run = subprocess.run([sys.executable, "-I", "-c", GUEST, "native", json.dumps(spec)], input=CONTEXT,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                             env=dict(os.environ, HOME=str(self.root), OPENAI_API_KEY="sk-must-not-be-inherited"))
+        self.assertEqual(run.returncode, 0, run.stderr.decode()[-1200:])
+        result = harnesses.parse(run.stdout)
+        self.assertIsNone(result["meter"])
+        self.assertIn("native-ok", result["tail"])
+        self.assertEqual(harnesses.outcome("opencode", result), "submitted")
+        self.assertIn("not metered", harnesses.evidence("opencode", result))
+
+    def test_parse_accepts_a_meter_or_no_meter_and_nothing_else(self):
+        def parse(body):
+            return harnesses.parse(b"FLYWHEEL_HARNESS_RESULT " + json.dumps(body).encode() + b"\n")
+        self.assertIsNone(parse(dict(exit_code=0, timed_out=False, wall_seconds=1, meter=None))["meter"])
+        self.assertIsNone(parse(dict(exit_code=0, timed_out=False, wall_seconds=1)))
+        self.assertIsNone(parse(dict(exit_code=0, timed_out=False, wall_seconds=1, meter="x")))
+        self.assertIsNone(parse(dict(exit_code=0, timed_out=False, wall_seconds=1, meter=3)))
+
+    @unittest.skipIf(os.name == "nt", "POSIX executable fixture")
+    def test_the_runner_mounts_the_login_read_only_and_records_an_unmetered_run(self):
+        out = ("native-ok\nFLYWHEEL_HARNESS_RESULT " + json.dumps(dict(
+            exit_code=0, timed_out=False, error="", wall_seconds=4.0, meter=None)) + "\n")
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        calls = self.root / "calls.jsonl"
+        (bin_dir / "docker").write_text("#!" + sys.executable + "\nimport json,sys\na=sys.argv[1:]\n"
+                                        "open(%r,'a').write(json.dumps(a)+'\\n')\n"
+                                        "if a[0]!='run': sys.exit(0)\nstage=a[a.index('--name')+1].rsplit('-',1)[1]\n"
+                                        "if stage=='agent': sys.stdout.write(%r)\nif stage=='diff': sys.stdout.write(%r)\n"
+                                        "if stage=='rubric': sys.stdout.write(%r)\n" % (str(calls), out, PATCH, RUBRIC))
+        (bin_dir / "docker").chmod(0o755)
+        profile = validate_profile({**base_profile(self.root), "agent": "opencode",
+                                    "opencode": {"provider": "github-copilot", "auth_volume": "flywheel-opencode-auth"}},
+                                   self.root)
+        metrics = {}
+        with patch.dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ["PATH"]):
+            artifact = coding_artifact(profile, dict(instruction="x", brief="", feedback="", previous=None), metrics=metrics)
+        self.assertTrue(artifact["tests_passed"])
+        self.assertIsNone(metrics["meter"])
+        self.assertIn("not metered", artifact["body"])
+        agent = next(c for c in (json.loads(line) for line in calls.read_text().splitlines())
+                     if c[0] == "run" and c[c.index("--name") + 1].endswith("-agent"))
+        self.assertIn("flywheel-opencode-auth:/auth:ro", agent)
+
+
 class RunnerTests(unittest.TestCase):
     def run_artifact(self, agent, harness_exit=0, timed_out=False, patch_text=PATCH, agent_rc=0, **extra):
         root = Path(tempfile.mkdtemp())
@@ -1082,7 +1209,7 @@ class BenchTests(unittest.TestCase):
             self.assertTrue(profile["metered"])
             win = profile["agent"] == "pi"
             metrics.update(meter=dict(requests=2, errors=0, prompt_tokens=1000, completion_tokens=100, cached_tokens=0, model_seconds=1),
-                           passed=win, patch_verified=win, timed_out=False, agent_seconds=3.0, patch_bytes=120)
+                           passed=win, patch_verified=win, tests_passed=win, timed_out=False, agent_seconds=3.0, patch_bytes=120)
             if not win:
                 raise CodingError("goose did not complete the coding step")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1116,6 +1243,60 @@ class BenchTests(unittest.TestCase):
             self.assertEqual(len((out / "runs.jsonl").read_text().splitlines()), 4)
             self.assertFalse((out / "attempts.jsonl").exists())
             self.assertEqual(len(bench.run_all(config, out, ["paginate"], run=fake)), 4)
+
+    def test_opencode_settings_reach_the_profile_and_the_experiment_identity(self):
+        ok = dict(model="m", verifier_image="v", subscription=dict(provider="chatgpt", owner="o"))
+        settings = {"provider": "github-copilot", "auth_volume": "flywheel-opencode-auth"}
+        self.assertEqual(bench.validate_config(dict(ok, harnesses=["opencode"], opencode=settings)), ["opencode"])
+        self.assertEqual(bench.build_profile(dict(ok, opencode=settings), "opencode", dict(id="t"), "/c", "r")["opencode"], settings)
+        self.assertNotIn("opencode", bench.build_profile(dict(ok, opencode=settings), "hermes", dict(id="t"), "/c", "r"))
+        task = bench.load_tasks(["paginate"])[0]
+        with_settings = bench.experiment_id(dict(ok, opencode=settings), "opencode", task)
+        without = bench.experiment_id(ok, "opencode", task)
+        self.assertNotEqual(with_settings, without)
+
+    def test_summary_reports_tokens_per_accepted_change_and_human_pickups(self):
+        def row(**extra):
+            base = dict(task="a", harness="opencode", repeat=1, passed=True, patch_verified=True, timed_out=False, error="",
+                        wall_seconds=10.0, agent_seconds=9.0, model_seconds=1.0, requests=1, failed_requests=0,
+                        prompt_tokens=1000, completion_tokens=200, cached_tokens=0, tokens_metered=True,
+                        est_cost_usd=0.0012, reported_cost_usd=None, patch_bytes=100, acp=None, statuses={})
+            base.update(extra)
+            return base
+        rows = [row(), row(task="b", passed=False, timed_out=True, patch_bytes=0, prompt_tokens=3000, completion_tokens=300),
+                row(task="c", passed=False, error="opencode did not complete", patch_bytes=None, prompt_tokens=None,
+                    completion_tokens=None, requests=None, tokens_metered=False, est_cost_usd=None)]
+        summary = bench.summarize(rows)[0]
+        self.assertEqual(summary["needs_human"], 2)  # the timeout with no patch, and the failed stage
+        self.assertIsNone(summary["tokens_per_pass"])  # one run was unmetered, so the average is not comparable
+        metered = bench.summarize(rows[:2])[0]
+        self.assertEqual(metered["tokens_per_pass"], 4500.0)  # 4,500 tokens over one accepted patch
+        self.assertEqual(metered["needs_human"], 1)
+        md = bench.markdown(rows[:2], dict(model="m", verifier_image="v", base_url="http://x"))
+        self.assertIn("Tokens per pass", md)
+        self.assertIn("| opencode | 1/2 | 50% | 1 |", md)
+
+    def test_a_cell_passes_on_the_independent_check_not_the_production_rubric(self):
+        config = dict(model="m", verifier_image="v", base_url="http://x", harnesses=["opencode"])
+        task = bench.load_tasks(["paginate"])[0]
+
+        def cell(values=None, error=None):
+            def fake(profile, job, metrics=None):
+                metrics.update(**(values or {}))
+                if error:
+                    raise CodingError(error)
+            return bench.run_one(config, "opencode", task, "/tmp", "0" * 40, 1, fake)
+
+        # The rubric reads a brief's files-in-scope list, which a benchmark cell does not have. It fails, the
+        # independent check passes, and the cell passes with the rubric verdict kept on the row.
+        row = cell(dict(tests_passed=True, patch_verified=True, rubric={"passed": False}, patch_bytes=10, timed_out=False))
+        self.assertTrue(row["passed"])
+        self.assertIs(row["rubric_passed"], False)
+        # A run the harness stopped short of finishing keeps its checked patch and still never passes.
+        row = cell(dict(tests_passed=False, patch_verified=True, patch_bytes=10, timed_out=False))
+        self.assertFalse(row["passed"])
+        self.assertTrue(row["patch_verified"])
+        self.assertFalse(cell(dict(tests_passed=True, patch_verified=True), error="opencode did not complete")["passed"])
 
     def test_unknown_usage_is_not_reported_as_zero(self):
         config = dict(model="m", verifier_image="v", base_url="http://x", harnesses=["pi"], pricing=dict(input_per_mtok=1.0, output_per_mtok=2.0))
@@ -1186,7 +1367,8 @@ class AccountPoolTests(unittest.TestCase):
             limited = account == "a1"
             metrics.update(meter=dict(requests=1, errors=int(limited), prompt_tokens=1, completion_tokens=1, cached_tokens=0,
                                       model_seconds=1, statuses={"429": 1} if limited else {}),
-                           passed=not limited, patch_verified=not limited, timed_out=False, agent_seconds=1.0, patch_bytes=1)
+                           passed=not limited, patch_verified=not limited, tests_passed=not limited,
+                           timed_out=False, agent_seconds=1.0, patch_bytes=1)
             if limited:
                 raise CodingError("pi subscription run failed")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1205,7 +1387,8 @@ class AccountPoolTests(unittest.TestCase):
 
         def limited(profile, job, metrics=None):
             metrics.update(meter=dict(requests=1, errors=1, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1,
-                                      statuses={"429": 1}), passed=False, patch_verified=False, timed_out=False)
+                                      statuses={"429": 1}), passed=False, patch_verified=False, tests_passed=False,
+                           timed_out=False)
             raise CodingError("pi subscription run failed")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -1216,7 +1399,7 @@ class AccountPoolTests(unittest.TestCase):
 
             def fine(profile, job, metrics=None):
                 metrics.update(meter=dict(requests=1, errors=0, prompt_tokens=1, completion_tokens=1, cached_tokens=0, model_seconds=1),
-                               passed=True, patch_verified=True, timed_out=False)
+                               passed=True, patch_verified=True, tests_passed=True, timed_out=False)
             state = json.loads((out / "accounts.json").read_text())
             state["a1"]["until"] = 0
             (out / "accounts.json").write_text(json.dumps(state))

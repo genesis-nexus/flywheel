@@ -27,6 +27,23 @@ usage in the stream. Hermes is run through the same guest when the profile has `
 benchmark sets. Cost is an estimate from `pricing` in the config (per million tokens, same table for every
 harness); subscription runs do not bill per token. `reported` in `results.json` keeps what a harness printed itself.
 
+## OpenCode on GitHub Copilot, and why the comparison does not use it
+
+A profile can put OpenCode on its own GitHub Copilot provider (`"opencode": {"provider": "github-copilot",
+"auth_volume": ...}`; see [docs/Coding-Profile.md](../../docs/Coding-Profile.md)). OpenCode then calls
+`api.githubcopilot.com` itself, so the guest has nothing to meter: the run reports `meter: null` and the row
+carries `tokens_metered: false`. That is right for real work and wrong for a comparison, so the harness
+comparison keeps every harness on the ChatGPT subscription through the shim, where tokens are counted in one
+place. `config.opencode-vs-hermes.json` is that comparison: Hermes as the control, OpenCode as the candidate,
+same model, same caps, two repeats per task.
+
+```sh
+python -m benchmarks.coding_harness run --config benchmarks/coding_harness/config.opencode-vs-hermes.json --out results/opencode-vs-hermes
+```
+
+The summary reports pass rate, wall clock, tokens per accepted patch (`tokens_per_pass`) and the runs a person
+would have had to pick up (`needs_human`: the stage failed, ran out of time, or left no patch to review).
+
 ## Native adapters versus ACP
 
 Hermes, OpenCode, goose and Pi can also be driven over the [Agent Client Protocol](https://agentclientprotocol.com)
@@ -68,9 +85,30 @@ Output: `results/run1/results.md` (summary and per-task tables), `results.json` 
 task, so plan limits and time of day hit every harness alike. Set `repeats` above 1 for variance; four tasks with one
 attempt each only separate harnesses that differ a lot.
 
+### Rebuild the verifier image before a run you intend to trust
+
+`build-verifier` bakes every task's `check/run.sh` into the image under `/opt/checks/<id>`. A cached image from an
+earlier commit is missing the checks of tasks added since, and a cell whose check is absent fails for every harness,
+which looks like a harness result and is not one. Rebuild it whenever tasks change, and rebuild it before a
+comparison:
+
+```sh
+python3 -m benchmarks.coding_harness build-verifier --engine podman --tag flywheel-bench-verifier:local
+```
+
+`--engine` takes `docker` or `podman`; `--tag` must match `verifier_image` in the config. The run never rebuilds it.
+
+### What a pass is
+
+A pass is the independent check (`tests_passed`), not the production rubric. The rubric scores scope, size and
+lessons against a brief's files-in-scope list, and a benchmark cell has no brief, so scoring it here would fail
+every cell whatever the patch. Its verdict is still recorded on every row as `rubric_passed` in `results.json`, so a
+reader can see it; it is not folded into the pass column. A run the harness stopped short of finishing keeps its
+checked patch, shows `patch_verified`, and never counts as a pass.
+
 Config keys: `harnesses`, `model`, exactly one of `subscription` or `base_url` (+ `key_env`, `network`),
 `verifier_image`, `images` (agent image per harness), `pricing`, `repeats`, `tasks`, `harness_timeout_seconds`,
-`container_engine`, `mini`.
+`container_engine`, `mini`, `opencode` (only for the `opencode` harness; see the section above).
 
 ## Several ChatGPT accounts
 
