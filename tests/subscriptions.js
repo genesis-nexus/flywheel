@@ -13,6 +13,23 @@ const call = {id:'call_1',type:'function',function:{name:'read_file',arguments:'
 const body = {model:'fixture',messages:[{role:'system',content:'You are Hermes'},{role:'user',content:'Read x'},
   {role:'assistant',content:null,tool_calls:[call]},{role:'tool',tool_call_id:'call_1',content:'value'}],tools:[tool]};
 
+test('a reasoning effort is forwarded only when the request asks for one', () => {
+  const messages = [{role:'user',content:'hi'}];
+  const plain = responsesInput({model:'fixture',messages});
+  assert.equal('reasoning' in plain, false);
+  assert.deepEqual({...plain}, {model:'fixture',store:false,stream:true,instructions:'',input:[{role:'user',content:'hi'}]});
+
+  const asked = responsesInput({model:'fixture',messages,reasoning_effort:'  HIGH '});
+  assert.deepEqual(asked.reasoning, {effort:'high'});
+  const {reasoning,...rest} = asked;
+  assert.deepEqual(rest, plain);
+
+  for (const value of [undefined, null, '', '   ', 42, {}, []]) {
+    const body = responsesInput({model:'fixture',messages,reasoning_effort:value});
+    assert.equal('reasoning' in body, false, 'reasoning forwarded for ' + JSON.stringify(value));
+  }
+});
+
 test('CLI model selection accepts bare Copilot IDs with optional provider metadata', async () => {
   const {selectModel} = await import('../desktop/copilot-cli/models.mjs');
   const catalog = [
