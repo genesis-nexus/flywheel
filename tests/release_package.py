@@ -8,9 +8,42 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 
 from smoke import api, port, wait
+
+
+def check_metrics(root, journal, hub, local, keys):
+    def check_counts(developer_calls):
+        for console, base in (("hub", hub), ("local", local)):
+            for role, expected in (("developer", developer_calls), ("reviewer", 0)):
+                report = api(base, "/api/metrics?hours=24", keys[role])
+                assert report["collector"] == "available", (console, role, "collector unavailable")
+                assert type(report["agent"]["requests"]) is int, (console, role, "invalid agent requests")
+                assert isinstance(report["operations"], list), (console, role, "invalid operations")
+                counts = [row["calls"] for row in report["operations"]
+                          if row["backend"] == "text" and row["operation"] == "search"]
+                assert all(type(count) is int and count >= 0 for count in counts), (console, role, counts)
+                assert sum(counts) == expected, (console, role, "search calls", sum(counts), "expected", expected)
+
+    check_counts(0)
+    # Exercise the trusted producer from the extracted archive against one pinned source file.
+    with tempfile.TemporaryDirectory(prefix="Flywheel metrics source ") as temp:
+        mirror = Path(temp) / "mirror"
+        python = [sys.executable, "-E", "-S", "-B"]
+        fixture = json.loads(subprocess.check_output(
+            [*python, "tests/fixtures/repository-builds/fixture.py", str(mirror)], cwd=root, timeout=30))
+        profile = Path(temp) / "profile.json"
+        grant = dict(owner="developer", repository=fixture["repository"], sha=fixture["base_sha"],
+                     paths=["business_days.py"])
+        profile.write_text(json.dumps(dict(mirror=str(mirror), grant=grant)), encoding="utf-8")
+        result = json.loads(subprocess.check_output(
+            [*python, "-m", "runtime.repository_tools", str(profile), "call", "search",
+             json.dumps({"text": "start.weekday()"})], cwd=root, timeout=30,
+            env={**os.environ, "FLYWHEEL_CONTEXT_METRICS_DB": str(journal)}))
+        assert [m["path"] for m in result["matches"]] == ["business_days.py"], result
+    check_counts(1)
 
 
 @contextmanager
@@ -18,7 +51,9 @@ def consoles(root, hub_port, local_port):
     windows = os.name == "nt"
     cmd = ["cmd.exe", "/d", "/c", "run.cmd"] if windows else ["./run.sh"]
     cmd += ["--hub-port", str(hub_port), "--local-port", str(local_port)]
-    proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.DEVNULL, start_new_session=not windows)
+    env = os.environ.copy()
+    env.pop("FLYWHEEL_CONTEXT_METRICS_DB", None)  # Always exercise the fresh package workspace.
+    proc = subprocess.Popen(cmd, cwd=root, env=env, stdout=subprocess.DEVNULL, start_new_session=not windows)
     hub = f"http://127.0.0.1:{hub_port}"
     local = f"http://127.0.0.1:{local_port}"
     try:
@@ -62,6 +97,7 @@ def main():
         while hub_port == local_port:
             local_port = port()
         with consoles(root, hub_port, local_port) as (hub, local, keys):
+            check_metrics(root, root / ".flywheel/context-metrics.sqlite", hub, local, keys)
             run = api(local, "/api/runs", keys["developer"], dict(template_id="delivery", target="local",
                       brief="Prepare a release evidence brief", reviewer="reviewer"))
             path = "/api/runs/" + run["id"]
@@ -75,7 +111,7 @@ def main():
             assert api(local, path, keys["developer"])["status"] == "completed"
         with consoles(root, hub_port, local_port) as (_, local, keys):
             assert api(local, path, keys["developer"])["status"] == "completed"
-    print("Package passed checksum, launch, revision, approval and restart checks.")
+    print("Package passed checksum, launch, scoped Metrics, revision, approval and restart checks.")
 
 
 if __name__ == "__main__":
