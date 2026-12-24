@@ -1,0 +1,195 @@
+"""Prepare a logged winner for human review using the self-build checks."""
+
+from dataclasses import dataclass
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from uuid import uuid4
+
+from runner.checks import rubric
+from runner.hermes_coding import VERIFY
+
+from .engine import _split_program
+from .log import Job
+from .spec import Spec
+
+
+_OUTPUT_LIMIT = 2000
+
+
+@dataclass(frozen=True)
+class HandOff:
+    ok: bool
+    reason: str | None
+    patch_path: Path | None
+    verify_path: Path
+    scores_path: Path
+    verifier_exit: int | None
+    first_line: str
+
+
+class _Refused(ValueError):
+    pass
+
+
+def _git(repo, *args, env, stdout=subprocess.PIPE, **kwargs):
+    return subprocess.run(["git", "-C", str(repo), *args], env=env, stdout=stdout,
+                          check=True, timeout=60, **kwargs).stdout
+
+
+def _program_bytes(row, work, tree, program, env):
+    if "patch" in row:
+        return row["patch"].encode("utf-8")
+    # The current log stores only the block and digest. Replay the engine's splice.
+    seed = _git(work, "show", f"{tree}:{program}", env=env)
+    prefix, _, suffix = _split_program(seed.decode("utf-8"))
+    text = (prefix + row["block_after"] + suffix).encode("utf-8")
+    if sha256(text).hexdigest() != row["patch_hash"]:
+        raise _Refused("Cannot recover the exact scored program from the winner row.")
+    return text
+
+
+def _reconstruct_patch(spec, base, row, root, pack):
+    # Pin both source and destination independently of the caller's Git environment.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
+               GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="")
+    tree_ref = f"{spec.base_revision}^{{tree}}"
+    tree = _git(base, "rev-parse", "--verify", "--end-of-options", tree_ref, env=env).strip().decode("ascii")
+    with pack.open("wb") as stream:
+        _git(base, "pack-objects", "--revs", "--stdout", env=env,
+             input=(tree_ref + "\n").encode(), stdout=stream)
+
+    work = root / "tree"
+    work.mkdir()
+    _git(work, "init", "-q", "--object-format=sha1", "--template=", env=env)
+    with pack.open("rb") as stream:
+        _git(work, "index-pack", "--stdin", env=env, stdin=stream, stdout=subprocess.DEVNULL)
+    # The pack contains tree objects and blobs, not the base commit itself.
+    _git(work, "read-tree", "--reset", "-u", tree, env=env)
+    relative = Path(spec.program)
+    target = work / relative
+    if (relative.is_absolute() or ".." in relative.parts or ".git" in relative.parts
+            or target.resolve() != target or not target.is_file()):
+        raise _Refused("The program must be a regular file in the pinned tree.")
+    text = _program_bytes(row, work, tree, spec.program, env)
+    target.write_bytes(text)
+    _git(work, "add", "-A", env=env)
+    if _git(work, "show", f":{relative.as_posix()}", env=env) != text:
+        raise _Refused("Git staging changed the exact scored program.")
+    patch = _git(work, "diff", "--cached", "--binary", "--full-index", "--no-renames",
+                 "--no-ext-diff", "--no-textconv", tree, "--", env=env)
+    return tree, patch
+
+
+def _brief(spec):
+    # The rubric's backtick-delimited path must remain a single literal entry.
+    fields = (spec.repository, spec.base_revision, spec.program)
+    if "`" in spec.program or any(value.splitlines() != [value] for value in fields):
+        raise _Refused("The spec cannot be represented as a single-file brief.")
+    return (f"Repository: {spec.repository}\nBase revision: {spec.base_revision}\n"
+            f"Program: {spec.program}\n\n## Files in scope\n\n- `{spec.program}`\n")
+
+
+def _run_container(command, **kwargs):
+    return subprocess.run(command, stdin=subprocess.DEVNULL, check=False, **kwargs)
+
+
+def _verify(tree, profile, inputs):
+    engine, image = profile.get("container_engine", "docker"), profile["verifier_image"]
+    quiet = dict(timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        inspected = _run_container([engine, "image", "inspect", image], **quiet)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, b"", f"Could not inspect verifier image {image!r}: {exc}"
+    if inspected.returncode:
+        return None, b"", f"Verifier image {image!r} is not available locally."
+
+    name = f"flywheel-winner-{uuid4().hex}"
+    command = [engine, "run", "--rm", "--name", name, "--network", "none", "--read-only",
+               "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128",
+               "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+               "--user", "65532:65532", "--env", "HOME=/tmp", "--log-driver=none",
+               "--pull=never", "--volume", f"{inputs}:/inputs:ro", "--entrypoint", "sh",
+               image, "-c", VERIFY, "verify", tree, profile["check"]]
+    with tempfile.TemporaryFile() as output:
+        status = None
+        try:
+            status = _run_container(command, timeout=180, stdout=output,
+                                    stderr=subprocess.STDOUT).returncode
+            reason = f"Verifier exited with status {status}" if status else None
+        except subprocess.TimeoutExpired:
+            reason = "Verifier timed out"
+            try:
+                _run_container([engine, "rm", "-f", name], **quiet)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        except OSError as exc:
+            reason = f"Could not start verifier: {exc}"
+        output.seek(0)
+        head = output.read(_OUTPUT_LIMIT)
+        if reason:
+            size = output.seek(0, os.SEEK_END)
+            output.seek(max(0, size - _OUTPUT_LIMIT))
+            tail = output.read(_OUTPUT_LIMIT).decode("utf-8", "replace").strip()
+            if tail:
+                reason += f": {tail}"
+        return status, head, reason
+
+
+def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
+    """Export a finished job's best accepted patch and independent check evidence."""
+    # Job exposes the candidates but has no job-row accessor in this checkout.
+    job_row = dict(job._db.execute("SELECT * FROM evolve_jobs WHERE id = ?", (job.id,)).fetchone())
+    scores = {"job": job_row, "candidates": job.rows()}
+    row = job.best()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    patch_path = None
+    verify_path = out_dir / "verify.txt"
+    scores_path = out_dir / "scores.json"
+    status, output = None, b""
+    try:
+        if row is None:
+            raise _Refused("No accepted winner to hand off.")
+        if any(job_row[field] != getattr(spec, field) for field in ("repository", "base_revision", "program")):
+            raise _Refused("The supplied spec does not match the logged repository, revision and program.")
+        brief = _brief(spec)
+        with tempfile.TemporaryDirectory(prefix="evolve-winner-") as temporary:
+            root = Path(temporary).resolve()
+            inputs = root / "inputs"
+            inputs.mkdir()
+            pack = inputs / "base.pack"
+            tree, patch = _reconstruct_patch(spec, base, row, root, pack)
+            if len(patch) >= rubric.PATCH_LIMIT:
+                raise _Refused(f"Patch is {len(patch):,} bytes; limit is under {rubric.PATCH_LIMIT:,} bytes.")
+            if not patch:
+                raise _Refused("The winning program is unchanged from the pinned base.")
+            patch_path = out_dir / "winner.patch"
+            patch_path.write_bytes(patch)
+            (inputs / "candidate.patch").write_bytes(patch)
+            (inputs / "issue.md").write_text(brief, encoding="utf-8")
+            for path in inputs.iterdir():
+                path.chmod(0o444)
+            inputs.chmod(0o555)
+            try:
+                status, output, reason = _verify(tree, profile, inputs)
+            finally:
+                inputs.chmod(0o755)
+        scores["rubric"] = result = rubric.score(patch, brief)
+        if not result["passed"]:
+            failure = "; ".join(item["reason"] for item in result["items"] if not item["passed"])
+            reason = f"{failure} {reason}" if status is None and reason else failure
+    except _Refused as exc:
+        reason = str(exc)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        reason = f"Could not reconstruct the winner patch: {exc}"
+    verify_path.write_bytes(output)
+    scores.update(verifier_exit=status, reason=reason)
+    scores_path.write_text(json.dumps(scores, indent=2) + "\n", encoding="utf-8")
+    lines = output.decode("utf-8", "replace").splitlines()
+    return HandOff(reason is None, reason, patch_path, verify_path, scores_path,
+                   status, lines[0] if lines else "")
