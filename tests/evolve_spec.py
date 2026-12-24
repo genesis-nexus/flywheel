@@ -148,25 +148,29 @@ class SpecTests(unittest.TestCase):
         self.path.write_text(json.dumps(valid_spec()), encoding="utf-8")
         args = ("--check-program", str(self.checkout))
         self.assert_refusal(self.cli(self.path, *args), "program")
-        cases = [
-            (f"# {START}\nvalue = 1\n# {END}\n", None),
-            (f"value = 1\n# {END}\n", START),
-            (f"# {START}\nvalue = 1\n", END),
-            (f"# {START}\n# {START}\n# {END}\n", START),
-            (f"# {START}\n# {END}\n# {END}\n", END),
-            (f"# {END}\n# {START}\n", START),
-            (f"value = '{START}'\n# {END}\n", START),
-        ]
-        for source, field in cases:
+        pair = f"# {START}\nvalue = 1\n# {END}\n"
+        for source in (pair, pair + "\n# Keep this gap\n" + pair):
             with self.subTest(source=source):
                 self.program.write_text(source, encoding="utf-8")
                 result = self.cli(self.path, *args)
-                if field is None:
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stderr, "")
-                    self.assertEqual(json.loads(result.stdout), valid_spec())
-                else:
-                    self.assert_refusal(result, field)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertEqual(json.loads(result.stdout), valid_spec())
+
+        cases = [
+            (f"# {START}\n{pair}# {END}\n", "not nest", 2),
+            (f"# {END}\nvalue = 1\n# {START}\n", f"not place {END} without an open {START}", 1),
+            (f"{pair}# {END}\n", f"not place {END} without an open {START}", 4),
+            (f"{pair}# {START}\nvalue = 2\n", f"close each {START} with {END}", 4),
+            (f"value = '{START}'\n", "contain at least one", 1),
+            ("", "contain at least one", 1),
+        ]
+        for source, rule, line in cases:
+            with self.subTest(source=source):
+                self.program.write_text(source, encoding="utf-8")
+                result = self.cli(self.path, *args)
+                self.assert_refusal(result, f"program must {rule}")
+                self.assertIn(f"(line {line})", result.stderr)
 
     def test_import_and_cli_are_offline_and_stdlib_only(self):
         self.path.write_text(json.dumps(valid_spec()), encoding="utf-8")
