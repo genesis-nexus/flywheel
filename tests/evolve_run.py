@@ -1,0 +1,200 @@
+"""Offline run wiring checks; run with python3 tests/evolve_run.py."""
+
+from dataclasses import replace
+import fcntl
+import os
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import evolve.run as wiring
+from evolve.engine import Outcome
+from evolve.evaluator import evaluate, integrity
+from evolve.log import Job, read_jobs
+from evolve.spec import Evaluator, Gate, Spec, SpecError
+
+
+class RunTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.workdir = self.root / "work"
+        self.workdir.mkdir()
+        self.program = self.workdir / "candidate.py"
+        self.program.write_text("# candidate\n", encoding="utf-8")
+        self.log_path = self.root / "jobs.sqlite"
+        self.profile = {"subscription": {"accounts": ["coder1", "coder2"]}, "model": "test-model"}
+        self.outcome = Outcome("budget", 1, 1, 0, 0, 0, 0.0)
+        self.seats = self.replace_component("Seats")
+        self.proposer = self.replace_component("Proposer")
+        self.engine = self.replace_component("Engine")
+
+    def replace_component(self, name):
+        replacement = patch.object(wiring, name, autospec=True)
+        self.addCleanup(replacement.stop)
+        return replacement.start()
+
+    def spec(self, body="pass", *, timeout=5):
+        script = self.root / "gate.py"
+        script.write_text(textwrap.dedent(body), encoding="utf-8")
+        return Spec(
+            "owner/name", "a" * 40, self.program.name,
+            Evaluator("example/evaluator@sha256:" + "b" * 64, [str(self.program)], "utf8_bytes", timeout, 1),
+            Gate([sys.executable, "-I", str(script)], True), "maximize", {"candidates": 1},
+        )
+
+    def run_job(self, spec, **kwargs):
+        return wiring.run(spec, base=self.root, log_path=self.log_path, profile=self.profile, **kwargs)
+
+    def run_gate(self, spec):
+        def run():
+            nonlocal result
+            kwargs = self.engine.call_args.kwargs
+            result = kwargs["gate"](self.program, self.workdir)
+            kwargs["job"].finish("budget")
+            return self.outcome
+
+        result = None
+        self.engine.return_value.run.side_effect = run
+        self.assertIs(self.run_job(spec), self.outcome)
+        return result
+
+    def test_wires_job_and_components_with_stable_population_path(self):
+        spec = self.spec()
+
+        def paused():
+            return True
+
+        def run():
+            kwargs = self.engine.call_args.kwargs
+            self.assertIs(kwargs["paused"], paused)
+            self.assertIs(kwargs["evaluate"], evaluate)
+            self.assertIs(kwargs["propose"], self.proposer.return_value.propose)
+            self.seats.assert_called_with(["coder1", "coder2"], "test-model", lease=kwargs["job"].id)
+            kwargs["job"].finish("budget")
+            return self.outcome
+
+        self.engine.return_value.run.side_effect = run
+        for _ in range(2):
+            self.assertIs(self.run_job(spec, paused=paused), self.outcome)
+            self.assertEqual(self.engine.call_args.args, (spec,))
+            self.assertEqual(self.engine.call_args.kwargs["base"], self.root)
+            self.proposer.assert_called_with(
+                spec, base=self.root, seats=self.seats.return_value,
+                db_path=self.root / "jobs.sqlite.program-db",
+            )
+        jobs = read_jobs(self.log_path)
+        self.assertEqual(len(jobs), 2)
+        for row in jobs:
+            self.assertEqual(row["evaluator_digest"], integrity(spec))
+            self.assertEqual(row["stop_reason"], "budget")
+
+    def test_unpinned_image_never_opens_job(self):
+        spec = self.spec()
+        spec = replace(spec, evaluator=replace(spec.evaluator, image="example/evaluator:latest"))
+        with patch.object(wiring.log, "open_job") as open_job:
+            with self.assertRaisesRegex(SpecError, "pinned by digest"):
+                self.run_job(spec)
+            open_job.assert_not_called()
+        self.assertFalse(self.log_path.exists())
+
+    def test_engine_failure_finishes_job_and_reraises(self):
+        failure = RuntimeError("engine broke")
+        self.engine.return_value.run.side_effect = failure
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_job(self.spec())
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(read_jobs(self.log_path)[0]["stop_reason"], "error")
+
+    def test_engine_failure_does_not_finish_completed_job_again(self):
+        failure = RuntimeError("engine broke after finishing")
+
+        def run():
+            self.engine.call_args.kwargs["job"].finish("pause")
+            raise failure
+
+        self.engine.return_value.run.side_effect = run
+        with patch.object(Job, "finish", autospec=True, side_effect=Job.finish) as finish:
+            with self.assertRaises(RuntimeError) as caught:
+                self.run_job(self.spec())
+            self.assertIs(caught.exception, failure)
+            finish.assert_called_once_with(self.engine.call_args.kwargs["job"], "pause")
+        self.assertEqual(read_jobs(self.log_path)[0]["stop_reason"], "pause")
+
+    def test_gate_success_uses_workdir_and_fresh_scrubbed_environment(self):
+        spec = self.spec("""
+            import os
+            from pathlib import Path
+
+            assert Path('candidate.py').is_file()
+            Path('seat-token').write_text(os.environ.get('SEAT_TOKEN', ''))
+            assert sorted(os.environ) == ['HOME', 'LANG', 'PATH', 'TMPDIR']
+            home = Path.home()
+            assert home == Path(os.environ['TMPDIR'])
+            assert not list(home.iterdir())
+            Path('home').write_text(str(home))
+        """)
+        with patch.dict(os.environ, {"SEAT_TOKEN": "secret", "PATH": "/parent-only"}):
+            self.assertIsNone(self.run_gate(spec))
+            home = Path((self.workdir / "home").read_text())
+            self.assertFalse(home.exists())
+            self.assertIsNone(self.run_gate(spec))
+        self.assertEqual((self.workdir / "seat-token").read_text(), "")
+        next_home = Path((self.workdir / "home").read_text())
+        self.assertNotEqual(home, next_home)
+        self.assertFalse(next_home.exists())
+
+    def test_gate_failure_reports_status_and_only_last_2000_bytes_on_one_line(self):
+        spec = self.spec("""
+            import os
+            import sys
+
+            os.write(1, b'discard-' + b'x' * 1992)
+            os.write(2, 'é\\nlast\\n'.encode('utf-8'))
+            sys.exit(3)
+        """)
+        self.assertEqual(self.run_gate(spec), "gate exited with status 3: " + "x" * 1992 + "é last")
+
+    def test_gate_timeout_reaps_child_and_kills_process_group(self):
+        spec = self.spec("""
+            import fcntl
+            import os
+            from pathlib import Path
+            import subprocess
+            import sys
+            import time
+
+            with Path('descendant.lock').open('w') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(15)'],
+                                 pass_fds=(lock.fileno(),))
+                Path('pid').write_text(str(os.getpid()))
+                print('waiting', flush=True)
+                time.sleep(15)
+        """, timeout=1)
+        self.assertRegex(self.run_gate(spec), r"timed out.*1 seconds.*waiting")
+        pid = int((self.workdir / "pid").read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+        # The descendant inherits the lock, so it cannot still be running
+        # when a separately opened handle can take it.
+        with (self.workdir / "descendant.lock").open("r+") as lock:
+            deadline = time.monotonic() + 1
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        self.fail("gate descendant still holds its lock")
+                    time.sleep(0.01)
+
+
+if __name__ == "__main__":
+    unittest.main()
