@@ -146,8 +146,35 @@ def load(path: str | Path) -> Spec:
     )
 
 
+BLOCK_START = "EVOLVE-BLOCK-START"
+BLOCK_END = "EVOLVE-BLOCK-END"
+
+
+def _region_spans(lines: list[str]) -> list[tuple[int, int]]:
+    """Return the zero-based, inclusive marker indices for each region."""
+    spans = []
+    start = None
+    for index, line in enumerate(lines):
+        marker = line.strip().removeprefix("#").strip()
+        if marker == BLOCK_START:
+            if start is not None:
+                raise SpecError(f"program must not nest {BLOCK_START} markers (line {index + 1})")
+            start = index
+        elif marker == BLOCK_END:
+            if start is None:
+                raise SpecError(
+                    f"program must not place {BLOCK_END} without an open {BLOCK_START} (line {index + 1})"
+                )
+            spans.append((start, index))
+            start = None
+    if start is not None:
+        raise SpecError(f"program must close each {BLOCK_START} with {BLOCK_END} (line {start + 1})")
+    if not spans:
+        raise SpecError(f"program must contain at least one {BLOCK_START}/{BLOCK_END} pair (line 1)")
+    return spans
+
+
 def _check_program(spec: Spec, checkout: str) -> None:
-    start, end = "EVOLVE-BLOCK-START", "EVOLVE-BLOCK-END"
     try:
         root = Path(checkout).resolve()
         path = (root / spec.program).resolve()
@@ -159,16 +186,7 @@ def _check_program(spec: Spec, checkout: str) -> None:
     except (OSError, UnicodeError, RuntimeError) as exc:
         raise SpecError("program must be a readable UTF-8 file in the checkout") from exc
 
-    markers: dict[str, list[int]] = {start: [], end: []}
-    for index, line in enumerate(lines):
-        marker = line.strip().removeprefix("#").strip()
-        if marker in markers:
-            markers[marker].append(index)
-    for marker, positions in markers.items():
-        if len(positions) != 1:
-            raise SpecError(f"program must contain exactly one {marker} line")
-    if markers[start][0] >= markers[end][0]:
-        raise SpecError(f"program must place {start} above {end}")
+    _region_spans(lines)
 
 
 def main(argv: list[str] | None = None) -> int:

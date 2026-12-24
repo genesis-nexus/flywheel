@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from evolve.engine import Engine, Outcome, Proposal, block_of
+from evolve.engine import Engine, Outcome, Proposal, block_of, blocks_of, editable, splice
 from evolve.evaluator import Evaluation, EvaluationError, InstrumentError
 from evolve.log import open_job, read_jobs
 from evolve.spec import Evaluator, Gate, Spec
@@ -39,9 +39,28 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(block_of(wrapped(FIRST) + 'label = "EVOLVE-BLOCK-END"\n'), FIRST)
 
     def test_missing_duplicate_or_reversed_markers(self):
-        for text in ("", START, END, START + START + END, START + END + END, END + START):
+        for text in ("", START, END, START + START + END, START + END + END, END + START,
+                     wrapped(FIRST) + wrapped(SECOND)):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 block_of(text)
+
+    def test_blocks_of_reports_marker_rules(self):
+        for text, rule in (("", "at least one"), (START, "close each"),
+                           (END, "without an open"), (START + START + END, "not nest")):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, rule):
+                blocks_of(text)
+
+    def test_editable_round_trip_preserves_marker_lines_and_block_bytes(self):
+        first = "\t# EVOLVE-BLOCK-START  \r\n    value = 1\r\n\r\n# EVOLVE-BLOCK-END\r\n"
+        second = START + END.rstrip("\n")
+        program = "# header\r\n" + first + "# gap\n" + second
+        marked = editable(program)
+        self.assertEqual(marked, first + "\r\n" + second)
+        self.assertEqual(blocks_of(marked), ["    value = 1\r\n\r\n", ""])
+        self.assertEqual(splice(program, blocks_of(marked)), program)
+        for blocks in ([], [FIRST], [FIRST, SECOND, SEED]):
+            with self.subTest(blocks=blocks), self.assertRaisesRegex(ValueError, "expected 2"):
+                splice(program, blocks)
 
 
 class EngineTests(unittest.TestCase):
@@ -55,7 +74,11 @@ class EngineTests(unittest.TestCase):
         self.git("init", "-q")
         program = self.checkout / PROGRAM
         program.parent.mkdir()
-        program.write_bytes((PREFIX + SEED + SUFFIX).encode("utf-8"))
+        self.commit_seed(PREFIX + SEED + SUFFIX)
+
+    def commit_seed(self, seed):
+        program = self.checkout / PROGRAM
+        program.write_bytes(seed.encode("utf-8"))
         self.git("add", "--", PROGRAM)
         self.git("-c", "user.name=Engine Test", "-c", "user.email=engine@example.invalid",
                  "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
@@ -117,19 +140,53 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual(outcome, Outcome("budget", 2, 3, 3, 20, 12, 0))
         self.assertEqual(self.scored, [PREFIX + block + SUFFIX for block in (SEED, FIRST, SECOND)])
-        self.assertEqual(self.proposed, [(SEED, ("accepted",)), (FIRST, ("accepted", "accepted"))])
+        marked = [START + block + END for block in (SEED, FIRST, SECOND)]
+        self.assertEqual(self.proposed, [(marked[0], ("accepted",)), (marked[1], ("accepted", "accepted"))])
         self.assertEqual([row["ordinal"] for row in rows], [1, 2, 3])
         self.assertEqual([row["parent"] for row in rows], [None, 1, 2])
         self.assertEqual([row["score"] for row in rows], [10, 12, 11])
         self.assertEqual([row["status"] for row in rows], ["accepted"] * 3)
-        for row, block, program in zip(rows, (SEED, FIRST, SECOND), self.scored):
-            self.assertEqual(row["block_hash"], sha256(block.encode("utf-8")).hexdigest())
+        self.assertEqual([row["block_before"] for row in rows], ["", *marked[:2]])
+        self.assertEqual([row["block_after"] for row in rows], marked)
+        for row, program in zip(rows, self.scored):
+            self.assertEqual(row["block_hash"], sha256(editable(program).encode("utf-8")).hexdigest())
             self.assertEqual(row["patch_hash"], sha256(program.encode("utf-8")).hexdigest())
         self.assertEqual(json.loads(rows[1]["scores_json"]), [13, 12, 11])
         self.assertEqual(json.loads(rows[1]["cases_json"]), CASES)
         self.assertEqual(rows[1]["wall_seconds"], 0.25)
         self.assertEqual((rows[1]["model_calls"], rows[1]["prompt_tokens"],
                           rows[1]["completion_tokens"]), (2, 13, 4))
+
+    def test_two_regions_are_scored_and_logged_in_seed_order(self):
+        gap = "# Keep this gap\ngap = 0\n"
+        tail = "#EVOLVE-BLOCK-START  \n{}#EVOLVE-BLOCK-END  \n# footer\n"
+        seed = PREFIX + SEED + END + gap + tail.format(FIRST)
+        candidate = PREFIX + FIRST + END + gap + tail.format(SECOND)
+        self.commit_seed(seed)
+        outcome, rows = self.search(
+            [10, 12], [Proposal(wrapped(FIRST) + wrapped(SECOND), 1, 2, 3)],
+            budget={"candidates": 2},
+        )
+        self.assertEqual(self.scored, [seed, candidate])
+        self.assertEqual(outcome.best_ordinal, 2)
+        self.assertEqual(self.proposed, [(editable(seed), ("accepted",))])
+        self.assertEqual([row["block_before"] for row in rows], ["", editable(seed)])
+        self.assertEqual([row["block_after"] for row in rows], [editable(seed), editable(candidate)])
+        self.assertEqual((rows[1]["status"], rows[1]["score"], rows[1]["parent"]), ("accepted", 12, 1))
+        self.assertEqual(rows[1]["block_hash"], sha256(editable(candidate).encode()).hexdigest())
+        self.assertEqual(rows[1]["patch_hash"], sha256(candidate.encode()).hexdigest())
+
+    def test_one_proposed_region_for_two_seed_regions_is_not_scored(self):
+        seed = PREFIX + SEED + SUFFIX + START + FIRST + END
+        self.commit_seed(seed)
+        proposal = wrapped(SECOND)
+        outcome, rows = self.search([10], [Proposal(proposal, 1, 2, 3)], budget={"candidates": 2})
+        self.assertEqual(self.scored, [seed])
+        self.assertEqual((outcome.best_ordinal, outcome.model_calls), (1, 1))
+        self.assertEqual((rows[1]["status"], rows[1]["score"]), ("out_of_scope", None))
+        self.assertEqual(rows[1]["note"], "expected 2 replacement regions, got 1")
+        self.assertEqual(rows[1]["block_before"], editable(seed))
+        self.assertEqual(rows[1]["block_after"], editable(proposal))
 
     def test_gate_only_checks_improvements(self):
         gated = []
@@ -151,17 +208,20 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((failed["status"], failed["note"], failed["score"]), ("gate_failed", "failed check", 14))
         self.assertEqual(json.loads(failed["scores_json"]), [15, 14, 13])
         self.assertEqual(json.loads(failed["cases_json"]), CASES)
-        self.assertEqual(failed["block_hash"], sha256(FIRST.encode()).hexdigest())
+        self.assertEqual(failed["block_hash"], sha256((START + FIRST + END).encode()).hexdigest())
         self.assertEqual(failed["patch_hash"], sha256(gated[0]).hexdigest())
 
     def test_out_of_scope_is_logged_but_not_scored(self):
-        outcome, rows = self.search([10, 11], [Proposal(FIRST, 1, 2, 3), Proposal(wrapped(SECOND), 1, 4, 5)])
+        malformed = wrapped(FIRST) + START + SECOND
+        proposals = [Proposal(FIRST, 1, 2, 3), Proposal(malformed, 1, 1, 1),
+                     Proposal(wrapped(SECOND), 1, 4, 5)]
+        outcome, rows = self.search([10, 11], proposals, budget={"candidates": 4})
         self.assertEqual(self.scored, [PREFIX + SEED + SUFFIX, PREFIX + SECOND + SUFFIX])
-        self.assertEqual(self.proposed[-1], (SEED, ("accepted", "out_of_scope")))
-        self.assertEqual(rows[1]["status"], "out_of_scope")
-        self.assertIsNone(rows[1]["score"])
-        self.assertIn("EVOLVE-BLOCK-START", rows[1]["note"])
-        self.assertEqual((outcome.best_ordinal, outcome.prompt_tokens, outcome.completion_tokens), (3, 6, 8))
+        self.assertEqual(self.proposed[-1], (START + SEED + END, ("accepted", "out_of_scope", "out_of_scope")))
+        for row, raw, rule in zip(rows[1:3], (FIRST, malformed), ("contain at least one", "close each")):
+            self.assertEqual((row["status"], row["block_after"], row["score"]), ("out_of_scope", raw, None))
+            self.assertIn(rule, row["note"])
+        self.assertEqual((outcome.best_ordinal, outcome.prompt_tokens, outcome.completion_tokens), (4, 7, 9))
 
     def test_evaluation_error_continues(self):
         outcome, rows = self.search(
@@ -169,7 +229,7 @@ class EngineTests(unittest.TestCase):
             [Proposal(wrapped(FIRST), 1, 2, 3), Proposal(wrapped(SECOND), 1, 4, 5)],
         )
         self.assertEqual((outcome.stop_reason, outcome.best_ordinal), ("budget", 3))
-        self.assertEqual(self.proposed[-1], (SEED, ("accepted", "error")))
+        self.assertEqual(self.proposed[-1], (START + SEED + END, ("accepted", "error")))
         self.assertEqual((rows[1]["status"], rows[1]["score"], rows[1]["note"]), ("error", None, "failed score"))
         self.assertEqual(rows[1]["completion_tokens"], 3)
 
@@ -188,7 +248,7 @@ class EngineTests(unittest.TestCase):
         )
         self.assertEqual((outcome.stop_reason, outcome.best_ordinal), ("budget", 2))
         self.assertEqual([(row["parent"], row["status"]) for row in rows], [(None, "error"), (1, "accepted")])
-        self.assertEqual(self.proposed, [(SEED, ("error",))])
+        self.assertEqual(self.proposed, [(START + SEED + END, ("error",))])
 
     def test_seed_instrument_error_stops_without_a_best(self):
         outcome, rows = self.search([InstrumentError("bad unit")])

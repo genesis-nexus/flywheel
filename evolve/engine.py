@@ -8,16 +8,12 @@ import time
 
 from .evaluator import EvaluationError, InstrumentError
 from .log import Job
-from .spec import Spec
-
-
-BLOCK_START = "EVOLVE-BLOCK-START"
-BLOCK_END = "EVOLVE-BLOCK-END"
+from .spec import BLOCK_END, BLOCK_START, Spec, _region_spans
 
 
 @dataclass(frozen=True)
 class Proposal:
-    """Replacement text containing one pair of marker lines, with actual usage."""
+    """Replacement text containing marked regions, with actual usage."""
 
     block: str
     model_calls: int
@@ -52,8 +48,46 @@ def _split_program(text: str) -> tuple[str, str, str]:
     return "".join(lines[:start + 1]), "".join(lines[start + 1:end]), "".join(lines[end:])
 
 
+def _parse_regions(text: str) -> tuple[list[str], list[tuple[int, int]]]:
+    lines = text.splitlines(keepends=True)
+    return lines, _region_spans(lines)
+
+
+def blocks_of(text: str) -> list[str]:
+    """Return each region's exact contents, excluding its marker lines."""
+    lines, spans = _parse_regions(text)
+    return ["".join(lines[start + 1:end]) for start, end in spans]
+
+
+def splice(program: str, blocks: list[str]) -> str:
+    """Replace the regions in order, preserving markers and surrounding text."""
+    lines, spans = _parse_regions(program)
+    if len(blocks) != len(spans):
+        raise ValueError(f"expected {len(spans)} replacement regions, got {len(blocks)}")
+    parts = []
+    cursor = 0
+    for (start, end), block in zip(spans, blocks):
+        parts.extend(("".join(lines[cursor:start + 1]), block))
+        cursor = end
+    parts.append("".join(lines[cursor:]))
+    return "".join(parts)
+
+
+def editable(text: str) -> str:
+    """Return the marked regions, separated by one blank line."""
+    lines, spans = _parse_regions(text)
+    parts = []
+    for index, (start, end) in enumerate(spans):
+        parts.append("".join(lines[start:end + 1]))
+        if index < len(spans) - 1:
+            # Repeat the end marker's line ending to insert one blank line.
+            marker = lines[end]
+            parts.append(marker[len(marker.splitlines()[0]):])
+    return "".join(parts)
+
+
 def block_of(text: str) -> str:
-    """Return the exact text between the marker lines, without the markers."""
+    """Return the exact contents of the sole region, without its markers."""
     return _split_program(text)[1]
 
 
@@ -106,13 +140,14 @@ class Engine:
         stop_reason = None
         candidates = model_calls = prompt_tokens = completion_tokens = stale = 0
         try:
-            seed = subprocess.run(
+            seed_program = subprocess.run(
                 ["git", "-C", str(self.base), "show", f"{self.spec.base_revision}:{self.spec.program}"],
                 check=True, stdout=subprocess.PIPE,
             ).stdout.decode("utf-8")
-            prefix, best_block, suffix = _split_program(seed)
+            seed_region_count = len(blocks_of(seed_program))
+            best_editable = editable(seed_program)
             seed_ordinal, best_score, drifted = self._score(
-                seed, dict(parent=None, block_before="", block_after=best_block),
+                seed_program, dict(parent=None, block_before="", block_after=best_editable),
             )
             candidates = 1
             best_ordinal = seed_ordinal if best_score is not None else None
@@ -136,10 +171,10 @@ class Engine:
 
                 # Usage is only known after proposing. Count and log this attempt
                 # even if it crosses a ceiling; the next check prevents another.
-                proposal = self.propose(best_block, history=self.job.rows())
+                proposal = self.propose(best_editable, history=self.job.rows())
                 row = dict(
                     parent=best_ordinal if best_ordinal is not None else seed_ordinal,
-                    block_before=best_block, model_calls=proposal.model_calls,
+                    block_before=best_editable, model_calls=proposal.model_calls,
                     prompt_tokens=proposal.prompt_tokens, completion_tokens=proposal.completion_tokens,
                 )
                 model_calls += proposal.model_calls
@@ -148,21 +183,29 @@ class Engine:
                 candidates += 1
                 stale += 1
                 try:
-                    candidate_block = block_of(proposal.block)
+                    proposed = blocks_of(proposal.block)
                 except ValueError as exc:
                     self.job.candidate(
                         **row, block_after=proposal.block, patch="", status="out_of_scope", note=str(exc),
                     )
                     continue
+                if len(proposed) != seed_region_count:
+                    self.job.candidate(
+                        **row, block_after=editable(proposal.block), patch="", status="out_of_scope",
+                        note=f"expected {seed_region_count} replacement regions, got {len(proposed)}",
+                    )
+                    continue
 
-                row["block_after"] = candidate_block
+                candidate_program = splice(seed_program, proposed)
+                candidate_editable = editable(candidate_program)
+                row["block_after"] = candidate_editable
                 ordinal, score, drifted = self._score(
-                    prefix + candidate_block + suffix, row, gate=self.gate, best_score=best_score,
+                    candidate_program, row, gate=self.gate, best_score=best_score,
                 )
                 if drifted:
                     stop_reason = "drift"
                 elif score is not None and (best_score is None or score > best_score):
-                    best_ordinal, best_score, best_block = ordinal, score, candidate_block
+                    best_ordinal, best_score, best_editable = ordinal, score, candidate_editable
                     stale = 0
         finally:
             self.job.finish(stop_reason or "error")

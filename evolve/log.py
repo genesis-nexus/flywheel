@@ -75,7 +75,12 @@ class Job:
         model_calls: int = 0, prompt_tokens: int = 0, completion_tokens: int = 0,
         wall_seconds: float = 0.0, note: str | None = None,
     ) -> int:
-        """Commit one candidate and return its job-local ordinal."""
+        """Commit one candidate and return its job-local ordinal.
+
+        The block_before and block_after columns hold marked regions with their
+        marker lines, in file order, separated by one blank line. The block_hash
+        covers block_after as stored, including malformed proposals.
+        """
         if status in _SCORED:
             try:
                 if type(score) not in (int, float) or not math.isfinite(score):
