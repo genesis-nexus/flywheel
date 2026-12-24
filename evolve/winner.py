@@ -10,7 +10,7 @@ import tempfile
 from uuid import uuid4
 
 from runner.checks import rubric
-from runner.hermes_coding import VERIFY
+from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
 from .engine import _split_program
 from .log import Job
@@ -99,14 +99,19 @@ def _run_container(command, **kwargs):
 
 
 def _verify(tree, profile, inputs):
+    checking_patch = profile.get("verification") == "patch"
+    if not checking_patch and "check" not in profile:
+        raise _Refused("A profile whose verification is not 'patch' must define 'check'.")
+    args = ["-c", VERIFY_PATCH, "verify", tree] if checking_patch else ["-c", VERIFY, "verify", tree, profile["check"]]
+    check_name = "Independent patch check" if checking_patch else "Independent check"
     engine, image = profile.get("container_engine", "docker"), profile["verifier_image"]
     quiet = dict(timeout=20, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         inspected = _run_container([engine, "image", "inspect", image], **quiet)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, b"", f"Could not inspect verifier image {image!r}: {exc}"
+        return None, b"", f"Could not inspect verifier image {image!r}: {exc}", None
     if inspected.returncode:
-        return None, b"", f"Verifier image {image!r} is not available locally."
+        return None, b"", f"Verifier image {image!r} is not available locally.", None
 
     name = f"flywheel-winner-{uuid4().hex}"
     command = [engine, "run", "--rm", "--name", name, "--network", "none", "--read-only",
@@ -114,7 +119,7 @@ def _verify(tree, profile, inputs):
                "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
                "--user", "65532:65532", "--env", "HOME=/tmp", "--log-driver=none",
                "--pull=never", "--volume", f"{inputs}:/inputs:ro", "--entrypoint", "sh",
-               image, "-c", VERIFY, "verify", tree, profile["check"]]
+               image, *args]
     with tempfile.TemporaryFile() as output:
         status = None
         try:
@@ -137,7 +142,7 @@ def _verify(tree, profile, inputs):
             tail = output.read(_OUTPUT_LIMIT).decode("utf-8", "replace").strip()
             if tail:
                 reason += f": {tail}"
-        return status, head, reason
+        return status, head, reason, check_name
 
 
 def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
@@ -151,7 +156,7 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
     patch_path = None
     verify_path = out_dir / "verify.txt"
     scores_path = out_dir / "scores.json"
-    status, output = None, b""
+    status, output, check_name = None, b"", None
     try:
         if row is None:
             raise _Refused("No accepted winner to hand off.")
@@ -176,7 +181,7 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
                 path.chmod(0o444)
             inputs.chmod(0o555)
             try:
-                status, output, reason = _verify(tree, profile, inputs)
+                status, output, reason, check_name = _verify(tree, profile, inputs)
             finally:
                 inputs.chmod(0o755)
         scores["rubric"] = result = rubric.score(patch, brief)
@@ -187,7 +192,8 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
         reason = str(exc)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         reason = f"Could not reconstruct the winner patch: {exc}"
-    verify_path.write_bytes(output)
+    heading = f"{check_name}\n".encode("utf-8") if check_name else b""
+    verify_path.write_bytes(heading + output)
     scores.update(verifier_exit=status, reason=reason)
     scores_path.write_text(json.dumps(scores, indent=2) + "\n", encoding="utf-8")
     lines = output.decode("utf-8", "replace").splitlines()

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from evolve import log, winner
 from evolve.spec import Evaluator, Gate, Spec
 from runner.checks import rubric
-from runner.hermes_coding import VERIFY
+from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
 
 SEED = "# prefix\n# EVOLVE-BLOCK-START\nvalue = 'seed'\n# EVOLVE-BLOCK-END\n# suffix\n"
@@ -45,7 +45,8 @@ class WinnerTests(unittest.TestCase):
         self.job = log.open_job(self.log_path, self.spec, evaluator_digest="b" * 64)
         self.addCleanup(self.job.close)
         self.profile = {"container_engine": "podman", "verifier_image": "local-verifier:fixed",
-                        "check": "/opt/checks/self-build-check.py"}
+                        "verification": "custom", "check": "/opt/checks/self-build-check.py"}
+        self.verify_args = ["-c", VERIFY, "verify", self.tree, self.profile["check"]]
         self.out = self.root / "out"
         self.calls = []
         self.inspect_status = self.verify_status = 0
@@ -74,8 +75,7 @@ class WinnerTests(unittest.TestCase):
         ])
         mount, *args = command[volume + 1:]
         self.assertTrue(mount.endswith(":/inputs:ro"))
-        self.assertEqual(args, ["--entrypoint", "sh", self.profile["verifier_image"],
-                                "-c", VERIFY, "verify", self.tree, self.profile["check"]])
+        self.assertEqual(args, ["--entrypoint", "sh", self.profile["verifier_image"], *self.verify_args])
         inputs = Path(mount.removesuffix(":/inputs:ro"))
         self.assertEqual(inputs.stat().st_mode & 0o777, 0o555)
         self.assertEqual((inputs / "base.pack").read_bytes()[:4], b"PACK")
@@ -116,6 +116,7 @@ class WinnerTests(unittest.TestCase):
         self.assertTrue(result.ok, result.reason)
         self.assertEqual(result.verifier_exit, 0)
         self.assertEqual(result.first_line, "All checks passed")
+        self.assertEqual(result.verify_path.read_bytes(), b"Independent check\n" + self.output)
         self.git("apply", "--check", str(result.patch_path), repo=clean)
         self.git("apply", str(result.patch_path), repo=clean)
         self.assertEqual(self.git("diff", "--name-only", repo=clean).decode().splitlines(), [PROGRAM])
@@ -125,6 +126,25 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(scores["candidates"], self.job.rows())
         self.assertTrue(scores["rubric"]["passed"])
         self.assertEqual(scores["verifier_exit"], 0)
+
+    def test_patch_verification_needs_no_check_path(self):
+        self.candidate(WINNER, 1)
+        del self.profile["check"]
+        self.profile["verification"] = "patch"
+        self.verify_args = ["-c", VERIFY_PATCH, "verify", self.tree]
+        result = self.hand_off()
+        self.assertTrue(result.ok, result.reason)
+        self.assertEqual(result.verifier_exit, 0)
+        self.assertEqual(result.verify_path.read_bytes(), b"Independent patch check\n" + self.output)
+
+    def test_custom_verification_without_check_starts_no_container(self):
+        self.candidate(WINNER, 1)
+        del self.profile["check"]
+        result = self.hand_off()
+        self.assertFalse(result.ok)
+        self.assertIn("verification", result.reason)
+        self.assertIn("'check'", result.reason)
+        self.assertEqual(self.calls, [])
 
     def test_explicit_patch_column_supplies_exact_program(self):
         self.candidate(SEED, 1)
@@ -154,7 +174,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(result.first_line, "Check failed")
         self.assertIn("exit", result.reason)
         self.assertIn("last diagnostic", result.reason)
-        self.assertEqual(result.verify_path.read_bytes(), self.output[:2000])
+        self.assertEqual(result.verify_path.read_bytes(), b"Independent check\n" + self.output[:2000])
 
     def test_missing_image_never_starts_container(self):
         self.candidate(WINNER, 1)
