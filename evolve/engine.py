@@ -62,7 +62,7 @@ class Engine:
 
     def __init__(
         self, spec: Spec, *, base: str | Path, job: Job, evaluate, propose,
-        clock=time.monotonic, paused=None, max_no_improvement=10,
+        clock=time.monotonic, paused=None, max_no_improvement=10, gate=None,
     ):
         self.spec = spec
         self.base = base
@@ -72,8 +72,9 @@ class Engine:
         self.clock = clock
         self.paused = paused
         self.max_no_improvement = max_no_improvement
+        self.gate = gate
 
-    def _score(self, program, row):
+    def _score(self, program, row, *, gate=None, best_score=None):
         # Give each evaluation a clean directory, preserving the program path.
         with tempfile.TemporaryDirectory(prefix="evolve-search-") as temporary:
             workdir = Path(temporary).resolve()
@@ -86,11 +87,16 @@ class Engine:
                 ordinal = self.job.candidate(**row, patch=program, status="error", note=str(exc))
                 return ordinal, None, isinstance(exc, InstrumentError)
 
+            note = None
+            if gate is not None and (best_score is None or result.combined_score > best_score):
+                note = gate(path, workdir)
+
         ordinal = self.job.candidate(
-            **row, patch=program, status="accepted", score=result.combined_score,
-            scores=result.scores, cases=result.cases, wall_seconds=result.wall_seconds,
+            **row, patch=program, status="accepted" if note is None else "gate_failed",
+            score=result.combined_score, scores=result.scores, cases=result.cases,
+            wall_seconds=result.wall_seconds, note=note,
         )
-        return ordinal, result.combined_score, False
+        return ordinal, result.combined_score if note is None else None, False
 
     def run(self) -> Outcome:
         started = self.clock()
@@ -150,7 +156,9 @@ class Engine:
                     continue
 
                 row["block_after"] = candidate_block
-                ordinal, score, drifted = self._score(prefix + candidate_block + suffix, row)
+                ordinal, score, drifted = self._score(
+                    prefix + candidate_block + suffix, row, gate=self.gate, best_score=best_score,
+                )
                 if drifted:
                     stop_reason = "drift"
                 elif score is not None and (best_score is None or score > best_score):
