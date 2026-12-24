@@ -88,18 +88,26 @@ class WinnerTests(unittest.TestCase):
         stdout.write(self.output)
         return subprocess.CompletedProcess(command, self.verify_status)
 
-    def candidate(self, program, score, parent=None, status="accepted"):
+    def candidate(self, program, score, parent=None, status="accepted", *, found=None):
         return self.job.candidate(parent=parent, status=status, score=score, patch=program,
-                                  block_before="", block_after=program.splitlines(keepends=True)[2])
+                                  block_before="", block_after=program.splitlines(keepends=True)[2],
+                                  cases=[{"id": case_id, "found": count, "tokens": 100}
+                                         for case_id, count in (found or {}).items()])
+
+    def scored_winner(self, program=WINNER, *, found=None):
+        # c25 has five labels, c04 has four, and c01 has two.
+        before = {"c25": 2, "c04": 0, "c01": 2}
+        after = {"c01": 2, "c04": 4, "c25": 1} if found is None else found
+        self.candidate(SEED, sum(before.values()), found=before)
+        return self.candidate(program, sum(after.values()), parent=1, found=after)
 
     def hand_off(self):
         self.job.finish("budget")
         return winner.hand_off(self.spec, base=self.base, job=self.job, profile=self.profile, out_dir=self.out)
 
     def test_best_row_becomes_applicable_patch_against_pinned_tree(self):
-        self.candidate(SEED, 1)
-        self.assertEqual(self.candidate(WINNER, 2, parent=1), 2)
-        self.candidate(SEED.replace("seed", "failed"), 9, parent=2, status="gate_failed")
+        self.assertEqual(self.scored_winner(), 2)
+        self.candidate(SEED.replace("seed", "failed"), 12, parent=2, status="gate_failed")
         self.candidate(SEED.replace("seed", "worse"), 0, parent=2)
         self.assertEqual(self.job.best()["ordinal"], 2)
         clean = self.root / "clean"
@@ -126,9 +134,62 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(scores["candidates"], self.job.rows())
         self.assertTrue(scores["rubric"]["passed"])
         self.assertEqual(scores["verifier_exit"], 0)
+        self.assertEqual(scores["case_deltas"], {
+            "c01": {"before": 2, "after": 2, "delta": 0},
+            "c04": {"before": 0, "after": 4, "delta": 4},
+            "c25": {"before": 2, "after": 1, "delta": -1},
+        })
+
+    def refused_before_patch(self):
+        with patch.object(winner, "_reconstruct_patch") as reconstruct:
+            result = self.hand_off()
+        reconstruct.assert_not_called()
+        self.assertEqual(self.calls, [])
+        self.assertFalse(result.ok)
+        self.assertIsNone(result.patch_path)
+        self.assertFalse((self.out / "winner.patch").exists())
+        self.assertIsNone(result.verifier_exit)
+        return result, json.loads(result.scores_path.read_bytes())["case_deltas"]
+
+    def test_two_label_case_cannot_lose_a_location(self):
+        self.scored_winner(found={"c25": 2, "c04": 4, "c01": 1})
+        result, deltas = self.refused_before_patch()
+        self.assertRegex(result.reason, r"c01.*2 labels.*delta -1")
+        self.assertEqual(deltas, {
+            "c01": {"before": 2, "after": 1, "delta": -1},
+            "c04": {"before": 0, "after": 4, "delta": 4},
+            "c25": {"before": 2, "after": 2, "delta": 0},
+        })
+
+    def test_deep_case_cannot_lose_two_locations(self):
+        before = {"c25": 5, "c04": 0, "c03": 0}
+        after = {"c25": 3, "c04": 4, "c03": 1}
+        self.candidate(SEED, 5, found=before)
+        self.candidate(WINNER, 8, parent=1, found=after)
+        result, _ = self.refused_before_patch()
+        self.assertRegex(result.reason, r"c25.*5 labels.*delta -2")
+
+    def test_margin_equal_to_noise_floor_is_refused(self):
+        self.scored_winner(found={"c25": 1, "c04": 3, "c01": 2})
+        result, deltas = self.refused_before_patch()
+        self.assertIn("margin +2", result.reason)
+        self.assertIn("noise floor", result.reason)
+        self.assertEqual(deltas["c25"]["delta"], -1)
+
+    def test_different_case_ids_are_refused(self):
+        self.scored_winner(found={"c25": 2, "c04": 4, "c03": 1})
+        result, deltas = self.refused_before_patch()
+        self.assertIn("c01", result.reason)
+        self.assertIn("c03", result.reason)
+        self.assertEqual(deltas, {
+            "c01": {"before": 2, "after": None, "delta": None},
+            "c03": {"before": None, "after": 1, "delta": None},
+            "c04": {"before": 0, "after": 4, "delta": 4},
+            "c25": {"before": 2, "after": 2, "delta": 0},
+        })
 
     def test_patch_verification_needs_no_check_path(self):
-        self.candidate(WINNER, 1)
+        self.scored_winner()
         del self.profile["check"]
         self.profile["verification"] = "patch"
         self.verify_args = ["-c", VERIFY_PATCH, "verify", self.tree]
@@ -138,7 +199,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(result.verify_path.read_bytes(), b"Independent patch check\n" + self.output)
 
     def test_custom_verification_without_check_starts_no_container(self):
-        self.candidate(WINNER, 1)
+        self.scored_winner()
         del self.profile["check"]
         result = self.hand_off()
         self.assertFalse(result.ok)
@@ -147,7 +208,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_explicit_patch_column_supplies_exact_program(self):
-        self.candidate(SEED, 1)
+        self.scored_winner()
         row = dict(self.job.best(), patch=WINNER.rstrip("\n"))
         with patch.object(self.job, "best", return_value=row):
             result = self.hand_off()
@@ -156,7 +217,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual((self.base / PROGRAM).read_bytes(), row["patch"].encode())
 
     def test_refuses_oversized_patch_with_measured_size(self):
-        self.candidate(SEED.replace("seed", "x" * 30_000), 1)
+        self.scored_winner(SEED.replace("seed", "x" * 30_000))
         result = self.hand_off()
         self.assertFalse(result.ok)
         self.assertRegex(result.reason, r"Patch is 30,\d{3} bytes; limit is under 24,000 bytes")
@@ -165,7 +226,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
     def test_nonzero_status_retains_first_bytes_and_reports_tail(self):
-        self.candidate(WINNER, 1)
+        self.scored_winner()
         self.verify_status = 1
         self.output = b"Check failed\n" + "é".encode() * 2000 + b"\nlast diagnostic\n"
         result = self.hand_off()
@@ -177,7 +238,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(result.verify_path.read_bytes(), b"Independent check\n" + self.output[:2000])
 
     def test_missing_image_never_starts_container(self):
-        self.candidate(WINNER, 1)
+        self.scored_winner()
         self.inspect_status = 1
         result = self.hand_off()
         image = self.profile["verifier_image"]
@@ -187,7 +248,7 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(self.calls, [["podman", "image", "inspect", image]])
 
     def test_rubric_failure_is_the_reason_even_if_verifier_fails(self):
-        self.candidate(WINNER, 1)
+        self.scored_winner()
         (self.base / "notes.txt").write_bytes(b"outside scope\n")
         self.git("add", "notes.txt")
         outside = self.git("diff", "--cached", "--binary", "--full-index", self.revision, "--")
@@ -206,7 +267,7 @@ class WinnerTests(unittest.TestCase):
         self.assertFalse(json.loads(result.scores_path.read_bytes())["rubric"]["passed"])
 
     def test_legacy_row_must_recover_the_scored_bytes(self):
-        self.candidate(WINNER, 1)
+        self.scored_winner()
         row = dict(self.job.best(), block_after="value = 'unscored'\n")
         with patch.object(self.job, "best", return_value=row):
             result = self.hand_off()

@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from uuid import uuid4
 
+from benchmarks.code_context.cases import by_id as benchmark_case
 from runner.checks import rubric
 from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
@@ -18,6 +19,13 @@ from .spec import Spec
 
 
 _OUTPUT_LIMIT = 2000
+# 15 runs of the unchanged generator on 23 December scored 33, 34 or 35 of 48.
+_NOISE_FLOOR = 2
+# The 23 December winner traded depth for breadth by losing on four- and five-label cases;
+# only cases with several labels have room to give up a location.
+_DEPTH_LABELS = 3
+# That winner lost one location per affected case; allow one, not a deeper cut.
+_DEPTH_LOSS_LIMIT = 1
 
 
 @dataclass(frozen=True)
@@ -145,6 +153,44 @@ def _verify(tree, profile, inputs):
         return status, head, reason, check_name
 
 
+def _compare_with_seed(row, scores):
+    seed = next((candidate for candidate in scores["candidates"] if candidate["ordinal"] == 1), None)
+    if seed is None:
+        raise _Refused("No seed row (ordinal 1) to compare with the winner.")
+
+    before = {case["id"]: case["found"] for case in json.loads(seed["cases_json"])}
+    after = {case["id"]: case["found"] for case in json.loads(row["cases_json"])}
+    # Keep evidence for every case, even when one of them makes the rows incomparable.
+    scores["case_deltas"] = deltas = {}
+    for case_id in sorted(before.keys() | after.keys()):
+        seed_found, winner_found = before.get(case_id), after.get(case_id)
+        delta = None if seed_found is None or winner_found is None else winner_found - seed_found
+        deltas[case_id] = {"before": seed_found, "after": winner_found, "delta": delta}
+    if missing := sorted(before.keys() ^ after.keys()):
+        ids = ", ".join(repr(case_id) for case_id in missing)
+        raise _Refused(f"Seed and winner scores are not comparable: different case IDs ({ids}).")
+
+    for case_id, evidence in deltas.items():
+        delta = evidence["delta"]
+        if delta >= 0:
+            continue
+        # Case rows record locations found, not the fixture's total label count.
+        try:
+            labels = len(benchmark_case(case_id).labels)
+        except KeyError:
+            raise _Refused(f"Case {case_id!r} has unknown label count (delta {delta:+d}).") from None
+        allowed_loss = _DEPTH_LOSS_LIMIT if labels >= _DEPTH_LABELS else 0
+        if delta < -allowed_loss:
+            raise _Refused(f"Case {case_id!r} ({labels} labels) has delta {delta:+d}; "
+                           f"allowed loss is {allowed_loss}.")
+
+    if seed["score"] is None:
+        raise _Refused("Seed row (ordinal 1) has no score to compare with the winner.")
+    margin = row["score"] - seed["score"]
+    if margin <= _NOISE_FLOOR:
+        raise _Refused(f"Winner score margin {margin:+g} must exceed the noise floor of {_NOISE_FLOOR}.")
+
+
 def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
     """Export a finished job's best accepted patch and independent check evidence."""
     # Job exposes the candidates but has no job-row accessor in this checkout.
@@ -162,6 +208,7 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
             raise _Refused("No accepted winner to hand off.")
         if any(job_row[field] != getattr(spec, field) for field in ("repository", "base_revision", "program")):
             raise _Refused("The supplied spec does not match the logged repository, revision and program.")
+        _compare_with_seed(row, scores)
         brief = _brief(spec)
         with tempfile.TemporaryDirectory(prefix="evolve-winner-") as temporary:
             root = Path(temporary).resolve()
