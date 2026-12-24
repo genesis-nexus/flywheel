@@ -131,6 +131,29 @@ class EngineTests(unittest.TestCase):
         self.assertEqual((rows[1]["model_calls"], rows[1]["prompt_tokens"],
                           rows[1]["completion_tokens"]), (2, 13, 4))
 
+    def test_gate_only_checks_improvements(self):
+        gated = []
+
+        def gate(path, workdir):
+            self.assertEqual(path, workdir / PROGRAM)
+            gated.append(path.read_bytes())
+            return "failed check" if len(gated) == 1 else None
+
+        outcome, rows = self.search(
+            [10, 14, 12, 12], [Proposal(wrapped(b), 1, 2, 3) for b in (FIRST, SECOND, FIRST)],
+            budget={"candidates": 4}, gate=gate,
+        )
+        self.assertEqual(gated, [p.encode() for p in self.scored[1:3]])
+        self.assertEqual(outcome.best_ordinal, 3)
+        self.assertEqual(rows[2]["parent"], 1)
+        self.assertEqual(rows[2]["status"], "accepted")
+        failed = rows[1]
+        self.assertEqual((failed["status"], failed["note"], failed["score"]), ("gate_failed", "failed check", 14))
+        self.assertEqual(json.loads(failed["scores_json"]), [15, 14, 13])
+        self.assertEqual(json.loads(failed["cases_json"]), CASES)
+        self.assertEqual(failed["block_hash"], sha256(FIRST.encode()).hexdigest())
+        self.assertEqual(failed["patch_hash"], sha256(gated[0]).hexdigest())
+
     def test_out_of_scope_is_logged_but_not_scored(self):
         outcome, rows = self.search([10, 11], [Proposal(FIRST, 1, 2, 3), Proposal(wrapped(SECOND), 1, 4, 5)])
         self.assertEqual(self.scored, [PREFIX + SEED + SUFFIX, PREFIX + SECOND + SUFFIX])
