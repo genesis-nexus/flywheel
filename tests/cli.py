@@ -4,7 +4,9 @@ These tests build a small stand-in install: the cli package, the version file, a
 the command hands work to. Nothing here needs Docker, network access or a real repository, so the
 command can be checked on any machine with Python.
 """
+from contextlib import closing, redirect_stderr, redirect_stdout
 import importlib.util
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULES = ("__init__.py", "__main__.py", "main.py", "commands.py", "context.py", "install.py", "status.py")
@@ -96,8 +99,14 @@ class CommandTests(unittest.TestCase):
     def test_bare_command_lists_every_command(self):
         result = self.run_command()
         self.assertEqual(result.returncode, 0, result.stdout)
-        for command in ("setup", "start", "status", "doctor", "pause", "resume", "version"):
+        for command in ("setup", "start", "status", "doctor", "pause", "resume", "version", "evolve"):
             self.assertIn(command, result.stdout)
+
+    def test_evolve_requires_a_saved_worker_profile(self):
+        result = self.run_command("evolve", "run", "missing.json", cwd=self.home)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("flywheel setup", result.stdout)
+        self.assertEqual(len(result.stdout.splitlines()), 1)
 
     def test_version_reports_the_install(self):
         result = self.run_command("version")
@@ -187,6 +196,116 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("doctor", "--local-port", "7491", "--hub-port", "7492", path=binaries)
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("Ready.", result.stdout)
+
+
+class EvolveCommandTests(unittest.TestCase):
+    def setUp(self):
+        from cli import commands
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name) / "install" / ".flywheel"
+        self.state.mkdir(parents=True)
+        self.checkout = Path(folder.name) / "checkout"
+        self.checkout.mkdir()
+        self.profile = {
+            "repository": "owner/program", "checkout": str(self.checkout), "revision": "a" * 40,
+            "container_engine": "podman", "verifier_image": "worker:stable", "check": "/opt/verify",
+            "model": "coder", "subscription": {"accounts": ["coder-a", "coder-b"]},
+        }
+        (self.state / "hermes-worker.json").write_text(json.dumps(self.profile), encoding="utf-8")
+        context = patch.object(commands, "state", return_value=self.state)
+        context.start()
+        self.addCleanup(context.stop)
+
+    @classmethod
+    def setUpClass(cls):
+        source_path = patch.object(sys, "path", [str(ROOT), *sys.path])
+        source_path.start()
+        cls.addClassCleanup(source_path.stop)
+
+    def run_spec(self, *options, **overrides):
+        from cli.main import main
+
+        path = self.state.parent / "job.json"
+        spec = {
+            "repository": self.profile["repository"], "base_revision": self.profile["revision"],
+            "program": "example.py", "direction": "maximize", "budget": {"candidates": 2},
+            "evaluator": {"image": "example/evaluator@sha256:" + "b" * 64, "command": ["evaluate"],
+                          "unit": "utf8_bytes", "timeout_seconds": 2, "repeats": 1},
+            "gate": {"command": ["check"], "required": True},
+        }
+        path.write_text(json.dumps(spec | overrides), encoding="utf-8")
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            code = main(["evolve", "run", str(path), *options])
+        return code, output.getvalue()
+
+    def test_evolve_refuses_repository_and_revision_mismatches_before_running(self):
+        for field, requested, saved in (("repository", "other/program", self.profile["repository"]),
+                                        ("base_revision", "c" * 40, self.profile["revision"])):
+            with self.subTest(field=field), patch("evolve.run.run") as run:
+                code, output = self.run_spec(**{field: requested})
+                self.assertEqual(code, 1, output)
+                self.assertIn(field, output)
+                self.assertIn(requested, output)
+                self.assertIn(saved, output)
+                run.assert_not_called()
+
+    def test_evolve_requires_saved_coder_accounts(self):
+        self.profile["subscription"] = {"account": "main"}
+        (self.state / "hermes-worker.json").write_text(json.dumps(self.profile), encoding="utf-8")
+        with patch("evolve.run.run") as run:
+            code, output = self.run_spec()
+        self.assertEqual(code, 1, output)
+        self.assertIn("subscription.accounts", output)
+        run.assert_not_called()
+        self.assertFalse((self.state / "evolve").exists())
+
+    def test_evolve_runs_and_hands_off_the_logged_winner(self):
+        from evolve import log
+        from evolve.engine import Outcome
+        from evolve.winner import HandOff
+
+        def fake_run(spec, *, base, log_path, profile, paused):
+            self.assertEqual(base, self.checkout)
+            self.assertEqual(log_path, expected_log)
+            self.assertEqual(profile, self.profile)
+            self.assertFalse(paused())
+            with closing(log.open_job(log_path, spec, evaluator_digest="test-digest", job_id="test-job")) as job:
+                ordinal = job.candidate(parent=None, status="accepted", score=12.5,
+                                        block_before="", block_after="pass", patch="pass")
+                job.finish("budget")
+            return Outcome("budget", ordinal, 1, 0, 0, 0, 0.0)
+
+        def fake_hand_off(spec, *, base, job, profile, out_dir):
+            self.assertEqual(spec.repository, self.profile["repository"])
+            self.assertEqual(spec.base_revision, self.profile["revision"])
+            self.assertEqual(base, self.checkout)
+            self.assertEqual(job.id, "test-job")
+            self.assertEqual(profile, self.profile)
+            self.assertEqual(out_dir, expected_out)
+            return HandOff(True, None, out_dir / "winner.patch", out_dir / "verify.txt",
+                           out_dir / "scores.json", 0, "verifier passed")
+
+        default = self.state / "evolve"
+        custom = self.checkout / "custom"
+        for options, expected_log, expected_out in (
+            ([], default / "jobs.sqlite", default / "test-job"),
+            (["--log", str(custom / "log.sqlite"), "--out", str(custom / "out")],
+             custom / "log.sqlite", custom / "out"),
+        ):
+            with self.subTest(options=options), patch("evolve.run.run", side_effect=fake_run) as run, \
+                    patch("evolve.winner.hand_off", side_effect=fake_hand_off) as hand_off:
+                code, output = self.run_spec(*options)
+                self.assertEqual(code, 0, output)
+                run.assert_called_once()
+                hand_off.assert_called_once()
+                self.assertEqual(output.splitlines(), [
+                    "Stop reason: budget", "Candidates: 1", "Best: " + "#" + str(1) + " (score: 12.5)",
+                    f"Patch: {expected_out / 'winner.patch'}", f"Verification: {expected_out / 'verify.txt'}",
+                    f"Scores: {expected_out / 'scores.json'}", "Verifier: verifier passed",
+                ])
 
 
 class InterpreterDiscoveryTests(unittest.TestCase):

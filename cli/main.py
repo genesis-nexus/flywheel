@@ -5,8 +5,8 @@
     flywheel doctor
 
 `setup` and `start` hand their arguments to the scripts that already own them
-(`scripts/setup.py` and `scripts/dev.py`), so there is one implementation of each step and this
-command cannot drift from it. Everything else reads the install and says what it finds.
+(`scripts/setup.py` and `scripts/dev.py`), so there is one implementation of each step.
+`evolve run` uses the install's saved worker profile.
 """
 from __future__ import annotations
 
@@ -84,6 +84,14 @@ def parser():
     subcommands.add_parser("resume", help="Allow new runs again.").set_defaults(handler=commands.resume)
     subcommands.add_parser("version", help="Print the installed version and where it lives.").set_defaults(
         handler=commands.version)
+
+    evolve = subcommands.add_parser("evolve", help="Run an evolution job from the saved worker profile.")
+    actions = evolve.add_subparsers(dest="action", metavar="<action>", required=True)
+    run = actions.add_parser("run", help="Run a job and prepare its winner for review.", allow_abbrev=False)
+    run.add_argument("spec", help="Path to a trusted JSON job spec (its evaluator and gate run locally)")
+    run.add_argument("--log", help="Job database (default: .flywheel/evolve/jobs.sqlite in the install)")
+    run.add_argument("--out", help="Hand-off directory (default: .flywheel/evolve/<job-id> in the install)")
+    run.set_defaults(handler=commands.evolve_run)
     return root
 
 
