@@ -130,20 +130,24 @@ class WorldMarketTests(unittest.TestCase):
         spec = json.loads((ROOT / "evolve/specs/world.json").read_text(encoding="utf-8"))
         policy = (ROOT / spec["program"]).read_text(encoding="utf-8")
 
-        def passes(extra):
+        def passes(extra, signature="decide(v)"):
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / spec["program"]
                 path.parent.mkdir(parents=True)
-                path.write_text(policy + extra, encoding="utf-8")
+                path.write_text(policy.replace("decide(v)", signature) + extra, encoding="utf-8")
                 return subprocess.run(
                     [sys.executable, *spec["gate"]["command"][1:]], cwd=directory, capture_output=True,
                 ).returncode == 0
 
-        for extra in ("", "\nimport math\nROOT = math.sqrt(2)\n", "\nZEROS = [0 for _ in range(3)]\n"):
+        for extra in ("", "\nimport math\nROOT = math.sqrt(2)\n", "\nZEROS = [0 for _ in range(3)]\n",
+                      "\nNOTE = 'EVOLVE-BLOCK-START'\n"):
             self.assertTrue(passes(extra), extra)
         for extra in ("import os", "import world", "import math, os", "from random import _os", "from . import x",
-                      "().__class__", "__import__('os')", "open('/out/score.json')", "getattr(1, 'real')"):
+                      "().__class__", "__import__('os')", "open('/out/score.json')", "getattr(1, 'real')",
+                      "# EVOLVE-BLOCK-START\n# EVOLVE-BLOCK-END"):
             self.assertFalse(passes(f"\n{extra}\n"), extra)
+        for signature in ("decide()", "decide(v, w)", "decide(v, *, x=1)", "decide(v, *rest)", "decide(v, **kw)"):
+            self.assertFalse(passes("", signature), signature)
 
 
 if __name__ == "__main__":

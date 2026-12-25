@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evolve.run as wiring
 from evolve.engine import Engine, Outcome, Proposal
-from evolve.evaluator import Evaluation, EvaluationError, InstrumentError, integrity
+from evolve.evaluator import Evaluation, EvaluationError, integrity
 from evolve.log import Job, read_jobs
 from evolve.proposer import ProposalError, Proposer
 from evolve.spec import Evaluator, Gate, Spec, SpecError
@@ -125,7 +125,7 @@ class RunTests(unittest.TestCase):
         self.proposer.return_value.propose.assert_called_once()
 
     def test_unstable_seed_errors_before_proposing(self):
-        with self.assertRaisesRegex(InstrumentError, r"Unstable seed: repeat scores \[35, 33, 35\]"):
+        with self.assertRaisesRegex(ProposalError, r"Unstable seed: repeat scores \[35, 33, 35\]"):
             self.run_with_seed([35, 33, 35])
         row, = read_jobs(self.log_path)
         self.assertEqual(row["stop_reason"], "error")
@@ -273,6 +273,31 @@ class InImageTests(unittest.TestCase):
             self.assertIn(option, wrapped[:image])
         self.assertIn("/work/p.py:/candidate/program.py:ro", wrapped)
         self.assertEqual(run.call_args.kwargs["timeout"], 9)
+
+    def test_rootless_podman_keeps_the_caller_id(self):
+        for engine, uid, expected in (("podman", 1000, True), ("podman", 0, False), ("docker", 1000, False)):
+            found = subprocess.CompletedProcess([], 0)
+            with patch.object(wiring.subprocess, "run", return_value=found), patch.object(
+                wiring.os, "getuid", return_value=uid,
+            ), patch.object(wiring, "_run") as run:
+                wiring._in_image(self.image, engine)(self.command, cwd="/work", env={}, timeout=9)
+            self.assertEqual("--userns=keep-id" in run.call_args.args[0], expected, (engine, uid))
+
+    @unittest.skipUnless(os.environ.get("FLYWHEEL_EVOLVE_IMAGE"), "set FLYWHEEL_EVOLVE_IMAGE to a built <tag>@sha256:<id>")
+    def test_real_container_scores_the_seed_policy(self):
+        """Preflight on the worker: FLYWHEEL_EVOLVE_ENGINE picks docker (the default) or podman."""
+        policy = Path(__file__).resolve().parents[1] / "evolve/targets/world_policy.py"
+        spec = Spec(
+            "owner/name", "a" * 40, "policy.py",
+            Evaluator(os.environ["FLYWHEEL_EVOLVE_IMAGE"], ["python3", "/opt/evolve/score_world.py"], "utf8_bytes", 300, 1),
+            Gate(["true"], True), "maximize", {"candidates": 1},
+        )
+        runner = wiring._in_image(spec.evaluator.image, os.environ.get("FLYWHEEL_EVOLVE_ENGINE", "docker"))
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / spec.program
+            program.write_bytes(policy.read_bytes())
+            result = wiring.evaluate(spec, program, workdir=Path(directory), runner=runner)
+        self.assertEqual(result.combined_score, 0)
 
     def test_missing_image_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not on this machine"):

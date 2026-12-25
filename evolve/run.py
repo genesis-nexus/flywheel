@@ -19,12 +19,8 @@ _OUTPUT_LIMIT = 2000
 _SEED_SPREAD_LIMIT = 2.0
 
 
-class _UnstableSeed(Exception):
-    """Abort the job rather than letting the engine classify this as unit drift."""
-
-
-class _FailedSeed(Exception):
-    """Abort the job: with no seed score, every later candidate would spend a model call for nothing."""
+class _BadSeed(Exception):
+    """Abort the job: without a stable seed score, every model call would be spent for nothing."""
 
 
 def _in_image(image: str, engine: str = "docker"):
@@ -43,13 +39,16 @@ def _in_image(image: str, engine: str = "docker"):
     else:
         raise ValueError(f"Evaluator image {image} is not on this machine; build it and pin its image ID.")
 
+    # Rootless Podman maps --user to a subordinate ID, which cannot write the output directory.
+    userns = ["--userns=keep-id"] if engine == "podman" and os.getuid() else []
+
     def runner(command, *, cwd, env, timeout):
         *inner, _, program, _, out = command  # evaluate() appends --program PATH --out PATH
         name = f"flywheel-evolve-{uuid.uuid4().hex}"
         wrapped = [
             engine, "run", "--rm", "--init", "--pull=never", "--name", name, "--network=none", "--read-only",
             "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=1g", "--cpus=1",
-            "--tmpfs", "/tmp:rw,size=512m,mode=1777", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--tmpfs", "/tmp:rw,size=512m,mode=1777", *userns, "--user", f"{os.getuid()}:{os.getgid()}",
             "--env", "HOME=/tmp", "--env", "LANG=C.UTF-8",
             "--volume", f"{program}:/candidate/program.py:ro", "--volume", f"{out}:/out", reference,
             *inner, "--program", "/candidate/program.py", "--out", "/out",
@@ -123,14 +122,14 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
             result = evaluate(spec, program_path, workdir=workdir, runner=in_image)
         except EvaluationError as error:
             if is_seed and not isinstance(error, InstrumentError):
-                raise _FailedSeed(f"Seed could not be scored: {error}") from error
+                raise _BadSeed(f"Seed could not be scored: {error}") from error
             raise
         if is_seed:
             scores = result.scores
             spread = max(scores) - min(scores)
             # Reject the two-point boundary as well (35, 33, 35).
             if spread >= _SEED_SPREAD_LIMIT:
-                raise _UnstableSeed(f"Unstable seed: repeat scores {scores}; spread {spread:g} >= {_SEED_SPREAD_LIMIT:g}")
+                raise _BadSeed(f"Unstable seed: repeat scores {scores}; spread {spread:g} >= {_SEED_SPREAD_LIMIT:g}")
         return result
 
     in_image = _in_image(spec.evaluator.image, profile.get("container_engine", "docker"))
@@ -148,12 +147,10 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
                 spec, base=base, job=job, evaluate=checked_evaluate, propose=proposer.propose,
                 gate=gate, paused=paused,
             ).run()
-        except _FailedSeed as error:
+        except _BadSeed as error:
+            # The CLI reports ProposalError as one line. An InstrumentError inside
+            # the engine would have meant unit drift.
             raise ProposalError(str(error)) from None
-        except _UnstableSeed as error:
-            # InstrumentError inside the engine means unit drift. Let it finish
-            # the job with error before reporting the unstable instrument.
-            raise InstrumentError(str(error)) from None
     except BaseException:
         # The engine normally finishes the job itself, including on failure.
         if any(row["id"] == job.id and row["finished_at"] is None for row in log.read_jobs(log_path)):
