@@ -8,7 +8,7 @@ import time
 
 from .evaluator import EvaluationError, InstrumentError
 from .log import Job
-from .spec import BLOCK_END, BLOCK_START, Spec, _region_spans
+from .spec import Spec, _region_spans
 
 
 @dataclass(frozen=True)
@@ -30,22 +30,6 @@ class Outcome:
     prompt_tokens: int
     completion_tokens: int
     wall_seconds: float
-
-
-def _split_program(text: str) -> tuple[str, str, str]:
-    lines = text.splitlines(keepends=True)
-    markers: dict[str, list[int]] = {BLOCK_START: [], BLOCK_END: []}
-    for index, line in enumerate(lines):
-        marker = line.strip().removeprefix("#").strip()
-        if marker in markers:
-            markers[marker].append(index)
-    for marker, positions in markers.items():
-        if len(positions) != 1:
-            raise ValueError(f"program must contain exactly one {marker} line")
-    start, end = markers[BLOCK_START][0], markers[BLOCK_END][0]
-    if start >= end:
-        raise ValueError(f"program must place {BLOCK_START} above {BLOCK_END}")
-    return "".join(lines[:start + 1]), "".join(lines[start + 1:end]), "".join(lines[end:])
 
 
 def _parse_regions(text: str) -> tuple[list[str], list[tuple[int, int]]]:
@@ -88,7 +72,10 @@ def editable(text: str) -> str:
 
 def block_of(text: str) -> str:
     """Return the exact contents of the sole region, without its markers."""
-    return _split_program(text)[1]
+    blocks = blocks_of(text)
+    if len(blocks) != 1:
+        raise ValueError("program must contain exactly one region")
+    return blocks[0]
 
 
 class Engine:

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from runner import account_pool, subscription_transport as transport
 
-from .engine import Proposal, _split_program, block_of
+from .engine import Proposal, blocks_of, splice
 
 
 class ProposalError(RuntimeError):
@@ -111,13 +111,13 @@ class Seats:
 
 
 def _library():
-    from openevolve.config import DatabaseConfig, PromptConfig
+    from openevolve.config import Config, DatabaseConfig, PromptConfig
     from openevolve.database import Program, ProgramDatabase
     from openevolve.prompt.sampler import PromptSampler
     from openevolve.utils import code_utils
 
     return SimpleNamespace(
-        Program=Program, ProgramDatabase=ProgramDatabase, DatabaseConfig=DatabaseConfig,
+        Config=Config, Program=Program, ProgramDatabase=ProgramDatabase, DatabaseConfig=DatabaseConfig,
         PromptSampler=PromptSampler, PromptConfig=PromptConfig, code_utils=code_utils,
     )
 
@@ -136,26 +136,28 @@ def _changed_lines(before, after):
 
 class Proposer:
     def __init__(self, spec, *, base, seats, db_path, cap_lines=80):
-        seed = subprocess.run(
+        self.seed = subprocess.run(
             ["git", "-C", str(base), "show", f"{spec.base_revision}:{spec.program}"],
             check=True, stdout=subprocess.PIPE,
         ).stdout.decode("utf-8")
-        self.prefix, _, self.suffix = _split_program(seed)
         self.seats, self.cap_lines = seats, cap_lines
         self.db_path = Path(db_path)
         library = _library()
         self.program = getattr(library, "Program", _PopulationProgram)
-        self.db_config = library.DatabaseConfig(num_islands=1)
+        self.config = library.Config(
+            database=library.DatabaseConfig(num_islands=1),
+            prompt=library.PromptConfig(num_top_programs=1, num_diverse_programs=1, include_artifacts=False),
+            full_rewrite_probability=0.0,
+        )
+        self.db_config = self.config.database
         self.db = library.ProgramDatabase(self.db_config)
         if self.db_path.exists():
             self.db.load(str(self.db_path))
-        config = library.PromptConfig(num_top_programs=1, num_diverse_programs=1, include_artifacts=False)
-        config.full_rewrite_probability = 0.0
-        self.sampler = library.PromptSampler(config)
+        self.sampler = library.PromptSampler(self.config.prompt)
         self.parse_rewrite = library.code_utils.parse_full_rewrite
 
-    def _program_text(self, block):
-        return self.prefix + block + self.suffix
+    def _program_text(self, text):
+        return splice(self.seed, blocks_of(text))
 
     def _sync(self, history):
         for row in history:
@@ -198,11 +200,13 @@ class Proposer:
             )},
         ]
         text, prompt_tokens, completion_tokens = self.seats.complete(messages)
-        rewrite = self.parse_rewrite(text)
-        if not rewrite:
-            return Proposal(text, 1, prompt_tokens, completion_tokens)
+        rewrite = self.parse_rewrite(text) or text
         try:
-            if _changed_lines(block_of(parent), block_of(rewrite)) > self.cap_lines:
+            before, after = blocks_of(parent), blocks_of(rewrite)
+            # Leave mismatched region counts for the engine to reject.
+            if len(before) == len(after) and sum(
+                _changed_lines(old, new) for old, new in zip(before, after)
+            ) > self.cap_lines:
                 rewrite = parent
         except ValueError:
             pass  # The engine records malformed markers as out of scope.
