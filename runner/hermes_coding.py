@@ -791,6 +791,46 @@ def check_branch_head(profile):
                       f"{profile['revision']}. Fetch the checkout, or remove branch from the profile.")
 
 
+def move_pin(profile, commit, branch, profile_file=None):
+    """Fetch a merge commit into the checkout and pin the profile to it, or raise naming both commits.
+
+    The in-memory profile moves only after the commit is in the checkout; the profile file, when given,
+    is rewritten with the new revision. Any failure raises, so a stale pin is never left in place silently.
+    """
+    old = profile.get("revision")
+    if not (isinstance(commit, str) and re.fullmatch(r"[0-9a-f]{40}", commit)):
+        raise CodingError(f"Could not move pinned revision {old} to the merge commit of {branch}: "
+                          f"{commit!r} is not a full Git commit SHA.")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._/-]*", branch or ""):
+        raise CodingError("Invalid branch name")
+    repo = ["git", "-C", profile["checkout"]]
+    try:
+        subprocess.run([*repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}"],
+                       capture_output=True, text=True, timeout=120, check=True)
+        found = subprocess.run([*repo, "rev-parse", "--verify", "--quiet", commit + "^{commit}"],
+                               capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError) as exc:
+        detail = (getattr(exc, "stderr", "") or "").strip() or exc
+        raise CodingError(f"Pinned revision {old} is behind the merge into {branch} ({commit}). "
+                          f"Could not fetch {branch} into the checkout: {detail}") from exc
+    if found.returncode or found.stdout.strip() != commit:
+        raise CodingError(f"Pinned revision {old} is behind the merge into {branch} ({commit}). "
+                          "The merge commit is missing from the checkout after fetching.")
+    if profile_file is not None:
+        from runtime.private_files import write_private_json
+        try:
+            saved = json.loads(Path(profile_file).read_text(encoding="utf-8"))
+            if not isinstance(saved, dict):
+                raise ValueError("expected a JSON object")
+            saved["revision"] = commit
+            write_private_json(Path(profile_file), saved)
+        except (OSError, ValueError) as exc:
+            raise CodingError(f"Pinned revision {old} is behind the merge into {branch} ({commit}). "
+                              f"Could not update the coding profile: {exc}") from exc
+    profile["revision"] = commit
+    return commit
+
+
 def _coding_run(profile, job, session, metrics, phase, tail):
     phase("admit")
     if not _trim_slot(session):
