@@ -279,7 +279,7 @@ def _run(world, program, targets, seeds, timeout, repeat):
 
 def _rows(seeds, cash, baseline):
     return [
-        {"id": f"seed-{seed}", "found": 1 if got > want else 0, "tokens": 0}
+        {"id": f"seed-{seed}", "found": round(got), "tokens": 0}
         for seed, got, want in zip(seeds, cash, baseline)
     ]
 
