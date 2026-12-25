@@ -1,0 +1,30 @@
+{
+  "repository": "genesis-nexus/flywheel",
+  "base_revision": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "program": "evolve/targets/world_policy.py",
+  "evaluator": {
+    "image": "flywheel-evolve-evaluator:<revision>@sha256:<64 hex>",
+    "command": [
+      "python3",
+      "/opt/evolve/score_world.py"
+    ],
+    "unit": "utf8_bytes",
+    "timeout_seconds": 300,
+    "repeats": 1
+  },
+  "gate": {
+    "command": [
+      "python3",
+      "-c",
+      "import ast,sys,pathlib\np=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else 'evolve/targets/world_policy.py')\ns=p.read_text()\nt=ast.parse(s)\nstarts=s.count('EVOLVE-BLOCK-START'); ends=s.count('EVOLVE-BLOCK-END')\nassert starts==1 and ends==1, f'{starts} start and {ends} end markers'\nd=[n for n in t.body if isinstance(n,ast.FunctionDef) and n.name=='decide']\nassert len(d)==1, 'decide is not defined once'\nassert len(d[0].args.args)==1, 'decide must take one parameter'"
+    ],
+    "required": true
+  },
+  "direction": "maximize",
+  "budget": {
+    "candidates": 40,
+    "wall_clock_minutes": 120,
+    "max_model_calls": 60,
+    "max_total_tokens": 500000
+  }
+}
