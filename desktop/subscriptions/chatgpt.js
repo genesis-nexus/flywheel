@@ -240,14 +240,18 @@ function responsesInput(body) {
   return request;
 }
 
-// The chat-completions response_format, normalised for the responses endpoint. The schema is required; the
-// name and strict flag are forwarded only when the caller states them.
+// The chat-completions response_format, normalised for the responses endpoint. Both a name and a schema
+// object are required: the endpoint refuses a nameless schema with a 400, and a caller that sends one is
+// better served by the request going out as before than by it failing on a field it did not set properly.
+// Absent, empty, whitespace-only or wrongly typed values are treated as unset, like every other optional
+// field here.
 function responseFormat(body) {
   const wanted = body?.response_format?.json_schema;
   if (!wanted || typeof wanted !== 'object') return null;
+  const name = typeof wanted.name === 'string' ? wanted.name.trim() : '';
+  if (!name) return null;
   if (!wanted.schema || typeof wanted.schema !== 'object' || Array.isArray(wanted.schema)) return null;
-  const format = {type:'json_schema', schema:wanted.schema};
-  if (typeof wanted.name === 'string' && wanted.name.trim()) format.name = wanted.name.trim();
+  const format = {type:'json_schema', name, schema:wanted.schema};
   if (wanted.strict === true) format.strict = true;
   return format;
 }

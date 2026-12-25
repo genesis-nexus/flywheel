@@ -42,7 +42,8 @@ test('a JSON schema is forwarded whether or not the request carries tools', () =
   }
 
   for (const value of [undefined,null,{}, {type:'json_schema'}, {json_schema:{name:'x'}},
-    {json_schema:{name:'x',schema:'not-an-object'}}, {json_schema:{name:'x',schema:[]}}]) {
+    {json_schema:{name:'x',schema:'not-an-object'}}, {json_schema:{name:'x',schema:[]}},
+    {json_schema:{schema}}, {json_schema:{name:'   ',schema}}, {json_schema:{name:42,schema}}]) {
     const asked = responsesInput({model:'fixture',messages,response_format:value});
     assert.equal('text' in asked, false, 'text forwarded for ' + JSON.stringify(value));
   }
