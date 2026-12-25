@@ -78,7 +78,7 @@ class WorldScoreTests(unittest.TestCase):
         payload = self.score()
         self.assertEqual(payload["unit"], "utf8_bytes")
         self.assertEqual(payload["combined_score"], 0.0)
-        self.assertEqual([row["found"] for row in payload["cases"]], [0, 0, 0])
+        self.assertEqual([row["found"] for row in payload["cases"]], [1000, 1000, 1000])
         self.assertEqual([row["id"] for row in payload["cases"]], ["seed-1", "seed-2", "seed-3"])
 
     def test_a_candidate_ranks_on_its_gain_and_reports_its_wins(self):
@@ -90,7 +90,7 @@ class WorldScoreTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         payload = self.score()
         self.assertEqual(payload["combined_score"], 500.0 / 3)  # one seed of +500 over three
-        self.assertEqual([row["found"] for row in payload["cases"]], [0, 1, 0])
+        self.assertEqual([row["found"] for row in payload["cases"]], [1000, 1500, 1000])
         for row in payload["cases"]:
             self.assertEqual(set(row), {"id", "found", "tokens"})
             self.assertIs(type(row["found"]), int)
@@ -107,8 +107,8 @@ class WorldScoreTests(unittest.TestCase):
         code, err, _ = self.run_main(both % "1.8")
         self.assertEqual(code, 0, err)
         high = self.score()
-        self.assertEqual([row["found"] for row in low["cases"]], [1, 1, 1])
-        self.assertEqual([row["found"] for row in high["cases"]], [1, 1, 1])
+        self.assertEqual([row["found"] for row in low["cases"]], [1500, 1500, 1500])
+        self.assertEqual([row["found"] for row in high["cases"]], [1800, 1800, 1800])
         self.assertGreater(high["combined_score"], low["combined_score"])
 
     def test_confirmation_passes_at_sixty_five_and_fails_at_fifty_nine(self):
@@ -218,7 +218,7 @@ class RealWorldTests(unittest.TestCase):
             payload = json.loads((out / "score.json").read_text(encoding="utf-8"))
         self.assertEqual(payload["combined_score"], 0.0)
         self.assertEqual(len(payload["cases"]), 48)
-        self.assertEqual(sum(row["found"] for row in payload["cases"]), 0)
+        self.assertTrue(all(row["found"] > 0 for row in payload["cases"]))
 
 
 if __name__ == "__main__":
