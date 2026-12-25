@@ -1,6 +1,6 @@
 """Prepare a logged winner for human review using the self-build checks."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import os
@@ -14,7 +14,9 @@ from runner.checks import rubric
 from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
 from .engine import blocks_of, splice
+from .evaluator import EvaluationError, evaluate
 from .log import Job
+from .run import _in_image
 from .spec import Spec
 
 
@@ -153,7 +155,21 @@ def _verify(tree, profile, inputs):
         return status, head, reason, check_name
 
 
-def _compare_with_seed(row, scores):
+def _confirm(spec, program, profile, scores):
+    """Score the exact winning program once with the spec's confirmation command."""
+    confirming = replace(spec, evaluator=replace(spec.evaluator, command=spec.confirm.command, repeats=1))
+    try:
+        runner = _in_image(spec.evaluator.image, profile.get("container_engine", "docker"))
+        with tempfile.TemporaryDirectory(prefix="evolve-confirm-") as workdir:
+            result = evaluate(confirming, program, workdir=workdir, runner=runner)
+    except (EvaluationError, OSError, ValueError) as exc:
+        raise _Refused(f"Could not confirm the winner: {exc}") from exc
+    scores["confirmation"] = {"score": result.combined_score, "passed": result.passed, "cases": result.cases}
+    if not result.passed:
+        raise _Refused(f"The winner failed its confirmation with a score of {result.combined_score:g}.")
+
+
+def _compare_with_seed(row, scores, confirm=None):
     seed = next((candidate for candidate in scores["candidates"] if candidate["ordinal"] == 1), None)
     if seed is None:
         raise _Refused("No seed row (ordinal 1) to compare with the winner.")
@@ -169,6 +185,12 @@ def _compare_with_seed(row, scores):
     if missing := sorted(before.keys() ^ after.keys()):
         ids = ", ".join(repr(case_id) for case_id in missing)
         raise _Refused(f"Seed and winner scores are not comparable: different case IDs ({ids}).")
+
+    if confirm is not None:
+        # The spec's own confirmation replaces the code-context label and margin rules.
+        if seed["score"] is None or row["score"] <= seed["score"]:
+            raise _Refused("The winner does not score above the seed.")
+        return
 
     for case_id, evidence in deltas.items():
         delta = evidence["delta"]
@@ -206,9 +228,10 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
     try:
         if row is None:
             raise _Refused("No accepted winner to hand off.")
-        if any(job_row[field] != getattr(spec, field) for field in ("repository", "base_revision", "program")):
-            raise _Refused("The supplied spec does not match the logged repository, revision and program.")
-        _compare_with_seed(row, scores)
+        # Compare the whole spec, so no rule can change between the search and the hand-off.
+        if json.loads(job_row["spec_json"]) != spec.as_dict():
+            raise _Refused("The supplied spec does not match the spec logged for this job.")
+        _compare_with_seed(row, scores, spec.confirm)
         brief = _brief(spec)
         with tempfile.TemporaryDirectory(prefix="evolve-winner-") as temporary:
             root = Path(temporary).resolve()
@@ -220,6 +243,8 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
                 raise _Refused(f"Patch is {len(patch):,} bytes; limit is under {rubric.PATCH_LIMIT:,} bytes.")
             if not patch:
                 raise _Refused("The winning program is unchanged from the pinned base.")
+            if spec.confirm is not None:
+                _confirm(spec, root / "tree" / spec.program, profile, scores)
             patch_path = out_dir / "winner.patch"
             patch_path.write_bytes(patch)
             (inputs / "candidate.patch").write_bytes(patch)

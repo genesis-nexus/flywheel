@@ -38,6 +38,7 @@ class Evaluation:
     unit: str
     cases: list[dict[str, str | int]]
     wall_seconds: float
+    passed: bool = False  # Only a confirmation command reports this.
 
 
 def _run(command, *, cwd, env, timeout):
@@ -113,7 +114,7 @@ def _read_score(path, expected_unit, stderr):
             or type(row["found"]) is not int or type(row["tokens"]) is not int
         ):
             raise EvaluationError(f"score.json cases[{index}] must contain id, found and tokens", stderr)
-    return float(score), cases
+    return float(score), cases, data.get("passed") is True
 
 
 def evaluate(spec: Spec, program_path: str | Path, *, workdir: str | Path, runner=None) -> Evaluation:
@@ -132,6 +133,7 @@ def evaluate(spec: Spec, program_path: str | Path, *, workdir: str | Path, runne
     start = time.monotonic()
     scores = []
     cases = []
+    passes = []
     for _ in range(evaluator.repeats):
         with tempfile.TemporaryDirectory(prefix="evolve-") as temporary:
             home = Path(temporary) / "home"
@@ -150,9 +152,10 @@ def evaluate(spec: Spec, program_path: str | Path, *, workdir: str | Path, runne
                 raise EvaluationError(f"could not run evaluator: {exc}") from exc
             if result.returncode:
                 raise EvaluationError(f"evaluator exited with status {result.returncode}", result.stderr)
-            score, rows = _read_score(out / "score.json", evaluator.unit, result.stderr)
+            score, rows, passed = _read_score(out / "score.json", evaluator.unit, result.stderr)
             scores.append(score)
             cases.append(rows)
+            passes.append(passed)
 
     order = sorted(range(len(scores)), key=scores.__getitem__)
     lower = order[(len(order) - 1) // 2]
@@ -161,7 +164,7 @@ def evaluate(spec: Spec, program_path: str | Path, *, workdir: str | Path, runne
         upper = scores[order[len(order) // 2]]
         total = median + upper
         median = total / 2 if math.isfinite(total) else median / 2 + upper / 2
-    return Evaluation(median, scores, evaluator.unit, cases[lower], time.monotonic() - start)
+    return Evaluation(median, scores, evaluator.unit, cases[lower], time.monotonic() - start, all(passes))
 
 
 def integrity(spec: Spec) -> str:
