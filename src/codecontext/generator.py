@@ -22,6 +22,7 @@ DEFINITION = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:def|class|function|c
                         r"(?:function\s+)?([A-Za-z_$][\w$]*)")
 TS_DEFINITION = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function|const|let|var)\s+([A-Za-z_$][\w$]*)"
                            r"\s*(?:=\s*(?:async\s*)?\(|=\s*(?:async\s+)?function|\()")
+# EVOLVE-BLOCK-START
 SPAN = {"definition": 3, "handler": 3, "selector": 2, "chart_interval": 2, "test": 1, "caller": 0,
         "import": 0, "re_export": 0, "route": 1, "contract": 0, "config": 0, "reader": 1,
         "branch": 1, "validation": 2, "backend_validation": 2, "invocation": 1, "binding": 0,
@@ -35,6 +36,7 @@ ROLE_WEIGHT = {"requested_path": 100, "definition": 90, "phrase": 80, "enclosing
                "validation": 50, "backend_validation": 50, "chart_interval": 50, "selector": 50,
                "branch": 45, "legacy_route": 45, "route_table": 45, "graph": 20, "term": 10,
                "symbol": 60, "handler": 90}
+# EVOLVE-BLOCK-END
 
 
 @dataclass(frozen=True)
@@ -428,6 +430,7 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
     unique = {}
     for candidate in candidates:
         unique.setdefault((candidate.corpus, candidate.path, candidate.line, candidate.role), candidate)
+    # EVOLVE-BLOCK-START
     scored = []
     for candidate in unique.values():
         snapshot = snapshots[candidate.corpus]
@@ -453,6 +456,7 @@ def collect(request, snapshots, *, index_paths=None, server=None, symbols=(), ph
         score = weight + 2 * coverage + named
         scored.append(((-score, candidate.corpus, candidate.path, candidate.line, candidate.role), candidate))
     return [candidate for _, candidate in sorted(scored, key=lambda pair: pair[0])]
+    # EVOLVE-BLOCK-END
 
 
 def window(line, terms, span=180):
@@ -483,6 +487,7 @@ def render(snapshots, candidates, budget, count_tokens, ambiguity=(), terms=()):
     if count_tokens(text()) > budget:
         raise ValueError("Budget too small for the provenance header")
 
+    # EVOLVE-BLOCK-START
     def pack(per_file, lexical_cap=None, allow_excluded=False):
         """First pass spreads across files; the second fills what is left."""
         nonlocal truncated
@@ -542,6 +547,7 @@ def render(snapshots, candidates, budget, count_tokens, ambiguity=(), terms=()):
     pack(2, lexical_cap=6)
     pack(4)
     pack(None)
+    # EVOLVE-BLOCK-END
 
     return text(), used, truncated
 
