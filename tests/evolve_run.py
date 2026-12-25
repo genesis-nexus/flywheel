@@ -15,7 +15,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evolve.run as wiring
 from evolve.engine import Engine, Outcome, Proposal
-from evolve.evaluator import Evaluation, InstrumentError, integrity
+from evolve.evaluator import Evaluation, EvaluationError, InstrumentError, integrity
 from evolve.log import Job, read_jobs
 from evolve.proposer import ProposalError, Proposer
 from evolve.spec import Evaluator, Gate, Spec, SpecError
@@ -36,6 +36,7 @@ class RunTests(unittest.TestCase):
         self.seats = self.replace_component("Seats")
         self.proposer = self.replace_component("Proposer")
         self.engine = self.replace_component("Engine")
+        self.in_image = self.replace_component("_in_image")
 
     def replace_component(self, name):
         replacement = patch.object(wiring, name, autospec=True)
@@ -79,7 +80,9 @@ class RunTests(unittest.TestCase):
             run_evaluation = kwargs["evaluate"]
             with patch.object(wiring, "evaluate", return_value=Evaluation(35, [35], "utf8_bytes", [], 0)) as evaluate:
                 self.assertIs(run_evaluation(spec, self.program, workdir=self.workdir), evaluate.return_value)
-                evaluate.assert_called_once_with(spec, self.program, workdir=self.workdir)
+                evaluate.assert_called_once_with(
+                    spec, self.program, workdir=self.workdir, runner=self.in_image.return_value,
+                )
             self.assertIs(kwargs["propose"], self.proposer.return_value.propose)
             self.seats.assert_called_with(["coder1", "coder2"], "test-model", lease=kwargs["job"].id)
             kwargs["job"].finish("budget")
@@ -126,6 +129,16 @@ class RunTests(unittest.TestCase):
             self.run_with_seed([35, 33, 35])
         row, = read_jobs(self.log_path)
         self.assertEqual(row["stop_reason"], "error")
+        self.proposer.return_value.propose.assert_not_called()
+
+    def test_failed_seed_stops_before_proposing(self):
+        self.engine.side_effect = Engine
+        git = subprocess.CompletedProcess(["git", "show"], 0, stdout=b"# EVOLVE-BLOCK-START\n# EVOLVE-BLOCK-END\n")
+        with patch("evolve.engine.subprocess.run", return_value=git), patch.object(
+            wiring, "evaluate", side_effect=EvaluationError("evaluator exited with status 2"),
+        ), self.assertRaisesRegex(ProposalError, "Seed could not be scored: evaluator exited with status 2"):
+            self.run_job(replace(self.spec(), budget={"candidates": 3}))
+        self.assertEqual(read_jobs(self.log_path)[0]["stop_reason"], "error")
         self.proposer.return_value.propose.assert_not_called()
 
     def test_missing_openevolve_reports_install_command(self):
@@ -237,6 +250,41 @@ class RunTests(unittest.TestCase):
                     if time.monotonic() >= deadline:
                         self.fail("gate descendant still holds its lock")
                     time.sleep(0.01)
+
+
+class InImageTests(unittest.TestCase):
+    image = "evaluator:tag@sha256:" + "b" * 64
+    command = ["python3", "/opt/score.py", "--program", "/work/p.py", "--out", "/work/out"]
+
+    def make(self, *codes):
+        found = [subprocess.CompletedProcess([], code) for code in codes]
+        with patch.object(wiring.subprocess, "run", side_effect=found):
+            return wiring._in_image(self.image)
+
+    def test_runs_the_command_in_an_isolated_container(self):
+        runner = self.make(1, 0)  # Only the bare image ID resolves, as for a local build.
+        with patch.object(wiring, "_run") as run:
+            runner(self.command, cwd="/work", env={}, timeout=9)
+        wrapped, = run.call_args.args
+        image = wrapped.index("sha256:" + "b" * 64)
+        self.assertEqual(wrapped[image + 1:], ["python3", "/opt/score.py", "--program", "/candidate/program.py",
+                                               "--out", "/out"])
+        for option in ("--network=none", "--read-only", "--cap-drop=ALL", "--pull=never", "--memory=1g"):
+            self.assertIn(option, wrapped[:image])
+        self.assertIn("/work/p.py:/candidate/program.py:ro", wrapped)
+        self.assertEqual(run.call_args.kwargs["timeout"], 9)
+
+    def test_missing_image_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "not on this machine"):
+            self.make(1, 1)
+
+    def test_timeout_kills_the_container(self):
+        runner = self.make(0)
+        with patch.object(wiring, "_run", side_effect=subprocess.TimeoutExpired("docker", 9)), patch.object(
+            wiring.subprocess, "run",
+        ) as kill, self.assertRaises(subprocess.TimeoutExpired):
+            runner(self.command, cwd="/work", env={}, timeout=9)
+        self.assertEqual(kill.call_args.args[0][:2], ["docker", "kill"])
 
 
 if __name__ == "__main__":

@@ -5,7 +5,9 @@ from collections import deque
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -84,7 +86,7 @@ class WorldMarketTests(unittest.TestCase):
         snapshot["history"][0]["memo"] = "rewritten"
         self.assertEqual(firm["history"], [original])
 
-    def test_05_region_wraps_only_decide_body_and_import_is_pinned(self):
+    def test_05_region_wraps_only_decide_body(self):
         source = POLICY_PATH.read_text(encoding="utf-8")
         spans = _region_spans(source.splitlines())
         self.assertEqual(len(spans), 1)
@@ -98,8 +100,6 @@ class WorldMarketTests(unittest.TestCase):
         world_source = WORLD_PATH.read_text(encoding="utf-8")
         self.assertNotIn(BLOCK_START, world_source)
         self.assertNotIn(BLOCK_END, world_source)
-        self.assertIs(world_policy.world, world)
-        self.assertEqual(Path(world_policy.world.__file__).resolve(), WORLD_PATH)
 
     def test_06_seed_policy_matches_rules(self):
         v = {
@@ -120,6 +120,30 @@ class WorldMarketTests(unittest.TestCase):
             "rivals": [{"firm": 1, "price": 1.0, "reputation": 1.05}],
         }
         self.assertEqual(world_policy.decide(v), world.rules(v))
+
+    def test_07_seed_policy_reproduces_full_runs(self):
+        for seed in (1, 2, 3):
+            self.assertEqual(json.dumps(world.run(seed, decide=world_policy.decide), sort_keys=True),
+                             json.dumps(world.run(seed), sort_keys=True))
+
+    def test_08_shipped_gate_blocks_policies_that_could_reach_the_scorer(self):
+        spec = json.loads((ROOT / "evolve/specs/world.json").read_text(encoding="utf-8"))
+        policy = (ROOT / spec["program"]).read_text(encoding="utf-8")
+
+        def passes(extra):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / spec["program"]
+                path.parent.mkdir(parents=True)
+                path.write_text(policy + extra, encoding="utf-8")
+                return subprocess.run(
+                    [sys.executable, *spec["gate"]["command"][1:]], cwd=directory, capture_output=True,
+                ).returncode == 0
+
+        for extra in ("", "\nimport math\nROOT = math.sqrt(2)\n", "\nZEROS = [0 for _ in range(3)]\n"):
+            self.assertTrue(passes(extra), extra)
+        for extra in ("import os", "import world", "import math, os", "from random import _os", "from . import x",
+                      "().__class__", "__import__('os')", "open('/out/score.json')", "getattr(1, 'real')"):
+            self.assertFalse(passes(f"\n{extra}\n"), extra)
 
 
 if __name__ == "__main__":

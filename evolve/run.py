@@ -6,10 +6,11 @@ import re
 import signal
 import subprocess
 import tempfile
+import uuid
 
 from . import log
 from .engine import Engine, Outcome
-from .evaluator import InstrumentError, evaluate, integrity
+from .evaluator import EvaluationError, InstrumentError, _run, evaluate, integrity
 from .proposer import ProposalError, Proposer, Seats
 from .spec import Spec, SpecError
 
@@ -20,6 +21,48 @@ _SEED_SPREAD_LIMIT = 2.0
 
 class _UnstableSeed(Exception):
     """Abort the job rather than letting the engine classify this as unit drift."""
+
+
+class _FailedSeed(Exception):
+    """Abort the job: with no seed score, every later candidate would spend a model call for nothing."""
+
+
+def _in_image(image: str, engine: str = "docker"):
+    """Return an evaluator runner that executes the spec's command inside its pinned image.
+
+    Candidate code never runs on the host. The container has no network and sees only the
+    candidate (read-only) and an empty output directory.
+    """
+    client = {**os.environ, "LANG": "C.UTF-8"}  # The engine client is trusted; its container gets none of this.
+    digest = image.rpartition("@")[2]
+    # A locally built image may only be addressable by its bare ID.
+    for reference in (image, digest):
+        if subprocess.run([engine, "image", "inspect", reference], env=client, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+            break
+    else:
+        raise ValueError(f"Evaluator image {image} is not on this machine; build it and pin its image ID.")
+
+    def runner(command, *, cwd, env, timeout):
+        *inner, _, program, _, out = command  # evaluate() appends --program PATH --out PATH
+        name = f"flywheel-evolve-{uuid.uuid4().hex}"
+        wrapped = [
+            engine, "run", "--rm", "--init", "--pull=never", "--name", name, "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=1g", "--cpus=1",
+            "--tmpfs", "/tmp:rw,size=512m,mode=1777", "--user", f"{os.getuid()}:{os.getgid()}",
+            "--env", "HOME=/tmp", "--env", "LANG=C.UTF-8",
+            "--volume", f"{program}:/candidate/program.py:ro", "--volume", f"{out}:/out", reference,
+            *inner, "--program", "/candidate/program.py", "--out", "/out",
+        ]
+        try:
+            return _run(wrapped, cwd=cwd, env=client, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            # Killing the client does not stop the container.
+            subprocess.run([engine, "kill", name], env=client, stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            raise
+
+    return runner
 
 
 def _gate_failure(message: str, output: bytes = b"") -> str:
@@ -76,7 +119,12 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
     def checked_evaluate(spec, program_path, *, workdir):
         nonlocal first_evaluation
         is_seed, first_evaluation = first_evaluation, False
-        result = evaluate(spec, program_path, workdir=workdir)
+        try:
+            result = evaluate(spec, program_path, workdir=workdir, runner=in_image)
+        except EvaluationError as error:
+            if is_seed and not isinstance(error, InstrumentError):
+                raise _FailedSeed(f"Seed could not be scored: {error}") from error
+            raise
         if is_seed:
             scores = result.scores
             spread = max(scores) - min(scores)
@@ -85,6 +133,7 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
                 raise _UnstableSeed(f"Unstable seed: repeat scores {scores}; spread {spread:g} >= {_SEED_SPREAD_LIMIT:g}")
         return result
 
+    in_image = _in_image(spec.evaluator.image, profile.get("container_engine", "docker"))
     log_path = Path(log_path)
     job = log.open_job(log_path, spec, evaluator_digest=integrity(spec))
     try:
@@ -99,6 +148,8 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
                 spec, base=base, job=job, evaluate=checked_evaluate, propose=proposer.propose,
                 gate=gate, paused=paused,
             ).run()
+        except _FailedSeed as error:
+            raise ProposalError(str(error)) from None
         except _UnstableSeed as error:
             # InstrumentError inside the engine means unit drift. Let it finish
             # the job with error before reporting the unstable instrument.
