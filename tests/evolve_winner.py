@@ -187,7 +187,9 @@ class WinnerTests(unittest.TestCase):
 
     def confirmed(self, outcome, *, score=12.5):
         """Hand off a winner that lost a case the code-context rules know nothing about."""
-        self.spec = replace(self.spec, confirm=Confirm(["score", "--confirm"], 60))
+        self.spec = replace(self.spec, confirm=Confirm(["score", "--confirm"]))
+        self.job = log.open_job(self.log_path, self.spec, evaluator_digest="b" * 64)
+        self.addCleanup(self.job.close)
         self.candidate(SEED, 0.0, found={"seed-1": 2700, "seed-2": 2600})
         self.candidate(WINNER, score, parent=1, found={"seed-1": 2300, "seed-2": 3025})
 
@@ -197,7 +199,8 @@ class WinnerTests(unittest.TestCase):
             self.assertIs(runner, in_image.return_value)
             if isinstance(outcome, Exception):
                 raise outcome
-            return Evaluation(outcome, [outcome], "utf8_bytes", [{"id": "seed-49", "found": 7, "tokens": 0}], 0)
+            rows = [{"id": "seed-49", "found": 7, "tokens": 0}]
+            return Evaluation(outcome, [outcome], "utf8_bytes", rows, 0, passed=outcome >= 60)
 
         with patch.object(winner, "_in_image") as in_image, patch.object(winner, "evaluate", side_effect=evaluate):
             result = self.hand_off()
@@ -208,11 +211,11 @@ class WinnerTests(unittest.TestCase):
         self.assertTrue(result.ok, result.reason)
         self.assertEqual(scores["case_deltas"]["seed-1"]["delta"], -400)
         self.assertEqual(scores["confirmation"], {
-            "score": 60, "minimum": 60, "cases": [{"id": "seed-49", "found": 7, "tokens": 0}],
+            "score": 60, "passed": True, "cases": [{"id": "seed-49", "found": 7, "tokens": 0}],
         })
 
     def test_unconfirmed_winner_gets_no_patch(self):
-        for outcome, reason in ((59, "Confirmation scored 59; the spec needs 60"),
+        for outcome, reason in ((59, "failed its confirmation with a score of 59"),
                                 (EvaluationError("evaluator exited with status 2"), "Could not confirm the winner")):
             with self.subTest(outcome=outcome):
                 self.setUp()
@@ -227,6 +230,21 @@ class WinnerTests(unittest.TestCase):
         result, scores = self.confirmed(96, score=0.0)
         self.assertFalse(result.ok)
         self.assertNotIn("confirmation", scores)
+
+    def test_a_spec_changed_after_the_search_is_refused(self):
+        self.scored_winner()
+        self.job.finish("budget")
+        for changed in (
+            replace(self.spec, confirm=Confirm(["true"])),
+            replace(self.spec, evaluator=replace(self.spec.evaluator, command=["other"])),
+            replace(self.spec, program="notes.py"),
+        ):
+            with patch.object(winner, "_reconstruct_patch") as reconstruct:
+                result = winner.hand_off(
+                    changed, base=self.base, job=self.job, profile=self.profile, out_dir=self.out,
+                )
+            reconstruct.assert_not_called()
+            self.assertIn("does not match the spec logged for this job", result.reason)
 
     def test_different_case_ids_are_refused(self):
         self.scored_winner(found={"c25": 2, "c04": 4, "c03": 1})

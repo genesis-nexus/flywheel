@@ -54,6 +54,15 @@ class EvaluatorTests(unittest.TestCase):
             Gate(["check"], True), "maximize", {"candidates": 1},
         )
 
+    def test_passed_is_reported_only_when_the_score_says_true(self):
+        for field, expected in (("'passed': True", True), ("'passed': False", False), ("'passed': 1", False), ("", False)):
+            spec = self.spec(f"""
+                score_file.write_text(json.dumps({{
+                    'unit': 'o200k_base_tokens', 'combined_score': 96, 'cases': [], {field}
+                }}))
+            """)
+            self.assertIs(evaluate(spec, self.program, workdir=self.root).passed, expected, field)
+
     def test_repeats_keep_order_and_median_rows(self):
         spec = self.spec("""
             assert args.program.read_text() == '# candidate\\n'

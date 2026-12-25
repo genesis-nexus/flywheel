@@ -68,12 +68,11 @@ class SpecTests(unittest.TestCase):
 
     def test_optional_confirmation(self):
         data = valid_spec()
-        data["confirm"] = {"command": ["score", "--confirm"], "minimum": 60}
+        data["confirm"] = {"command": ["score", "--confirm"]}
         self.path.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(load(self.path).as_dict(), data)
-        for bad, field in ((None, "confirm"), ({"minimum": 60}, "confirm.command"),
-                           ({"command": ["score"]}, "confirm.minimum"),
-                           ({"command": ["score"], "minimum": 0}, "confirm.minimum")):
+        for bad, field in ((None, "confirm"), ({}, "confirm.command"), ({"command": []}, "confirm.command"),
+                           ({"command": ["score"], "minimum": 60}, "confirm must contain only command")):
             data["confirm"] = bad
             self.path.write_text(json.dumps(data), encoding="utf-8")
             self.assert_refusal(self.cli(self.path), field)

@@ -29,10 +29,9 @@ class Gate:
 
 @dataclass(frozen=True)
 class Confirm:
-    """A final score on fresh cases that a winner must reach before hand-off."""
+    """A final check on fresh cases. The command owns the pass rule and reports it in score.json."""
 
     command: list[str]
-    minimum: int
 
 
 @dataclass(frozen=True)
@@ -140,8 +139,9 @@ def load(path: str | Path) -> Spec:
     confirm = None
     if "confirm" in data:
         fields = _object(data["confirm"], "confirm")
-        confirm = Confirm(_command(fields.get("command"), "confirm.command"),
-                          _bounded_int(fields.get("minimum"), "confirm.minimum", 1000000))
+        confirm = Confirm(_command(fields.get("command"), "confirm.command"))
+        if len(fields) != 1:
+            raise SpecError("confirm must contain only command; the command decides what passes")
 
     budget = _object(data.get("budget"), "budget")
     limits = {

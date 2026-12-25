@@ -164,9 +164,9 @@ def _confirm(spec, program, profile, scores):
             result = evaluate(confirming, program, workdir=workdir, runner=runner)
     except (EvaluationError, OSError, ValueError) as exc:
         raise _Refused(f"Could not confirm the winner: {exc}") from exc
-    scores["confirmation"] = {"score": result.combined_score, "minimum": spec.confirm.minimum, "cases": result.cases}
-    if result.combined_score < spec.confirm.minimum:
-        raise _Refused(f"Confirmation scored {result.combined_score:g}; the spec needs {spec.confirm.minimum}.")
+    scores["confirmation"] = {"score": result.combined_score, "passed": result.passed, "cases": result.cases}
+    if not result.passed:
+        raise _Refused(f"The winner failed its confirmation with a score of {result.combined_score:g}.")
 
 
 def _compare_with_seed(row, scores, confirm=None):
@@ -228,8 +228,9 @@ def hand_off(spec: Spec, *, base, job: Job, profile, out_dir) -> HandOff:
     try:
         if row is None:
             raise _Refused("No accepted winner to hand off.")
-        if any(job_row[field] != getattr(spec, field) for field in ("repository", "base_revision", "program")):
-            raise _Refused("The supplied spec does not match the logged repository, revision and program.")
+        # Compare the whole spec, so no rule can change between the search and the hand-off.
+        if json.loads(job_row["spec_json"]) != spec.as_dict():
+            raise _Refused("The supplied spec does not match the spec logged for this job.")
         _compare_with_seed(row, scores, spec.confirm)
         brief = _brief(spec)
         with tempfile.TemporaryDirectory(prefix="evolve-winner-") as temporary:
