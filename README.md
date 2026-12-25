@@ -163,7 +163,7 @@ The repository uses its own loop for small, well-scoped changes to Flywheel itse
 | Configure a coding worker or GitHub draft publisher | [Coding profile reference](docs/Coding-Profile.md) |
 | Track work from Jira, GitHub or uploaded files by workflow or repository | [Work intake board and sources](docs/Work-Intake-Setup.md) |
 | Run or pause Flywheel's own self-build loop | [Self-build guide](docs/Self-Build.md) |
-| Run a budgeted search over a marked program block | [Evolve job guide](docs/Evolve.md) |
+| Run a budgeted search over a program's marked regions | [Evolve job guide](docs/Evolve.md) |
 | Take a corporate Jira defect through to a reviewed change | [Corporate pilot](examples/corporate-build/README.md) |
 | Configure federated sign-in, repository policy and independent approvals for Hermes | [Private organization setup](docs/Integrations.md#corporate-pilot-on-a-private-worker) |
 | Reuse reviewer feedback in later runs | [Workflow memory](docs/Workflow-Memory.md) |
