@@ -127,6 +127,22 @@ test('ChatGPT replays Hermes instructions, function calls, and tool results usin
   await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
 });
 
+test('ChatGPT stream failures carry HTTP statuses only for known plan-limit codes', async () => {
+  const fail = event => completed([Buffer.from('data: ' + JSON.stringify(event) + '\n\n')]);
+  const failed = code => ({type:'response.failed', response:{error:{code}}});
+  await assert.rejects(fail(failed('subscription_sharing_usage_limit_exceeded')), {status:429});
+  await assert.rejects(fail(failed('subscription_sharing_usage_unavailable')), {status:503});
+  await assert.rejects(fail(failed('subscription_sharing_user_unavailable')), {status:503});
+  await assert.rejects(fail(failed('unknown_failure')), err => {
+    assert.equal(err.message, 'Inference failed');
+    assert.equal('status' in err, false);
+    return true;
+  });
+  await assert.rejects(fail({type:'response.incomplete', error:{code:'subscription_sharing_usage_unavailable'}}),
+    {status:503});
+  await assert.rejects(fail({type:'error', code:'subscription_sharing_usage_limit_exceeded'}), {status:429});
+});
+
 test('ChatGPT probes only response header names and can be disabled', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-header-names-'));
   const file = path.join(dir, 'header-names.json');
