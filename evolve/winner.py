@@ -13,7 +13,6 @@ from benchmarks.code_context.cases import by_id as benchmark_case
 from runner.checks import rubric
 from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
-from .engine import _split_program
 from .log import Job
 from .spec import Spec
 
@@ -48,19 +47,13 @@ def _git(repo, *args, env, stdout=subprocess.PIPE, **kwargs):
                           check=True, timeout=60, **kwargs).stdout
 
 
-def _program_bytes(row, work, tree, program, env):
-    if "patch" in row:
-        return row["patch"].encode("utf-8")
-    # The current log stores only the block and digest. Replay the engine's splice.
-    seed = _git(work, "show", f"{tree}:{program}", env=env)
-    prefix, _, suffix = _split_program(seed.decode("utf-8"))
-    text = (prefix + row["block_after"] + suffix).encode("utf-8")
-    if sha256(text).hexdigest() != row["patch_hash"]:
-        raise _Refused("Cannot recover the exact scored program from the winner row.")
-    return text
-
-
 def _reconstruct_patch(spec, base, row, root, pack):
+    program = row.get("patch")
+    if not isinstance(program, str) or not program:
+        raise _Refused(f"Winner row {row['ordinal']} lacks a usable 'patch' column.")
+    text = program.encode("utf-8")
+    if sha256(text).hexdigest() != row.get("patch_hash"):
+        raise _Refused(f"Winner row {row['ordinal']} has a 'patch' that does not match its patch_hash.")
     # Pin both source and destination independently of the caller's Git environment.
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1",
@@ -83,7 +76,6 @@ def _reconstruct_patch(spec, base, row, root, pack):
     if (relative.is_absolute() or ".." in relative.parts or ".git" in relative.parts
             or target.resolve() != target or not target.is_file()):
         raise _Refused("The program must be a regular file in the pinned tree.")
-    text = _program_bytes(row, work, tree, spec.program, env)
     target.write_bytes(text)
     _git(work, "add", "-A", env=env)
     if _git(work, "show", f":{relative.as_posix()}", env=env) != text:

@@ -11,13 +11,17 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from evolve import log, winner
+from evolve.engine import editable
 from evolve.spec import Evaluator, Gate, Spec
 from runner.checks import rubric
 from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
 
-SEED = "# prefix\n# EVOLVE-BLOCK-START\nvalue = 'seed'\n# EVOLVE-BLOCK-END\n# suffix\n"
-WINNER = SEED.replace("'seed'", "'café'")
+SEED = (
+    "# prefix\n# EVOLVE-BLOCK-START\nvalue = 'seed'\n# EVOLVE-BLOCK-END\n"
+    "# gap\n# EVOLVE-BLOCK-START\nother = 0\n# EVOLVE-BLOCK-END\n# suffix\n"
+)
+WINNER = SEED.replace("'seed'", "'café'").replace("other = 0", "other = 1")
 PROGRAM = "src/my program.py"
 
 
@@ -44,6 +48,17 @@ class WinnerTests(unittest.TestCase):
         self.log_path = self.root / "jobs.sqlite"
         self.job = log.open_job(self.log_path, self.spec, evaluator_digest="b" * 64)
         self.addCleanup(self.job.close)
+        # This checkout's log keeps only patch_hash. Supply the full text at the row boundary.
+        self.programs = {}
+        best = self.job.best
+
+        def best_with_patch():
+            row = best()
+            return dict(row, patch=self.programs[row["ordinal"]]) if row is not None else None
+
+        best_stub = patch.object(self.job, "best", side_effect=best_with_patch)
+        best_stub.start()
+        self.addCleanup(best_stub.stop)
         self.profile = {"container_engine": "podman", "verifier_image": "local-verifier:fixed",
                         "verification": "custom", "check": "/opt/checks/self-build-check.py"}
         self.verify_args = ["-c", VERIFY, "verify", self.tree, self.profile["check"]]
@@ -89,10 +104,12 @@ class WinnerTests(unittest.TestCase):
         return subprocess.CompletedProcess(command, self.verify_status)
 
     def candidate(self, program, score, parent=None, status="accepted", *, found=None):
-        return self.job.candidate(parent=parent, status=status, score=score, patch=program,
-                                  block_before="", block_after=program.splitlines(keepends=True)[2],
-                                  cases=[{"id": case_id, "found": count, "tokens": 100}
-                                         for case_id, count in (found or {}).items()])
+        ordinal = self.job.candidate(parent=parent, status=status, score=score, patch=program,
+                                     block_before="", block_after=editable(program),
+                                     cases=[{"id": case_id, "found": count, "tokens": 100}
+                                            for case_id, count in (found or {}).items()])
+        self.programs[ordinal] = program
+        return ordinal
 
     def scored_winner(self, program=WINNER, *, found=None):
         # c25 has five labels, c04 has four, and c01 has two.
@@ -106,7 +123,8 @@ class WinnerTests(unittest.TestCase):
         return winner.hand_off(self.spec, base=self.base, job=self.job, profile=self.profile, out_dir=self.out)
 
     def test_best_row_becomes_applicable_patch_against_pinned_tree(self):
-        self.assertEqual(self.scored_winner(), 2)
+        program = WINNER.rstrip("\n")
+        self.assertEqual(self.scored_winner(program), 2)
         self.candidate(SEED.replace("seed", "failed"), 12, parent=2, status="gate_failed")
         self.candidate(SEED.replace("seed", "worse"), 0, parent=2)
         self.assertEqual(self.job.best()["ordinal"], 2)
@@ -117,9 +135,13 @@ class WinnerTests(unittest.TestCase):
         self.commit("move head")
         (self.base / "notes.txt").write_bytes(b"dirty worktree\n")
 
+        # The patch, not the editable summary, is authoritative.
+        row = dict(self.job.best(), block_after=editable(SEED))
         # Neither the source nor the reconstruction should inherit Git's index or repo overrides.
-        with patch.dict(os.environ, GIT_DIR=str(self.root / "missing.git"),
-                        GIT_INDEX_FILE=str(self.root / "foreign.index")):
+        with patch.object(self.job, "best", return_value=row), patch.dict(
+            os.environ, GIT_DIR=str(self.root / "missing.git"),
+            GIT_INDEX_FILE=str(self.root / "foreign.index"),
+        ):
             result = self.hand_off()
         self.assertTrue(result.ok, result.reason)
         self.assertEqual(result.verifier_exit, 0)
@@ -128,7 +150,7 @@ class WinnerTests(unittest.TestCase):
         self.git("apply", "--check", str(result.patch_path), repo=clean)
         self.git("apply", str(result.patch_path), repo=clean)
         self.assertEqual(self.git("diff", "--name-only", repo=clean).decode().splitlines(), [PROGRAM])
-        self.assertEqual((clean / PROGRAM).read_bytes(), WINNER.encode())
+        self.assertEqual((clean / PROGRAM).read_bytes(), program.encode())
         scores = json.loads(result.scores_path.read_bytes())
         self.assertEqual(scores["job"], log.read_jobs(self.log_path)[0])
         self.assertEqual(scores["candidates"], self.job.rows())
@@ -207,14 +229,15 @@ class WinnerTests(unittest.TestCase):
         self.assertIn("'check'", result.reason)
         self.assertEqual(self.calls, [])
 
-    def test_explicit_patch_column_supplies_exact_program(self):
-        self.scored_winner()
-        row = dict(self.job.best(), patch=WINNER.rstrip("\n"))
-        with patch.object(self.job, "best", return_value=row):
-            result = self.hand_off()
-        self.assertTrue(result.ok, result.reason)
-        self.git("apply", str(result.patch_path))
-        self.assertEqual((self.base / PROGRAM).read_bytes(), row["patch"].encode())
+    def test_refuses_patch_that_does_not_match_the_scored_program(self):
+        ordinal = self.scored_winner()
+        self.programs[ordinal] = WINNER.rstrip("\n")
+        result = self.hand_off()
+        self.assertFalse(result.ok)
+        self.assertIn(f"Winner row {ordinal}", result.reason)
+        self.assertIn("patch_hash", result.reason)
+        self.assertIsNone(result.patch_path)
+        self.assertEqual(self.calls, [])
 
     def test_refuses_oversized_patch_with_measured_size(self):
         self.scored_winner(SEED.replace("seed", "x" * 30_000))
@@ -266,13 +289,16 @@ class WinnerTests(unittest.TestCase):
         self.assertEqual(result.reason, 'Outside Files in scope: "notes.txt".')
         self.assertFalse(json.loads(result.scores_path.read_bytes())["rubric"]["passed"])
 
-    def test_legacy_row_must_recover_the_scored_bytes(self):
-        self.scored_winner()
-        row = dict(self.job.best(), block_after="value = 'unscored'\n")
+    def test_refuses_a_winner_row_without_patch(self):
+        ordinal = self.scored_winner()
+        row = self.job.rows()[-1]
+        self.assertNotIn("patch", row)
         with patch.object(self.job, "best", return_value=row):
             result = self.hand_off()
         self.assertFalse(result.ok)
-        self.assertIn("exact scored program", result.reason)
+        self.assertIn(f"Winner row {ordinal}", result.reason)
+        self.assertIn("'patch' column", result.reason)
+        self.assertIsNone(result.patch_path)
         self.assertEqual(self.calls, [])
 
 
