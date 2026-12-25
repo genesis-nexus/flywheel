@@ -232,7 +232,24 @@ function responsesInput(body) {
   // request is built exactly as before, with no field added, so existing callers behave as they do today.
   const effort = reasoningEffort(body);
   if (effort) request.reasoning = {effort};
+  // A caller that asks for a JSON schema gets it forwarded the same way, whether or not the request carries
+  // tools: the endpoint accepts a reasoning effort, a schema and tools together, which is what a coding
+  // client sends. Anything without a schema object is treated as unset rather than forwarded.
+  const format = responseFormat(body);
+  if (format) request.text = {format};
   return request;
+}
+
+// The chat-completions response_format, normalised for the responses endpoint. The schema is required; the
+// name and strict flag are forwarded only when the caller states them.
+function responseFormat(body) {
+  const wanted = body?.response_format?.json_schema;
+  if (!wanted || typeof wanted !== 'object') return null;
+  if (!wanted.schema || typeof wanted.schema !== 'object' || Array.isArray(wanted.schema)) return null;
+  const format = {type:'json_schema', schema:wanted.schema};
+  if (typeof wanted.name === 'string' && wanted.name.trim()) format.name = wanted.name.trim();
+  if (wanted.strict === true) format.strict = true;
+  return format;
 }
 
 // The chat-completions field a client sends, normalised for the responses endpoint. Absent, empty or
@@ -368,5 +385,5 @@ async function connect(ctx, openBrowser) {
     return completed(res.body);
   }, refresh};
 }
-module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope,
+module.exports = {connect, identity, responsesInput, responseFormat, completed, credential, grant, request, issuer, resource, usageScope,
   desktopProbeDir, probeEnabled, recordNames};

@@ -30,6 +30,24 @@ test('a reasoning effort is forwarded only when the request asks for one', () =>
   }
 });
 
+test('a JSON schema is forwarded whether or not the request carries tools', () => {
+  const schema = {type:'object',properties:{a:{type:'string'}},required:['a'],additionalProperties:false};
+  const messages = [{role:'user',content:'hi'}];
+  assert.equal('text' in responsesInput({model:'fixture',messages}), false);
+
+  for (const tools of [undefined,[tool]]) {
+    const asked = responsesInput({model:'fixture',messages,tools,
+      response_format:{type:'json_schema',json_schema:{name:'answer',strict:true,schema}}});
+    assert.deepEqual(asked.text, {format:{type:'json_schema',schema,name:'answer',strict:true}});
+  }
+
+  for (const value of [undefined,null,{}, {type:'json_schema'}, {json_schema:{name:'x'}},
+    {json_schema:{name:'x',schema:'not-an-object'}}, {json_schema:{name:'x',schema:[]}}]) {
+    const asked = responsesInput({model:'fixture',messages,response_format:value});
+    assert.equal('text' in asked, false, 'text forwarded for ' + JSON.stringify(value));
+  }
+});
+
 test('CLI model selection accepts bare Copilot IDs with optional provider metadata', async () => {
   const {selectModel} = await import('../desktop/copilot-cli/models.mjs');
   const catalog = [
