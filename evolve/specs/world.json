@@ -20,6 +20,14 @@
     ],
     "required": true
   },
+  "confirm": {
+    "command": [
+      "python3",
+      "/opt/evolve/score_world.py",
+      "--confirm"
+    ],
+    "minimum": 60
+  },
   "direction": "maximize",
   "budget": {
     "candidates": 40,

@@ -8,11 +8,13 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from dataclasses import replace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from evolve import log, winner
 from evolve.engine import editable
-from evolve.spec import Evaluator, Gate, Spec
+from evolve.evaluator import Evaluation, EvaluationError
+from evolve.spec import Confirm, Evaluator, Gate, Spec
 from runner.checks import rubric
 from runner.hermes_coding import VERIFY, VERIFY_PATCH
 
@@ -182,6 +184,49 @@ class WinnerTests(unittest.TestCase):
         self.assertIn("margin +2", result.reason)
         self.assertIn("noise floor", result.reason)
         self.assertEqual(deltas["c25"]["delta"], -1)
+
+    def confirmed(self, outcome, *, score=12.5):
+        """Hand off a winner that lost a case the code-context rules know nothing about."""
+        self.spec = replace(self.spec, confirm=Confirm(["score", "--confirm"], 60))
+        self.candidate(SEED, 0.0, found={"seed-1": 2700, "seed-2": 2600})
+        self.candidate(WINNER, score, parent=1, found={"seed-1": 2300, "seed-2": 3025})
+
+        def evaluate(spec, program, *, workdir, runner):
+            self.assertEqual((spec.evaluator.command, spec.evaluator.repeats), (["score", "--confirm"], 1))
+            self.assertEqual(Path(program).read_bytes(), WINNER.encode())
+            self.assertIs(runner, in_image.return_value)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return Evaluation(outcome, [outcome], "utf8_bytes", [{"id": "seed-49", "found": 7, "tokens": 0}], 0)
+
+        with patch.object(winner, "_in_image") as in_image, patch.object(winner, "evaluate", side_effect=evaluate):
+            result = self.hand_off()
+        return result, json.loads(result.scores_path.read_bytes())
+
+    def test_confirmation_replaces_the_code_context_rules(self):
+        result, scores = self.confirmed(60)
+        self.assertTrue(result.ok, result.reason)
+        self.assertEqual(scores["case_deltas"]["seed-1"]["delta"], -400)
+        self.assertEqual(scores["confirmation"], {
+            "score": 60, "minimum": 60, "cases": [{"id": "seed-49", "found": 7, "tokens": 0}],
+        })
+
+    def test_unconfirmed_winner_gets_no_patch(self):
+        for outcome, reason in ((59, "Confirmation scored 59; the spec needs 60"),
+                                (EvaluationError("evaluator exited with status 2"), "Could not confirm the winner")):
+            with self.subTest(outcome=outcome):
+                self.setUp()
+                result, _ = self.confirmed(outcome)
+                self.assertFalse(result.ok)
+                self.assertIn(reason, result.reason)
+                self.assertIsNone(result.patch_path)
+                self.assertFalse((self.out / "winner.patch").exists())
+                self.assertEqual(self.calls, [])
+
+    def test_confirmation_needs_a_gain_over_the_seed(self):
+        result, scores = self.confirmed(96, score=0.0)
+        self.assertFalse(result.ok)
+        self.assertNotIn("confirmation", scores)
 
     def test_different_case_ids_are_refused(self):
         self.scored_winner(found={"c25": 2, "c04": 4, "c03": 1})

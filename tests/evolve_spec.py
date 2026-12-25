@@ -66,6 +66,18 @@ class SpecTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout), data)
 
+    def test_optional_confirmation(self):
+        data = valid_spec()
+        data["confirm"] = {"command": ["score", "--confirm"], "minimum": 60}
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(load(self.path).as_dict(), data)
+        for bad, field in ((None, "confirm"), ({"minimum": 60}, "confirm.command"),
+                           ({"command": ["score"]}, "confirm.minimum"),
+                           ({"command": ["score"], "minimum": 0}, "confirm.minimum")):
+            data["confirm"] = bad
+            self.path.write_text(json.dumps(data), encoding="utf-8")
+            self.assert_refusal(self.cli(self.path), field)
+
     def test_second_unit_and_all_budget_fields(self):
         data = valid_spec()
         data["evaluator"]["unit"] = "o200k_base_tokens"

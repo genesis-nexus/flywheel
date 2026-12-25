@@ -28,6 +28,14 @@ class Gate:
 
 
 @dataclass(frozen=True)
+class Confirm:
+    """A final score on fresh cases that a winner must reach before hand-off."""
+
+    command: list[str]
+    minimum: int
+
+
+@dataclass(frozen=True)
 class Spec:
     repository: str
     base_revision: str
@@ -36,10 +44,14 @@ class Spec:
     gate: Gate
     direction: str
     budget: dict[str, int]
+    confirm: Confirm | None = None
 
     def as_dict(self) -> dict:
         """Return the validated fields in JSON-ready form."""
-        return asdict(self)
+        data = asdict(self)
+        if self.confirm is None:
+            del data["confirm"]
+        return data
 
 
 _BUDGET_LIMITS = {
@@ -125,6 +137,12 @@ def load(path: str | Path) -> Spec:
     if data.get("direction") != "maximize":
         raise SpecError("direction must be maximize")
 
+    confirm = None
+    if "confirm" in data:
+        fields = _object(data["confirm"], "confirm")
+        confirm = Confirm(_command(fields.get("command"), "confirm.command"),
+                          _bounded_int(fields.get("minimum"), "confirm.minimum", 1000000))
+
     budget = _object(data.get("budget"), "budget")
     limits = {
         field: _bounded_int(budget[field], f"budget.{field}", ceiling)
@@ -142,7 +160,7 @@ def load(path: str | Path) -> Spec:
     return Spec(
         repository, base_revision, program,
         Evaluator(image, command, unit, timeout, repeats),
-        Gate(gate_command, True), "maximize", limits,
+        Gate(gate_command, True), "maximize", limits, confirm,
     )
 
 

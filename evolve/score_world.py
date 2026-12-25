@@ -277,18 +277,15 @@ def _run(world, program, targets, seeds, timeout, repeat):
     return passes[0]
 
 
-def _rows(seeds, cash, baseline):
-    return [
-        {"id": f"seed-{seed}", "found": round(got), "tokens": 0}
-        for seed, got, want in zip(seeds, cash, baseline)
-    ]
+def _rows(seeds, values):
+    return [{"id": f"seed-{seed}", "found": round(value), "tokens": 0} for seed, value in zip(seeds, values)]
 
 
 def _search(world, program, targets, timeout, baseline):
     cash = _run(world, program, targets, SEARCH_SEEDS, timeout, 2)
     gains = [got - want for got, want in zip(cash, baseline)]
     combined = sum(gains) / len(gains)
-    return {"unit": UNIT, "combined_score": combined, "cases": _rows(SEARCH_SEEDS, cash, baseline)}
+    return {"unit": UNIT, "combined_score": combined, "cases": _rows(SEARCH_SEEDS, cash)}
 
 
 def _confirm(world, program, targets, timeout):
@@ -299,7 +296,8 @@ def _confirm(world, program, targets, timeout):
         "unit": UNIT,
         "combined_score": wins,
         "passed": wins >= CONFIRM_WINS,
-        "cases": _rows(CONFIRM_SEEDS, cash, baseline),
+        # No seed row exists for these cases, so record the gain rather than the cash.
+        "cases": _rows(CONFIRM_SEEDS, [got - want for got, want in zip(cash, baseline)]),
     }
 
 

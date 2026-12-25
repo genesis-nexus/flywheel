@@ -122,6 +122,7 @@ class WorldScoreTests(unittest.TestCase):
         payload = self.score()
         self.assertEqual(payload["combined_score"], 65)
         self.assertTrue(payload["passed"])
+        self.assertEqual(sum(row["found"] > 0 for row in payload["cases"]), 65)  # rows show which seeds were won
         self.assertIn("65 of 96 wins, pass", out)
 
         code, err, out = self.run_main(wins % 59, "--confirm")
