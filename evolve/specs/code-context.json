@@ -1,0 +1,23 @@
+{
+  "repository": "genesis-nexus/flywheel",
+  "base_revision": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "program": "src/codecontext/generator.py",
+  "evaluator": {
+    "image": "flywheel-evolve-evaluator:<revision>@sha256:<64 hex>",
+    "command": ["python3", "/opt/evolve/score.py", "--budget-scale", "0.5"],
+    "unit": "o200k_base_tokens",
+    "timeout_seconds": 900,
+    "repeats": 3
+  },
+  "gate": {
+    "command": ["python3", "tests/code_context.py"],
+    "required": true
+  },
+  "direction": "maximize",
+  "budget": {
+    "candidates": 40,
+    "wall_clock_minutes": 40,
+    "max_model_calls": 120,
+    "max_total_tokens": 2000000
+  }
+}

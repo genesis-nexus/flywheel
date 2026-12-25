@@ -4,6 +4,7 @@ from dataclasses import replace
 import fcntl
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -13,9 +14,10 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evolve.run as wiring
-from evolve.engine import Outcome
-from evolve.evaluator import evaluate, integrity
+from evolve.engine import Engine, Outcome, Proposal
+from evolve.evaluator import Evaluation, InstrumentError, integrity
 from evolve.log import Job, read_jobs
+from evolve.proposer import ProposalError, Proposer
 from evolve.spec import Evaluator, Gate, Spec, SpecError
 
 
@@ -74,7 +76,10 @@ class RunTests(unittest.TestCase):
         def run():
             kwargs = self.engine.call_args.kwargs
             self.assertIs(kwargs["paused"], paused)
-            self.assertIs(kwargs["evaluate"], evaluate)
+            run_evaluation = kwargs["evaluate"]
+            with patch.object(wiring, "evaluate", return_value=Evaluation(35, [35], "utf8_bytes", [], 0)) as evaluate:
+                self.assertIs(run_evaluation(spec, self.program, workdir=self.workdir), evaluate.return_value)
+                evaluate.assert_called_once_with(spec, self.program, workdir=self.workdir)
             self.assertIs(kwargs["propose"], self.proposer.return_value.propose)
             self.seats.assert_called_with(["coder1", "coder2"], "test-model", lease=kwargs["job"].id)
             kwargs["job"].finish("budget")
@@ -94,6 +99,44 @@ class RunTests(unittest.TestCase):
         for row in jobs:
             self.assertEqual(row["evaluator_digest"], integrity(spec))
             self.assertEqual(row["stop_reason"], "budget")
+
+    def run_with_seed(self, scores):
+        seed = b"# EVOLVE-BLOCK-START\nvalue = 1\n# EVOLVE-BLOCK-END\n"
+        self.engine.side_effect = Engine
+        # An unchanged proposal reaches evaluation without running the gate.
+        self.proposer.return_value.propose.return_value = Proposal(seed.decode(), 1, 1, 1)
+        spec = self.spec()
+        spec = replace(spec, evaluator=replace(spec.evaluator, repeats=3), budget={"candidates": 2})
+        git = subprocess.CompletedProcess(["git", "show"], 0, stdout=seed)
+        with patch("evolve.engine.subprocess.run", return_value=git), patch.object(
+            wiring, "evaluate", side_effect=[
+                Evaluation(35, scores, "utf8_bytes", [], 0),
+                Evaluation(35, [35, 30, 35], "utf8_bytes", [], 0),
+            ],
+        ):
+            return self.run_job(spec)
+
+    def test_stable_seed_runs_and_does_not_check_candidate_spread(self):
+        outcome = self.run_with_seed([35, 34, 35])
+        self.assertEqual((outcome.stop_reason, outcome.candidates), ("budget", 2))
+        self.proposer.return_value.propose.assert_called_once()
+
+    def test_unstable_seed_errors_before_proposing(self):
+        with self.assertRaisesRegex(InstrumentError, r"Unstable seed: repeat scores \[35, 33, 35\]"):
+            self.run_with_seed([35, 33, 35])
+        row, = read_jobs(self.log_path)
+        self.assertEqual(row["stop_reason"], "error")
+        self.proposer.return_value.propose.assert_not_called()
+
+    def test_missing_openevolve_reports_install_command(self):
+        self.proposer.side_effect = Proposer
+        seed = subprocess.CompletedProcess(["git", "show"], 0, stdout=b"# seed\n")
+        with patch("evolve.proposer.subprocess.run", return_value=seed), patch(
+            "evolve.proposer._library", side_effect=ModuleNotFoundError("No module named 'openevolve'"),
+        ), self.assertRaisesRegex(ProposalError, r"pip install -r evolve/requirements\.txt"):
+            self.run_job(self.spec())
+        self.assertEqual(read_jobs(self.log_path)[0]["stop_reason"], "error")
+        self.engine.assert_not_called()
 
     def test_unpinned_image_never_opens_job(self):
         spec = self.spec()

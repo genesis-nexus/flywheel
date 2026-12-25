@@ -9,12 +9,17 @@ import tempfile
 
 from . import log
 from .engine import Engine, Outcome
-from .evaluator import evaluate, integrity
-from .proposer import Proposer, Seats
+from .evaluator import InstrumentError, evaluate, integrity
+from .proposer import ProposalError, Proposer, Seats
 from .spec import Spec, SpecError
 
 
 _OUTPUT_LIMIT = 2000
+_SEED_SPREAD_LIMIT = 2.0
+
+
+class _UnstableSeed(Exception):
+    """Abort the job rather than letting the engine classify this as unit drift."""
 
 
 def _gate_failure(message: str, output: bytes = b"") -> str:
@@ -66,16 +71,38 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
         # The candidate is already in workdir at spec.program; run the command as written.
         return _run_gate(spec, workdir)
 
+    first_evaluation = True
+
+    def checked_evaluate(spec, program_path, *, workdir):
+        nonlocal first_evaluation
+        is_seed, first_evaluation = first_evaluation, False
+        result = evaluate(spec, program_path, workdir=workdir)
+        if is_seed:
+            scores = result.scores
+            spread = max(scores) - min(scores)
+            # Reject the two-point boundary as well (35, 33, 35).
+            if spread >= _SEED_SPREAD_LIMIT:
+                raise _UnstableSeed(f"Unstable seed: repeat scores {scores}; spread {spread:g} >= {_SEED_SPREAD_LIMIT:g}")
+        return result
+
     log_path = Path(log_path)
     job = log.open_job(log_path, spec, evaluator_digest=integrity(spec))
     try:
         seats = Seats(profile["subscription"]["accounts"], profile["model"], lease=job.id)
         db_path = log_path.with_name(log_path.name + ".program-db")
-        proposer = Proposer(spec, base=base, seats=seats, db_path=db_path)
-        return Engine(
-            spec, base=base, job=job, evaluate=evaluate, propose=proposer.propose,
-            gate=gate, paused=paused,
-        ).run()
+        try:
+            proposer = Proposer(spec, base=base, seats=seats, db_path=db_path)
+        except ImportError:
+            raise ProposalError("Install OpenEvolve with pip install -r evolve/requirements.txt.") from None
+        try:
+            return Engine(
+                spec, base=base, job=job, evaluate=checked_evaluate, propose=proposer.propose,
+                gate=gate, paused=paused,
+            ).run()
+        except _UnstableSeed as error:
+            # InstrumentError inside the engine means unit drift. Let it finish
+            # the job with error before reporting the unstable instrument.
+            raise InstrumentError(str(error)) from None
     except BaseException:
         # The engine normally finishes the job itself, including on failure.
         if any(row["id"] == job.id and row["finished_at"] is None for row in log.read_jobs(log_path)):
