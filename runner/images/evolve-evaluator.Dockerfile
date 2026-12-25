@@ -21,3 +21,4 @@ COPY evolve/requirements.txt /opt/evolve/requirements.txt
 RUN pip install --no-cache-dir -r /opt/evolve/requirements.txt
 RUN PYTHONPATH=/opt/evolve/base/src python -c "from codecontext import tokens; tokens.download_vocabulary('/opt/evolve/vocab')"
 COPY evolve/score.py /opt/evolve/score.py
+COPY evolve/score_world.py /opt/evolve/score_world.py
