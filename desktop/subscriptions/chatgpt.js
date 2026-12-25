@@ -230,6 +230,13 @@ function responsesInput(body) {
   return {model:body.model, store:false, stream:true, instructions:instructions.join('\n\n'), input};
 }
 
+// Plan limits can arrive as events after the response has opened with HTTP 200.
+const planLimitStatuses = new Map([
+  ['subscription_sharing_usage_limit_exceeded', 429],
+  ['subscription_sharing_usage_unavailable', 503],
+  ['subscription_sharing_user_unavailable', 503]
+]);
+
 async function completed(body) {
   let tail = '';
   const decoder = new TextDecoder();
@@ -244,7 +251,13 @@ async function completed(body) {
       const payload = line.slice(5).trim();
       if (payload === '[DONE]') break;
       const event = JSON.parse(payload);
-      if (['response.failed','response.incomplete','error'].includes(event.type)) throw new Error('Inference failed');
+      if (['response.failed','response.incomplete','error'].includes(event.type)) {
+        const code = event.response?.error?.code ?? event.error?.code ?? event.code;
+        const status = planLimitStatuses.get(code);
+        const error = new Error('Inference failed');
+        if (status !== undefined) error.status = status;
+        throw error;
+      }
       if (event.type !== 'response.completed') continue;
       const content = [], calls = [];
       for (const item of event.response.output) {
