@@ -30,8 +30,10 @@ PATCH_LIMIT = 24_000
 PATCH_WARNING = 18_000
 PATCH_POLL_SECONDS = 15
 WARNING_TURN_RESERVE = 60  # an advisory turn is only worth spending when this much agent time is left
-# The efforts the responses endpoint accepts. A profile names one of these or nothing at all.
-REASONING_EFFORTS = ("minimal", "low", "medium", "high")
+# The efforts the responses endpoint accepts for these models. A profile names one of these or nothing at all.
+# "minimal" is deliberately absent: the provider answers it with a 400 on gpt-6.3-astra, so a profile that named it
+# would pass validation and then fail every completion.
+REASONING_EFFORTS = ("low", "medium", "high")
 
 
 class CodingError(ValueError):

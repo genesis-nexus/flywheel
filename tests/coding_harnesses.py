@@ -306,11 +306,13 @@ class AdapterTests(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, root, True)
         base = base_profile(root)
         for bad in (dict(agent="aider"), dict(harness_timeout_seconds=600), dict(harness_timeout_seconds=10),
-                    dict(metered="yes"), dict(model="has space"), dict(reasoning_effort="extreme"),
+                    dict(metered="yes"), dict(model="has space"), dict(reasoning_effort="extreme"), dict(reasoning_effort="minimal"),
                     dict(reasoning_effort=3), dict(agent="mini-swe-agent", harness_timeout_seconds=100)):
             with self.assertRaises(CodingError, msg=bad):
                 validate_profile({**base, **bad}, root)
         self.assertEqual(validate_profile({**base, "reasoning_effort": " High "}, root)["reasoning_effort"], "high")
+        for good in ("low", "medium", "high"):
+            self.assertEqual(validate_profile({**base, "reasoning_effort": good}, root)["reasoning_effort"], good)
         self.assertNotIn("reasoning_effort", validate_profile(base, root))
         for name in harnesses.NAMES:
             self.assertEqual(validate_profile({**base, "agent": name}, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
