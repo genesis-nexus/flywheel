@@ -393,9 +393,18 @@ def make_handler(mode, spec):
                 return self.send_error(400)
             try:
                 req = json.loads(body)
-                if isinstance(req, dict) and req.get("model") != spec["model"]:
-                    req["model"] = spec["model"]
-                    body = json.dumps(req).encode()
+                if isinstance(req, dict):
+                    changed = False
+                    if req.get("model") != spec["model"]:
+                        req["model"] = spec["model"]
+                        changed = True
+                    # A profile that names a reasoning effort gets it on every completion. Both modes carry this
+                    # body: the subscription frame forwards the bytes and the direct mode posts them.
+                    if spec.get("reasoning_effort") and req.get("reasoning_effort") != spec["reasoning_effort"]:
+                        req["reasoning_effort"] = spec["reasoning_effort"]
+                        changed = True
+                    if changed:
+                        body = json.dumps(req).encode()
             except ValueError:
                 return self.send_error(400)
             started = time.monotonic()

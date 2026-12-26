@@ -30,6 +30,8 @@ PATCH_LIMIT = 24_000
 PATCH_WARNING = 18_000
 PATCH_POLL_SECONDS = 15
 WARNING_TURN_RESERVE = 60  # an advisory turn is only worth spending when this much agent time is left
+# The efforts the responses endpoint accepts. A profile names one of these or nothing at all.
+REASONING_EFFORTS = ("minimal", "low", "medium", "high")
 
 
 class CodingError(ValueError):
@@ -195,6 +197,12 @@ def validate_profile(value, base_dir, personal=None):
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
     harnesses.validate(p)
+    effort = p.get("reasoning_effort")
+    if effort is not None:
+        # Left out, no request carries an effort and every harness behaves as it does today.
+        if not isinstance(effort, str) or effort.strip().lower() not in REASONING_EFFORTS:
+            raise CodingError("reasoning_effort is one of " + ", ".join(REASONING_EFFORTS))
+        p["reasoning_effort"] = effort.strip().lower()
     if type(p.setdefault("lessons", False)) is not bool:
         raise CodingError("lessons must be true or false")
     def whole(key, default, low, high):

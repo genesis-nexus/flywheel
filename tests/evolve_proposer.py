@@ -57,6 +57,21 @@ class SeatsTests(OfflineTest):
         self.assertIsNone(self.pool.get("a")["lease"])
         self.assertEqual(self.pool.acquire("another"), "b")
 
+    def test_a_named_effort_travels_on_every_completion_and_an_unset_one_changes_nothing(self):
+        seen = []
+
+        def post(account, payload):
+            seen.append(payload)
+            return answer()
+
+        quiet = Seats(["a", "b"], "profile-model", post=post, pool=self.pool, lease="evolve", max_wait=0)
+        quiet.complete(MESSAGES)
+        self.assertEqual(seen[0], {"model": "profile-model", "messages": MESSAGES})
+        loud = Seats(["a", "b"], "profile-model", post=post, pool=self.pool, lease="evolve", max_wait=0,
+                     reasoning_effort="high")
+        loud.complete(MESSAGES)
+        self.assertEqual(seen[1], {"model": "profile-model", "messages": MESSAGES, "reasoning_effort": "high"})
+
     def test_usage_aliases(self):
         post = lambda *_: answer(usage={"input_tokens": 1200, "output_tokens": 300})
         self.assertEqual(self.seats(post).complete(MESSAGES), ("ok", 1200, 300))
