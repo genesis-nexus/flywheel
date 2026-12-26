@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const {listen} = require('../desktop/subscriptions/bridge');
+const {listen, completionMs} = require('../desktop/subscriptions/bridge');
 const {connect, completed, identity, credential, responsesInput} = require('../desktop/subscriptions/chatgpt');
 const {copilotComplete} = require('../desktop/subscriptions/copilot');
 
@@ -28,6 +28,32 @@ test('a reasoning effort is forwarded only when the request asks for one', () =>
     const body = responsesInput({model:'fixture',messages,reasoning_effort:value});
     assert.equal('reasoning' in body, false, 'reasoning forwarded for ' + JSON.stringify(value));
   }
+});
+
+test('a high-effort completion gets the long wait, and the reply names the effort it used', async () => {
+  for (const effort of ['high', 'xhigh', 'max', '  HIGH ', 'XHigh']) {
+    assert.equal(completionMs({reasoning_effort:effort}), 600000, 'limit for ' + effort);
+  }
+  for (const value of [undefined, null, '', '   ', 'low', 'medium', 'minimal', 'extreme', 42, {}, []])
+    assert.equal(completionMs({reasoning_effort:value}), 150000, 'limit for ' + JSON.stringify(value));
+  assert.equal(completionMs({}), 150000);
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'fw-effort-'));
+  let server;
+  try {
+    server = await listen(dir,'chatgpt','fixture',async () => ({role:'assistant',content:'ok',
+      usage:{prompt_tokens:1,completion_tokens:1,total_tokens:2}}));
+    const record = JSON.parse(await fs.readFile(path.join(dir,'chatgpt.json')));
+    const url = 'http://127.0.0.1:'+record.port+'/chatgpt/v1/chat/completions';
+    const post = request => fetch(url,{method:'POST',headers:{Authorization:'Bearer '+record.token},
+      body:JSON.stringify({...body,model:'fixture',...request})});
+    const asked = await (await post({reasoning_effort:'high'})).json();
+    assert.equal(asked.reasoning_effort, 'high');
+    assert.equal(asked.choices[0].message.content, 'ok');
+    // A request that asks for no effort keeps the reply it has always had.
+    assert.equal('reasoning_effort' in await (await post({})).json(), false);
+    assert.match(await (await post({reasoning_effort:'high',stream:true})).text(), /"reasoning_effort":"high"/);
+  } finally { server?.stop(); await fs.rm(dir,{recursive:true,force:true}); }
 });
 
 test('a JSON schema is forwarded whether or not the request carries tools', () => {

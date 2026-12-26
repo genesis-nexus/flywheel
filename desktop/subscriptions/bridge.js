@@ -5,6 +5,13 @@ const {randomUUID, randomBytes, timingSafeEqual} = require('node:crypto');
 
 const LIMIT = 2 * 1024 * 1024;
 const USAGE_LIMIT = 1024 * 1024;
+// How long one completion may run. A high-effort reply reasons for minutes before the provider sends anything
+// usable, and the ordinary limit cut those off mid-answer, so the wait follows the effort the caller asked for.
+const COMPLETION_MS = 150000;
+const HIGH_EFFORT_MS = 600000;
+// The efforts that reason for minutes: all three get the long wait, because a shorter one would cut them off the
+// same way it cut off high.
+const LONG_EFFORTS = new Set(['high', 'xhigh', 'max']);
 const USAGE_FILE = 'usage.jsonl';
 const usageWrites = new Map();
 const tokenCount = n => Number.isSafeInteger(n) && n >= 0 ? n : null;
@@ -61,8 +68,25 @@ function validate(body, model) {
   }
 }
 
-function respond(res, model, stream, {usage, ...message}, includeUsage) {
-  const common = {id:'chatcmpl-' + randomUUID(), model, created:Math.floor(Date.now()/1000)};
+// The reasoning effort a completion asks for, normalised the way the provider request is. Anything that is not
+// a short string counts as unset, so a request that sends none behaves exactly as it did before.
+function reasoningEffort(body) {
+  const value = body?.reasoning_effort;
+  if (typeof value !== 'string') return null;
+  const effort = value.trim().toLowerCase();
+  return effort && effort.length <= 32 ? effort : null;
+}
+
+// The wait for one completion: the long limit for the efforts that reason for minutes, the ordinary one for
+// every other effort and for a request that names none.
+function completionMs(body) {
+  const effort = reasoningEffort(body);
+  return effort && LONG_EFFORTS.has(effort) ? HIGH_EFFORT_MS : COMPLETION_MS;
+}
+
+function respond(res, model, stream, {usage, ...message}, includeUsage, effort = null) {
+  const common = {id:'chatcmpl-' + randomUUID(), model, created:Math.floor(Date.now()/1000),
+    ...(effort && {reasoning_effort:effort})};
   const finish = message.tool_calls?.length ? 'tool_calls' : 'stop';
   if (!stream) {
     res.writeHead(200, {'Content-Type':'application/json'});
@@ -127,10 +151,8 @@ async function listen(directory, provider, model, complete, account = null, refr
       return refreshRoute(res, reply);
     if (!completionRoute) return reply(404, 'Unknown subscription route');
     if (active.size >= 4) return meteredReply(429, 'This desktop connection is busy');
-    const controller = new AbortController();
-    active.add(controller);
-    const timer = setTimeout(() => controller.abort(), 150000);
-    res.on('close', () => controller.abort());
+    // The request body decides how long the completion may run, so it is read and checked before the wait starts.
+    let body;
     try {
       let size = 0;
       const chunks = [];
@@ -139,14 +161,18 @@ async function listen(directory, provider, model, complete, account = null, refr
         if (size > LIMIT) return reply(413, 'Request is too large');
         chunks.push(chunk);
       }
-      let body;
-      try {
-        body = JSON.parse(Buffer.concat(chunks));
-        validate(body, model);
-      } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
+      body = JSON.parse(Buffer.concat(chunks));
+      validate(body, model);
+    } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
+    const controller = new AbortController();
+    active.add(controller);
+    const timer = setTimeout(() => controller.abort(), completionMs(body));
+    res.on('close', () => controller.abort());
+    try {
       const message = await complete(body, controller.signal);
       await meter(200, message.usage);
-      if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true);
+      // The reply names the effort it was given, so a caller can see what the provider was asked for.
+      if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true, reasoningEffort(body));
     } catch (err) {
       // Pass the provider's real HTTP status through; 502 only when the error carries none.
       const status = err?.status ?? err?.response?.status;
@@ -231,4 +257,4 @@ async function listen(directory, provider, model, complete, account = null, refr
   const idle = () => active.size ? new Promise(resolve => idleWaiters.add(resolve)) : Promise.resolve();
   return {stop, idle};
 }
-module.exports = {listen, messageText, validate};
+module.exports = {listen, messageText, validate, reasoningEffort, completionMs};

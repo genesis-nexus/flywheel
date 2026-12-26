@@ -45,7 +45,10 @@ def connection(provider, account=None):
 
 def desktop(record, method, path, data=None, *, status_file=None):
     # Never follow redirects, proxy settings, or worker-supplied addresses.
-    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else 155)
+    # The bridge ends a completion after 150 seconds, or after 600 when the request asks for high reasoning
+    # effort. The client waits longer than the longest of those, so a slow high-effort reply arrives as an
+    # answer from the bridge rather than as a client-side timeout with the reply still in flight.
+    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else 610)
     try:
         conn.request(method, path, data, {"Content-Type": "application/json", "Authorization": "Bearer " + record["token"]})
         response = conn.getresponse()
