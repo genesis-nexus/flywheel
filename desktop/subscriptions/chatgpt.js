@@ -3,7 +3,7 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {messageText} = require('./bridge');
+const {messageText, effortOf} = require('./bridge');
 
 const issuer = 'https://auth.openai.com';
 const resource = 'https://api.openai.com/v1';
@@ -230,7 +230,7 @@ function responsesInput(body) {
   const request = {model:body.model, store:false, stream:true, instructions:instructions.join('\n\n'), input};
   // A caller that asks for a reasoning effort gets it forwarded to the endpoint that takes one. Every other
   // request is built exactly as before, with no field added, so existing callers behave as they do today.
-  const effort = reasoningEffort(body);
+  const effort = effortOf(body);
   if (effort) request.reasoning = {effort};
   // A caller that asks for a JSON schema gets it forwarded the same way, whether or not the request carries
   // tools: the endpoint accepts a reasoning effort, a schema and tools together, which is what a coding
@@ -254,15 +254,6 @@ function responseFormat(body) {
   const format = {type:'json_schema', name, schema:wanted.schema};
   if (wanted.strict === true) format.strict = true;
   return format;
-}
-
-// The chat-completions field a client sends, normalised for the responses endpoint. Absent, empty or
-// non-string values are treated as unset rather than forwarded.
-function reasoningEffort(body) {
-  const value = body?.reasoning_effort;
-  if (typeof value !== 'string') return null;
-  const effort = value.trim().toLowerCase();
-  return effort && effort.length <= 32 ? effort : null;
 }
 
 // Plan limits can arrive as events after the response has opened with HTTP 200.
@@ -305,7 +296,9 @@ async function completed(body) {
       const u = event.response.usage;
       const usage = u && {prompt_tokens:u.input_tokens, completion_tokens:u.output_tokens, total_tokens:u.total_tokens,
         prompt_tokens_details:u.input_tokens_details, completion_tokens_details:u.output_tokens_details};
-      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls}), ...(usage && {usage})};
+      const effort = event.response.reasoning?.effort;
+      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls}), ...(usage && {usage}),
+        ...(typeof effort === 'string' && {effort})};
     }
   }
   throw new Error('ChatGPT stream ended before completion');

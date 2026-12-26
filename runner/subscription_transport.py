@@ -43,9 +43,18 @@ def connection(provider, account=None):
     return record
 
 
+def patience(data):
+    """Seconds to wait for a completion. Deep reasoning can think for minutes, and the bridge allows it 600."""
+    try:
+        effort = json.loads(data).get("reasoning_effort")
+    except (ValueError, AttributeError):
+        effort = None
+    return 620 if isinstance(effort, str) and effort.strip().lower() in ("high", "xhigh", "max") else 155
+
+
 def desktop(record, method, path, data=None, *, status_file=None):
     # Never follow redirects, proxy settings, or worker-supplied addresses.
-    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else 155)
+    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else patience(data))
     try:
         conn.request(method, path, data, {"Content-Type": "application/json", "Authorization": "Bearer " + record["token"]})
         response = conn.getresponse()

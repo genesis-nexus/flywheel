@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 from runner.hermes_coding import load_profile
 from runner.console_service import CodingConsole
 from runner.subscriptions import authorize, hermes_command, worker_command
-from runner.subscription_transport import check_connection
+from runner.subscription_transport import check_connection, patience
 
 
 class SubscriptionTests(unittest.TestCase):
@@ -68,6 +68,11 @@ class SubscriptionTests(unittest.TestCase):
                 self.assertEqual(connection("chatgpt", "a1")["port"], 1111)
                 os.environ["FLYWHEEL_SUBSCRIPTIONS_DIR"] = str(root)
                 self.assertEqual(connection("chatgpt", "a1")["port"], 2222)
+
+    def test_deep_reasoning_waits_longer_than_the_bridge(self):
+        waits = [patience(json.dumps({"reasoning_effort": e}).encode()) for e in (None, "medium", 3, " HIGH ", "max")]
+        self.assertEqual(waits, [155, 155, 155, 620, 620])
+        self.assertEqual([patience(body) for body in (b"{}", b"[]", b"not json")], [155, 155, 155])
 
     def test_only_the_owners_live_local_lease_can_spend(self):
         db = self.home / "hub.sqlite"
