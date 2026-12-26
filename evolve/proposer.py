@@ -54,8 +54,11 @@ def _completion(body):
 class Seats:
     """Lease one coder account at a time and return the bridge's measured usage."""
 
-    def __init__(self, accounts, model, *, post=None, pool=None, lease, max_wait=600):
+    def __init__(self, accounts, model, *, post=None, pool=None, lease, max_wait=600, reasoning_effort=None):
         self.model = model
+        # A caller that asks for a reasoning effort gets it on every completion. Left unset, the request is built
+        # exactly as before, so a bridge that does not forward the field sees the body it has always seen.
+        self.reasoning_effort = reasoning_effort
         self.pool = account_pool.Pool(accounts) if pool is None else pool
         self.post = _post if post is None else post
         self.lease = lease
@@ -81,6 +84,8 @@ class Seats:
 
     def complete(self, messages):
         payload = {"model": self.model, "messages": messages}
+        if self.reasoning_effort:
+            payload["reasoning_effort"] = self.reasoning_effort
         with self._lock:
             tried = set()
             remaining = self.max_wait

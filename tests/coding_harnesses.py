@@ -130,6 +130,13 @@ class GuestTests(GuestBase):
         self.assertEqual(harnesses.outcome("pi", result), "submitted")
         self.assertEqual(harnesses.reported("pi", result), {"cost_usd": 0.5})
 
+    def test_direct_mode_carries_a_named_reasoning_effort(self):
+        result = harnesses.parse(self.direct(self.spec(reasoning_effort="high")))
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue(Model.seen)
+        for _, _, body in Model.seen:
+            self.assertEqual(body["reasoning_effort"], "high")
+
     def test_stdin_task_files_and_placeholders(self):
         spec = self.spec(argv=[sys.executable, str(self.root / "fake.py"), "--stdin"], stdin="task",
                          files={"{home}/cfg/x.json": '{"u": "{base_url}", "o": "{origin}"}'}, env={"FAKE_BASE": "{base_url}", "FAKE_MODEL": "{model}", "CFG": "{home}/cfg/x.json"})
@@ -275,6 +282,13 @@ class AdapterTests(unittest.TestCase):
             self.assertNotIn("http://models", json.dumps({k: v for k, v in spec.items() if k != "upstream"}), name)
             self.assertLess(spec["timeout"], harnesses.STAGE_SECONDS)
 
+    def test_the_spec_carries_a_named_effort_and_stays_quiet_without_one(self):
+        for name in harnesses.NAMES:
+            entry, args = harnesses.command(self.profile(name, reasoning_effort="medium"))
+            self.assertEqual(json.loads(args[-1])["reasoning_effort"], "medium", name)
+            entry, args = harnesses.command(self.profile(name))
+            self.assertNotIn("reasoning_effort", json.loads(args[-1]), name)
+
     def test_subscription_profile_selects_frame_mode_for_every_harness(self):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
@@ -292,9 +306,12 @@ class AdapterTests(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, root, True)
         base = base_profile(root)
         for bad in (dict(agent="aider"), dict(harness_timeout_seconds=600), dict(harness_timeout_seconds=10),
-                    dict(metered="yes"), dict(model="has space"), dict(agent="mini-swe-agent", harness_timeout_seconds=100)):
+                    dict(metered="yes"), dict(model="has space"), dict(reasoning_effort="extreme"),
+                    dict(reasoning_effort=3), dict(agent="mini-swe-agent", harness_timeout_seconds=100)):
             with self.assertRaises(CodingError, msg=bad):
                 validate_profile({**base, **bad}, root)
+        self.assertEqual(validate_profile({**base, "reasoning_effort": " High "}, root)["reasoning_effort"], "high")
+        self.assertNotIn("reasoning_effort", validate_profile(base, root))
         for name in harnesses.NAMES:
             self.assertEqual(validate_profile({**base, "agent": name}, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
 

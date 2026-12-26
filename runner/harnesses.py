@@ -275,6 +275,9 @@ def command(profile):
         if "bundle" in profile:
             spec["hermes_observer"] = True
     spec.update(model=profile["model"], timeout=profile.get("harness_timeout_seconds", DEFAULT_TIMEOUT))
+    # The guest adds this to every completion it forwards. Absent from the profile, requests go out untouched.
+    if profile.get("reasoning_effort"):
+        spec["reasoning_effort"] = profile["reasoning_effort"]
     mode = guest_mode(profile)
     if mode == "direct":
         spec["upstream"] = profile["base_url"]
