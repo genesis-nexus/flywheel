@@ -152,11 +152,18 @@ async function listen(directory, provider, model, complete, account = null, refr
       const status = err?.status ?? err?.response?.status;
       const code = Number.isInteger(status) && status >= 400 && status <= 599 ? status : 502;
       const kind = [err?.code, err?.name].filter(v => typeof v === 'string' && v).join('/') || 'Error';
-      // Additive fields only: `message` stays byte-identical so older readers keep working.
+      // The provider's own short code, when it named one. Without it a 400 reads as a sign-in or plan problem,
+      // which sends the reader looking in the wrong place: an unsupported reasoning effort arrives as a plain 400.
+      const providerCode = typeof err?.providerCode === 'string' && /^[a-z0-9_.-]{1,64}$/i.test(err.providerCode)
+        ? err.providerCode : null;
+      const named = providerCode ? ', provider code ' + providerCode : '';
+      // Additive fields only: the numbers stay out of `message` and keep their own names, so older readers keep
+      // working. The message gains the provider's code when there is one, and the request fields worth checking.
       const number = value => typeof value === 'number' && Number.isFinite(value) ? value : null;
       await meteredReply(code, 'Subscription request failed (provider ' + (code === status ? 'status ' + status : 'error, no status') +
-        ', ' + kind + '). Check sign-in, selected model and plan allowance.', {provider_status:Number.isInteger(status) ? status : null,
-        retry_after_seconds:number(err?.retryAfterSeconds), reset_at:number(err?.resetAt)});
+        ', ' + kind + named + '). Check sign-in, selected model, reasoning effort and plan allowance.',
+        {provider_status:Number.isInteger(status) ? status : null, provider_code:providerCode,
+         retry_after_seconds:number(err?.retryAfterSeconds), reset_at:number(err?.resetAt)});
     } finally {
       clearTimeout(timer);
       active.delete(controller);

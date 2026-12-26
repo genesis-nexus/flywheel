@@ -969,20 +969,35 @@ test('a provider error carries its reset window through the bridge', async t => 
     let res = await post();
     assert.equal(res.status, 429);
     assert.deepEqual(await res.json(), {error:{
-      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model and plan allowance.',
-      provider_status:429, retry_after_seconds:120, reset_at:null}});
+      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model, reasoning effort and plan allowance.',
+      provider_status:429, provider_code:null, retry_after_seconds:120, reset_at:null}});
     failure = Object.assign(new Error('synthetic'), {status:429, resetAt:1800000000});
     res = await post();
     assert.equal(res.status, 429);
     assert.deepEqual((await res.json()).error, {
-      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model and plan allowance.',
-      provider_status:429, retry_after_seconds:null, reset_at:1800000000});
+      message:'Subscription request failed (provider status 429, Error). Check sign-in, selected model, reasoning effort and plan allowance.',
+      provider_status:429, provider_code:null, retry_after_seconds:null, reset_at:1800000000});
     failure = new Error('synthetic');
     res = await post();
     assert.equal(res.status, 502);
     assert.deepEqual((await res.json()).error, {
-      message:'Subscription request failed (provider error, no status, Error). Check sign-in, selected model and plan allowance.',
-      provider_status:null, retry_after_seconds:null, reset_at:null});
+      message:'Subscription request failed (provider error, no status, Error). Check sign-in, selected model, reasoning effort and plan allowance.',
+      provider_status:null, provider_code:null, retry_after_seconds:null, reset_at:null});
+    // The provider's own code, when it names one, is the only thing that says what a 400 was about.
+    failure = Object.assign(new Error('synthetic'), {status:400, providerCode:'unsupported_value'});
+    res = await post();
+    assert.equal(res.status, 400);
+    assert.deepEqual((await res.json()).error, {
+      message:'Subscription request failed (provider status 400, Error, provider code unsupported_value). Check sign-in, '
+        + 'selected model, reasoning effort and plan allowance.',
+      provider_status:400, provider_code:'unsupported_value', retry_after_seconds:null, reset_at:null});
+    // A code that is not a short token is not carried, so nothing free-form leaves the bridge.
+    failure = Object.assign(new Error('synthetic'), {status:400, providerCode:'bad code with spaces'});
+    res = await post();
+    assert.deepEqual((await res.json()).error, {
+      message:'Subscription request failed (provider status 400, Error). Check sign-in, selected model, reasoning effort '
+        + 'and plan allowance.',
+      provider_status:400, provider_code:null, retry_after_seconds:null, reset_at:null});
   } finally { await server?.stop(); }
 });
 
