@@ -37,7 +37,8 @@ BONUS_MONTH = 9                           # paid at the end of September, for Oc
 WAGE_GROWTH = {2027: .08, 2028: .06}      # market pay growth, follows inflation easing from 8.3% to 5% [guess]
 TENURE = ((.25, .12), (.75, .13), (1.5, .20), (2.5, .17), (3.5, .13), (4.5, .08), (6, .10), (9, .07))  # [guess]
 ATTRITION = .18                           # a year, averaged over firms that give normal raises [practitioner]
-PAY_PULL = 1.5                            # pay 10% behind the market adds about 3 points to attrition [practitioner]
+QUIT_BASE = .150                          # the yearly rate at morale 60, tuned so that average comes out at ATTRITION
+PAY_PULL = 1.0                            # with the morale it costs, pay 10% behind adds about 3 points [practitioner]
 AI_CLOSES_JOBS = .96                      # each cheaper AI model leaves this share of the openings elsewhere [guess]
 HIRE_LAG = {"senior": 10, "junior": 5}    # weeks from decision to first day [guess]
 RAMP_WEEKS = 12                           # new joiners work at half speed this long [guess]
@@ -81,22 +82,48 @@ REGIONS = {"us": (.025, .024, .022, .8, .6, 0), "uk": (.016, .012, .013, .4, .8,
 SERVICES_GROWTH, GDP_PULL = .021, 2.0     # [forecast, ISG], [guess]
 RIVAL_SITES = "India, the Philippines or the Middle East"
 
+# --- Culture, morale and managers. Morale and manager satisfaction run from 0 to 100, and 60 is an ordinary month.
+# What hurts most [practitioner]: for teams, poor work-life balance and managers who have no vision and micromanage; for
+# managers, ranking people for cuts and pay freezes, constant reports and a low-energy team. Points are [guess].
+# Four habits, 0 to 3: care (time managers give people), vision (how clear the direction is), control (how closely work is
+# checked and reported) and pressure (how hard people are pushed when work is late).
+NEUTRAL = 60.0
+QUIT_PULL = .023                          # 30 points of morale halves quitting [fact, Gallup: a link, not proof of cause]
+OUTPUT_PULL, DEFECT_PULL = .0024, .0064   # 30 points: 7% output, 17% defects, half of Gallup's link [guess]
+FALL, RISE = .30, .15                     # share of the gap closed in a week: trust goes faster than it returns [guess]
+PAY_FADE = .5 ** (1 / 52)                 # people get used to new pay, nearly all of it within four years [fact]
+SHOCK_FADE = .5 ** (1 / 4)                # most of a layoff has worn off after about six months [practitioner]
+BONUS_FADE, TIRED = .5 ** (1 / 10), .5 ** (1 / 6)   # tiredness from long hours halves in six weeks [guess]
+PEOPLE_TIME, CARE_LIFT = .025, 26.0       # usual share of the week spent on people, and the most it can add [guess]
+CHECKING = (1.06, 1.0, .97, .95)          # defects by level of control: some checking helps, more helps little [guess]
+REPORTS = .015                            # share of capacity each step of control above 1 costs [guess]
+USUAL = {"morale": 7.0, "managers": 7.0}  # small irritations every firm has, already inside a score of 60 [tuned]
+SURVEY = 3                                # past surveys a leadership team can see
+
 # Eight fictional firms [guess]: type, client regions or parent, opening staff, pay against market, dollar-linked pay.
 PROFILES = (
-    ("centre", {"us": 1}, 250, 1.10, False, dict(pricing="fixed", autonomy=2, review=2, junior=.35, bench=.05)),
-    ("centre", {"uk": 1}, 300, 1.10, False, dict(pricing="fixed", autonomy=1, review=3, junior=.30, bench=.05)),
+    ("centre", {"us": 1}, 250, 1.10, False, dict(pricing="fixed", autonomy=2, review=2, junior=.35, bench=.05,
+          care=2, vision=2, control=2, pressure=1)),
+    ("centre", {"uk": 1}, 300, 1.10, False, dict(pricing="fixed", autonomy=1, review=3, junior=.30, bench=.05,
+          care=2, vision=1, control=2, pressure=1)),
     ("product", {"netherlands": .7, "nordics": .3}, 400, 1.00, False,
-     dict(pricing="outcome", autonomy=2, review=2, junior=.40, bench=.05)),
+     dict(pricing="outcome", autonomy=2, review=2, junior=.40, bench=.05,
+          care=1, vision=2, control=1, pressure=1)),
     ("product", {"us": .6, "uk": .2, "australia": .2}, 80, 1.10, False,
-     dict(pricing="outcome", autonomy=2, review=1, junior=.30, bench=.05)),
+     dict(pricing="outcome", autonomy=2, review=1, junior=.30, bench=.05,
+          care=1, vision=3, control=1, pressure=2)),
     ("services", {"nordics": .8, "netherlands": .2}, 200, .90, False,
-     dict(pricing="time", autonomy=1, review=2, junior=.45, bench=.10)),
+     dict(pricing="time", autonomy=1, review=2, junior=.45, bench=.10,
+          care=1, vision=1, control=2, pressure=2)),
     ("services", {"us": .8, "uk": .2}, 400, .70, False,
-     dict(pricing="time", autonomy=1, review=1, junior=.60, bench=.15)),
+     dict(pricing="time", autonomy=1, review=1, junior=.60, bench=.15,
+          care=0, vision=1, control=3, pressure=3)),
     ("services", {"australia": .5, "uk": .3, "gulf": .2}, 60, 1.50, True,
-     dict(pricing="time", autonomy=2, review=2, junior=.20, bench=.05)),
+     dict(pricing="time", autonomy=2, review=2, junior=.20, bench=.05,
+          care=1, vision=2, control=1, pressure=2)),
     ("services", {"us": .5, "australia": .3, "gulf": .2}, 40, 1.30, True,
-     dict(pricing="outcome", autonomy=2, review=1, junior=.30, bench=.03)),
+     dict(pricing="outcome", autonomy=2, review=1, junior=.30, bench=.03,
+          care=2, vision=2, control=0, pressure=2)),
 )
 CLIENTS = (.35, .20, .15, .12, .10, .08)  # opening contracts, as shares of a services firm's work [guess]
 
@@ -204,7 +231,8 @@ def sky(seed, weeks, firms):
             "leavers": MONTH_LEAVERS[month] * jobs, "jobs": jobs,
             "supply": jobs < .75, "cheap": .93 if "cheaper_ai_model" in on else 1.0,
             "demand": demand, "delay": delay, "money": dict(money),
-            "slots": [(n, w) for n, ws in on.items() for w in ws if isinstance(w, int)], "news": news})
+            "slots": [(n, w) for n, ws in on.items() for w in ws if isinstance(w, int)], "news": news,
+            "live": [(n, w) for n, ws in on.items() for w in ws]})
     return out
 
 
@@ -220,12 +248,55 @@ def mutate(genes, r):
     g, key = dict(genes), r.choice(sorted(genes))
     if key == "pricing":
         g[key] = r.choice(PRICING)
-    elif key in ("autonomy", "review"):
+    elif key in ("autonomy", "review", "care", "vision", "control", "pressure"):
         g[key] = min(3, max(0, g[key] + r.choice((-1, 1))))
     else:
         top, step = (.6, .15) if key == "junior" else (.2, .06)
         g[key] = round(min(top, max(0, g[key] + r.uniform(-step, step))), 2)
     return g
+
+
+def people_time(f):
+    """Share of the week managers give to one-to-ones, coaching and thanks: the leader's choice, or the habit."""
+    return .010 + .015 * f["genes"]["care"] if f["people_time"] is None else f["people_time"]
+
+
+def control(f):
+    return f["genes"]["control"] if f["control"] is None else f["control"]
+
+
+def overtime(f):
+    """Extra hours: the leader's choice, or the habit of pushing people once work is late."""
+    if f["overtime"] is not None:
+        return f["overtime"]
+    return .04 * f["genes"]["pressure"] * clamp((f["backlog"] / f["cap"] - .5) / 2, 0, 1)
+
+
+def feel(f, now, shocks):
+    """Move team morale and manager satisfaction by one week, and keep the reasons, in points."""
+    stand, late, extra = standing(f, now), clamp(f["backlog"] / f["cap"] - 1, 0, 6), overtime(f)
+    f["used_to"] = f["used_to"] * PAY_FADE + stand * (1 - PAY_FADE)
+    f["tired"] = f["tired"] * TIRED + extra * (1 - TIRED)
+    f["shock"], f["bonus_mood"] = f["shock"] * SHOCK_FADE, f["bonus_mood"] * BONUS_FADE
+    f["quits"] = (f["quits"] + [f["gone"] / max(1, heads(f))])[-QUARTER_WEEKS:]
+    leaving = sum(f["quits"]) / len(f["quits"]) * YEAR_WEEKS - ATTRITION
+    change, closely = clamp(45 * math.log(stand / f["used_to"]), -12, 12), max(0, control(f) - 1)
+    news = (-3 * any(n == "peer_layoff_wave" for n, _ in now["live"]) - 6 * ("owner_sold" in shocks)
+            - {"cost_pressure": 3, "restructuring": 8, "leaving": 20}.get(f["health"], 0))
+    boss = {"cutting people": -1.5 * f["shock"], "frozen pay": 1.2 * min(0, change), "raises": .4 * max(0, change),
+            "reports": -6 * closely - 1.2 * late, "low-energy team": .35 * (f["morale"] - NEUTRAL),
+            "long hours": -10 * extra - 25 * f["tired"], "people leaving": clamp(-25 * leaving, -6, 2),
+            "direction": 3 * (f["clarity"] - 1.5), "bonus": f["bonus_mood"], "news": news}
+    team = {"late work": -2.8 * late, "long hours": -35 * extra - 65 * f["tired"],
+            "their managers": .35 * (f["managers"] - NEUTRAL), "direction": 5 * (f["clarity"] - 1.5),
+            "micromanaging": -4.5 * closely, "layoffs": -.8 * f["shock"], "pay": change + 10 * (min(stand, 1.1) - 1),
+            "time for people": CARE_LIFT * (math.exp(-PEOPLE_TIME / .03) - math.exp(-people_time(f) / .03)),
+            "bonus": f["bonus_mood"], "people leaving": clamp(-30 * leaving, -6, 2), "news": news}
+    for name, reasons in (("managers", boss), ("morale", team)):
+        gap = NEUTRAL + USUAL[name] + sum(reasons.values()) - f[name]
+        f[name] = clamp(f[name] + (FALL if gap < 0 else RISE) * gap, 5, 95)
+    f["why"] = {"morale": team, "managers": boss}
+    f["people_log"].append([f["week"] + 1, round(f["morale"], 1), round(f["managers"], 1)])
 
 
 def heads(f, band=None):
@@ -280,7 +351,10 @@ def capacity(f, week, pace, now=None):
     use = AI_USE[g["autonomy"]]
     review = REVIEW_COST[g["review"]] * (1 + .15 * g["autonomy"])       # AI output needs more checking
     return (power(f, week) * (1 + ai_gain(week, pace, now["models"]) * use) * (1 - review)
-            * now["capacity"] * (1 - .25 * use if now["outage"] else 1))
+            * now["capacity"] * (1 - .25 * use if now["outage"] else 1)
+            # Long hours add work at first, then tired people give it back.
+            * (1 + OUTPUT_PULL * (f["morale"] - NEUTRAL)) * (1 + .8 * overtime(f) - 1.1 * f["tired"])
+            * (1 + PEOPLE_TIME - people_time(f) - .005 * (f["shared"] > 4) - REPORTS * max(0, control(f) - 1)))
 
 
 def defect_rate(f):
@@ -288,7 +362,8 @@ def defect_rate(f):
     g, people = f["genes"], max(1, heads(f))
     share = heads(f, "junior") / people
     new = sum(n for b in BANDS for joined, n in f["staff"][b] if f["week"] - joined < PROBATION_WEEKS) / people
-    return (.040 + .02 * g["autonomy"] + .08 * share + .05 * new) * math.exp(-.45 * g["review"])
+    care = math.exp(-.45 * g["review"] - DEFECT_PULL * (f["morale"] - NEUTRAL)) * CHECKING[round(control(f))]
+    return (.040 + .02 * g["autonomy"] + .08 * share + .05 * new) * care * (1 + 1.5 * f["tired"])
 
 
 def expected_price(week, pace, now):
@@ -318,9 +393,13 @@ def new_firm(ident, genes, parent=None, seed=0, week=0, horizon=104, firms=8, pa
          "pay": pay * (1 if linked else now["wages"]), "pay_goal": pay, "cut": 1.0, "price": 1.0, "reputation": 1.0,
          "staff": {"senior": [], "junior": []}, "joining": [], "leaving": [], "backlog": 0.0, "rework": 0.0,
          "contracts": [], "won": {}, "owed": [], "arr": 0.0, "health": "healthy", "exit_week": None,
-         "weeks_in_debt": 0, "mood": 0, "short_bonus": 0, "bonus_income": 0.0, "bonus_profit": 0.0, "bonus_health": 0.0,
+         "weeks_in_debt": 0, "bonus_income": 0.0, "bonus_profit": 0.0, "bonus_health": 0.0,
          "bonus_pay": 0.0, "bonus_start": week, "tax_profit": 0.0, "surplus": 0.0, "past": past, "recent": [], "own_news": [],
-         "changed": None, "history": []}
+         "changed": None, "history": [], "cap": 1.0, "people_time": None, "control": None, "overtime": None,
+         "clarity": float(genes["vision"]), "shared": 0, "morale": NEUTRAL, "managers": NEUTRAL,
+         "shock": 0.0, "bonus_mood": 0.0, "tired": 0.0,
+         "quits": [ATTRITION / YEAR_WEEKS] * QUARTER_WEEKS, "gone": 0, "used_to": pay, "why": {"morale": {}, "managers": {}},
+         "people_log": []}
     for band, total in (("senior", size - junior), ("junior", junior)):
         left = total
         for k, (years, share) in enumerate(TENURE):
@@ -413,13 +492,12 @@ def remove(f, band, count, week, now, severance, newest_first=True):
 
 def lose_people(f, week, now, extra):
     """Resignations. Returns how many left and pays any gratuity due."""
-    r, gone, late = luck(f["seed"], "people", f["id"], week), 0, f["backlog"] / max(1, f["cap"])
+    r, gone = luck(f["seed"], "people", f["id"], week), 0
     # Low pay only moves people when there is somewhere to go.
     pull = clamp(1 + (standing(f, now) ** -PAY_PULL - 1) * now["jobs"], .4, 3) * now["leavers"] * extra
-    pull *= (1.3 if late > 4 else 1.15 if late > 2 else 1) * (1.3 if f["mood"] > 0 else 1)
-    pull *= 1 + (.8 * f["short_bonus"] if (week - f["bonus_start"]) < 8 else 0)
-    weekly = 1 - (1 - min(.6, ATTRITION * pull)) ** (1 / YEAR_WEEKS)
     for band in BANDS:
+        mood = (f["morale"] + f["managers"]) / 2 if band == "senior" else f["morale"]   # managers are seniors
+        weekly = 1 - (1 - min(.6, QUIT_BASE * pull * math.exp(-QUIT_PULL * (mood - NEUTRAL)))) ** (1 / YEAR_WEEKS)
         kept = []
         for joined, n in f["staff"][band]:
             left = sum(r.random() < weekly for _ in range(n))
@@ -432,6 +510,11 @@ def lose_people(f, week, now, extra):
     if not f["staff"]["senior"]:                                        # someone always stays to run it
         f["staff"]["senior"] = [[week, 1]]
     return gone
+
+
+def cut_shock(f, share):
+    """Layoffs hit harder where people are closely controlled, and when a plan had just been shared."""
+    f["shock"] = min(25, f["shock"] + 140 * share * (.85 + .15 * control(f)) * (1.3 if f["shared"] > 0 else 1))
 
 
 def let_go(f, band, count, week, now, offer=1.0, approval=False):
@@ -449,7 +532,7 @@ def let_go(f, band, count, week, now, offer=1.0, approval=False):
         dues = remove(f, band, rest, week, now, True)
         f["cash"] -= dues * offer + rest * NOTICE[band] * wage(f, band, now)
     if quick + rest:
-        f["mood"] = 8
+        cut_shock(f, (quick + rest) / max(1, heads(f) + quick + rest))
     return quick + rest
 
 
@@ -468,7 +551,7 @@ def pay_bonus(f, week):
         f["cash"] -= paid
         f["tax_profit"] -= paid
     f["own_news"].append([week + 1, f"bonus multiplier {multiple:.2f}"])
-    f.update(short_bonus=max(0, 1 - multiple), bonus_income=0.0, bonus_profit=0.0, bonus_health=0.0, bonus_pay=0.0,
+    f.update(bonus_mood=25 * (multiple - 1), bonus_income=0.0, bonus_profit=0.0, bonus_health=0.0, bonus_pay=0.0,
              bonus_start=week + 1)
 
 
@@ -547,7 +630,8 @@ def run_parent(f, week, now):
         for band in BANDS:
             n = round(heads(f, band) * share)
             bill += remove(f, band, n, week, now, True) + n * NOTICE[band] * wage(f, band, now)
-        f["mood"], f["cut"] = 8, f["cut"] * (1 - share)
+        f["cut"] *= 1 - share
+        cut_shock(f, share)
     level = {"healthy": 1.0, "cost_pressure": .95, "restructuring": .95, "leaving": 1.0}[f["health"]]
     return f["work"] * (1 + SERVICES_GROWTH) ** (week / YEAR_WEEKS) * level * f["cut"], bill
 
@@ -621,8 +705,10 @@ def tick(firms, week, pace, r=None):
                                 - .006 * clamp(late - 2, 0, 4), .4, 1.4)
         extra_pull = 1.4 if "owner_sold" in shocks else 1.2 if "client_builds_own_centre" in shocks else 1
         extra_pull *= {"cost_pressure": 1.1, "restructuring": 1.4, "leaving": 1.8}.get(f["health"], 1)
-        f["left"] += lose_people(f, week, now, extra_pull)
-        f["mood"] = max(0, f["mood"] - 1)
+        f["gone"] = lose_people(f, week, now, extra_pull)
+        f["left"] += f["gone"]
+        feel(f, now, shocks)
+        f["shared"] = max(0, f["shared"] - 1)
         today, next_week = (START + datetime.timedelta(weeks=week + k) for k in (0, 1))
         if today.month == BONUS_MONTH != next_week.month:
             pay_bonus(f, week)
@@ -653,6 +739,13 @@ def view(f, firms, week, pace, events):
          "joining": sum(j[2] for j in f["joining"]), "leaving": sum(x[2] for x in f["leaving"]),
          "left_since_last_meeting": f["left"], "pay": round(standing(f, now), 3), "job_market": round(now["jobs"], 2),
          "price": round(f["price"], 3), "fair_price": round(expected_price(week, pace, now), 3),
+         "people": {"team_morale": round(f["morale"]), "manager_satisfaction": round(f["managers"]),
+                    "past_surveys": [[w, round(m), round(b)]
+                                     for w, m, b in f["people_log"][-1 - MEETING_WEEKS::-MEETING_WEEKS][:SURVEY]],
+                    "morale_reasons": {k: round(x) for k, x in f["why"]["morale"].items() if abs(x) >= 1},
+                    "manager_reasons": {k: round(x) for k, x in f["why"]["managers"].items() if abs(x) >= 1},
+                    "people_time": round(people_time(f), 3), "control": control(f), "overtime": round(overtime(f), 3),
+                    "clear_direction": round(f["clarity"], 1)},
          "reputation": round(f["reputation"], 3), "defects": round(defect_rate(f), 3),
          "backlog": round(f["backlog"], 1), "rework": round(f["rework"], 1), "capacity": round(cap, 1),
          "usual_capacity": round(cap / now["capacity"] * AVERAGE_MONTH, 1),
@@ -691,15 +784,19 @@ Money is in thousands of US dollars. Rupee pay, dollar income. Your aim is a fir
   which takes 8 to 26 weeks while you keep paying them. `exit_cost` shows the average package for one person.
 - Anyone with five years' service is owed gratuity when they leave, even if they resign.
 - A hire costs six weeks' pay, starts in about 10 weeks (senior) or 5 (junior), and is slow for the first 12 weeks.
-- People resign more in October and November, once the bonus is paid, and when work is late or after layoffs. Pay that
-  slips 10% behind the market adds only a few points a year. `job_market` shows how many jobs there are elsewhere (1.0 is
+- People resign more in October and November, once the bonus is paid, and when morale is low. Pay that slips 10% behind
+  the market adds only a few points a year. `job_market` shows how many jobs there are elsewhere (1.0 is
   normal). AI cost cutting has been shrinking it, and people stay put when it is low.
 - April and December deliver less. The yearly bonus is paid at the end of September and shrinks in a bad year. `bonus_due`
   is what you owe so far, so keep cash for it.
 - `usual_capacity` is what your team delivers in an average week. `orders` is the work arriving each week.
 - Clients expect prices to fall as AI improves. `fair_price` is what they think is reasonable now.
-- Your culture (how you charge, AI use 0-3, review 0-3, junior share, bench) can change once a quarter if you are the
-  weakest of your kind. `culture_change` tells you when it did.""",
+- `people` is your staff survey, 0 to 100, where 60 is an ordinary month, with the reasons in points. Low morale means more
+  resignations, less output and more mistakes. It falls faster than it recovers, and most of a layoff takes about six
+  months to wear off. Teams are hurt most by late work, long hours and managers who micromanage or give no direction.
+  Managers are worn down most by choosing who to cut, explaining frozen pay, constant reports and a low-energy team.
+- Your culture (how you charge, AI use 0-3, review 0-3, junior share, bench, and the habits care, vision, control and
+  pressure, 0-3) can change once a quarter if you are the weakest of your kind. `culture_change` tells you when it did.""",
     "services": """You live on client contracts. Clients pay about six weeks after the work. A price change reaches new
 and renewing contracts only. `renewing_soon` is the share of work up for renewal in 13 weeks, and `largest_client` is how
 much depends on one name. Late or faulty work costs you renewals. Four weeks below zero cash and the firm fails.""",
@@ -718,13 +815,15 @@ def brief(kind):
 
 
 def rules(v):
-    """Baseline manager: size the team to the work, let resignations do the shrinking, price just above fair, skip raises.
+    """Baseline manager: size the team to the work, let resignations do the shrinking, price just above fair, skip raises,
+    check work lightly, share the plan and keep hours normal.
 
-    Skipping raises is here because it wins on nearly every seed while jobs are scarce. With it in the baseline, a search
-    has to find something better than that.
+    Skipped raises and the four people choices are here because each wins on nearly every seed. With them in the baseline,
+    a search has to find something better. `own_habits` is the same manager leaving people matters to the firm's habits.
     """
     people, usual = v["senior"] + v["junior"] + v["joining"] - v["leaving"], v["usual_capacity"]
-    d = {"hire_senior": 0, "hire_junior": 0, "price": 1.15 * v["fair_price"], "pay": .5, "memo": ""}
+    d = {"hire_senior": 0, "hire_junior": 0, "price": 1.15 * v["fair_price"], "pay": .5,
+         "people_time": .03, "control": 1, "share_plan": 1, "overtime": 0, "memo": ""}
     per_head = usual / max(1, v["senior"] + v["junior"])
     need = (v["orders"] + v["rework"] / 8 + max(0, v["backlog"] - v["capacity"]) / 13) / max(.01, per_head)
     want = need * (1 + v["genes"]["bench"]) + (.03 * people if v["type"] == "product" else 0)
@@ -736,11 +835,17 @@ def rules(v):
     return d
 
 
+def own_habits(v):
+    return {k: x for k, x in rules(v).items() if k not in ("people_time", "control", "share_plan", "overtime")}
+
+
 def apply(f, d, week):
     """Apply a decision inside the law and hard limits, whatever was asked for.
 
     Optional numbers: `pay`, the wanted pay against market (nominal pay never falls); `offer`, the voluntary exit
-    package as a multiple of the legal formula (.8 to 1.5); `approval`, 1 to use the Labour Commissioner instead.
+    package as a multiple of the legal formula (.8 to 1.5); `approval`, 1 to use the Labour Commissioner instead;
+    `people_time` (0 to .10), `control` (0 to 3) and `overtime` (0 to .25), which stay until changed; `share_plan`, 1 to
+    spend time this month explaining where the firm is going.
     """
     now, most = sky(f["seed"], f["horizon"], f["firms"])[week], limit(f)
     frozen = any(n == "owner_sold" and w == f["id"] for n, w in now["slots"]) or f["exit_week"] is not None
@@ -754,6 +859,13 @@ def apply(f, d, week):
             room = heads(f, band) - (1 if band == "senior" else 0)
             if room > 0:
                 let_go(f, band, min(-n, room), week, now, clamp(float(d.get("offer", 1.0)), .8, 1.5), d.get("approval", 0) >= .5)
+    for key, top in (("people_time", .10), ("control", 3), ("overtime", .25)):
+        if d.get(key) is not None:
+            f[key] = clamp(round(d[key]) if key == "control" else float(d[key]), 0, top)
+    if d.get("share_plan", 0) >= .5:
+        f["clarity"], f["shared"] = min(3, f["clarity"] + .3), 8
+    else:                                                               # a direction nobody repeats fades to the habit
+        f["clarity"] += .1 * (f["genes"]["vision"] - f["clarity"])
     f["pay_goal"] = clamp(float(d.get("pay", f["pay_goal"])), .5, 2.0)
     f["pay"] = clamp(f["pay"] * f["pay_goal"] / standing(f, now), f["pay"], f["pay"] * 1.05)
     f["price"] = min(1.5, max(.5, min(f["price"] * 1.1, max(f["price"] * .9, float(d["price"])))))
