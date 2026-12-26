@@ -311,7 +311,7 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaises(CodingError, msg=bad):
                 validate_profile({**base, **bad}, root)
         self.assertEqual(validate_profile({**base, "reasoning_effort": " High "}, root)["reasoning_effort"], "high")
-        for good in ("low", "medium", "high"):
+        for good in ("low", "medium", "high", "xhigh", "max"):
             self.assertEqual(validate_profile({**base, "reasoning_effort": good}, root)["reasoning_effort"], good)
         self.assertNotIn("reasoning_effort", validate_profile(base, root))
         for name in harnesses.NAMES:

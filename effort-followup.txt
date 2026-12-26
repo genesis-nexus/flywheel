@@ -1,0 +1,225 @@
+diff --git a/desktop/subscriptions/bridge.js b/desktop/subscriptions/bridge.js
+index 9200169..b38d1f1 100644
+--- a/desktop/subscriptions/bridge.js
++++ b/desktop/subscriptions/bridge.js
+@@ -45,6 +45,19 @@ function messageText(value) {
+   throw new Error('This worker accepts text and file-tool messages');
+ }
+ 
++// Efforts the plan models accept. Hermes sends "medium" to every custom endpoint, which is also the default, and can
++// send "none" on a retry, which GPT-6 models refuse. Anything outside this list is left unset.
++const EFFORTS = new Set(['low','medium','high','xhigh','max']);
++const LIMIT_MS = 150000, SLOW_LIMIT_MS = 600000;
++
++function effortOf(body) {
++  const value = typeof body?.reasoning_effort === 'string' ? body.reasoning_effort.trim().toLowerCase() : '';
++  return EFFORTS.has(value) ? value : null;
++}
++
++// Deep reasoning can think for minutes before the first word.
++const limitFor = body => ['high','xhigh','max'].includes(effortOf(body)) ? SLOW_LIMIT_MS : LIMIT_MS;
++
+ function validate(body, model) {
+   if (body.model !== model || !Array.isArray(body.messages) || !body.messages.length)
+     throw new Error('Select the connected model');
+@@ -61,12 +74,13 @@ function validate(body, model) {
+   }
+ }
+ 
+-function respond(res, model, stream, {usage, ...message}, includeUsage) {
++// `effort` is the level the provider says it used, so a caller can tell a dropped setting from an honoured one.
++function respond(res, model, stream, {usage, effort, ...message}, includeUsage) {
+   const common = {id:'chatcmpl-' + randomUUID(), model, created:Math.floor(Date.now()/1000)};
+   const finish = message.tool_calls?.length ? 'tool_calls' : 'stop';
+   if (!stream) {
+     res.writeHead(200, {'Content-Type':'application/json'});
+-    return res.end(JSON.stringify({...common, object:'chat.completion', ...(usage && {usage}), choices:[{index:0, message, finish_reason:finish}]}));
++    return res.end(JSON.stringify({...common, object:'chat.completion', ...(usage && {usage}), ...(effort && {reasoning_effort:effort}), choices:[{index:0, message, finish_reason:finish}]}));
+   }
+   // Each tool call needs a stable index in the Hermes streaming protocol.
+   const delta = {...message};
+@@ -129,7 +143,7 @@ async function listen(directory, provider, model, complete, account = null, refr
+     if (active.size >= 4) return meteredReply(429, 'This desktop connection is busy');
+     const controller = new AbortController();
+     active.add(controller);
+-    const timer = setTimeout(() => controller.abort(), 150000);
++    let timer = setTimeout(() => controller.abort(), LIMIT_MS);
+     res.on('close', () => controller.abort());
+     try {
+       let size = 0;
+@@ -144,6 +158,8 @@ async function listen(directory, provider, model, complete, account = null, refr
+         body = JSON.parse(Buffer.concat(chunks));
+         validate(body, model);
+       } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
++      clearTimeout(timer);
++      timer = setTimeout(() => controller.abort(), limitFor(body));
+       const message = await complete(body, controller.signal);
+       await meter(200, message.usage);
+       if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true);
+@@ -224,4 +240,4 @@ async function listen(directory, provider, model, complete, account = null, refr
+   const idle = () => active.size ? new Promise(resolve => idleWaiters.add(resolve)) : Promise.resolve();
+   return {stop, idle};
+ }
+-module.exports = {listen, messageText, validate};
++module.exports = {effortOf, limitFor, listen, messageText, validate};
+diff --git a/desktop/subscriptions/chatgpt.js b/desktop/subscriptions/chatgpt.js
+index 3d11248..d0a0e76 100644
+--- a/desktop/subscriptions/chatgpt.js
++++ b/desktop/subscriptions/chatgpt.js
+@@ -3,7 +3,7 @@ const http = require('node:http');
+ const fs = require('node:fs/promises');
+ const os = require('node:os');
+ const path = require('node:path');
+-const {messageText} = require('./bridge');
++const {messageText, effortOf} = require('./bridge');
+ 
+ const issuer = 'https://auth.openai.com';
+ const resource = 'https://api.openai.com/v1';
+@@ -230,7 +230,7 @@ function responsesInput(body) {
+   const request = {model:body.model, store:false, stream:true, instructions:instructions.join('\n\n'), input};
+   // A caller that asks for a reasoning effort gets it forwarded to the endpoint that takes one. Every other
+   // request is built exactly as before, with no field added, so existing callers behave as they do today.
+-  const effort = reasoningEffort(body);
++  const effort = effortOf(body);
+   if (effort) request.reasoning = {effort};
+   // A caller that asks for a JSON schema gets it forwarded the same way, whether or not the request carries
+   // tools: the endpoint accepts a reasoning effort, a schema and tools together, which is what a coding
+@@ -256,15 +256,6 @@ function responseFormat(body) {
+   return format;
+ }
+ 
+-// The chat-completions field a client sends, normalised for the responses endpoint. Absent, empty or
+-// non-string values are treated as unset rather than forwarded.
+-function reasoningEffort(body) {
+-  const value = body?.reasoning_effort;
+-  if (typeof value !== 'string') return null;
+-  const effort = value.trim().toLowerCase();
+-  return effort && effort.length <= 32 ? effort : null;
+-}
+-
+ // Plan limits can arrive as events after the response has opened with HTTP 200.
+ const planLimitStatuses = new Map([
+   ['subscription_sharing_usage_limit_exceeded', 429],
+@@ -305,7 +296,9 @@ async function completed(body) {
+       const u = event.response.usage;
+       const usage = u && {prompt_tokens:u.input_tokens, completion_tokens:u.output_tokens, total_tokens:u.total_tokens,
+         prompt_tokens_details:u.input_tokens_details, completion_tokens_details:u.output_tokens_details};
+-      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls}), ...(usage && {usage})};
++      const effort = event.response.reasoning?.effort;
++      return {role:'assistant', content:content.join('') || null, ...(calls.length && {tool_calls:calls}), ...(usage && {usage}),
++        ...(typeof effort === 'string' && {effort})};
+     }
+   }
+   throw new Error('ChatGPT stream ended before completion');
+diff --git a/runner/hermes_coding.py b/runner/hermes_coding.py
+index fdd2781..dfbfcd8 100644
+--- a/runner/hermes_coding.py
++++ b/runner/hermes_coding.py
+@@ -30,8 +30,8 @@ PATCH_LIMIT = 24_000
+ PATCH_WARNING = 18_000
+ PATCH_POLL_SECONDS = 15
+ WARNING_TURN_RESERVE = 60  # an advisory turn is only worth spending when this much agent time is left
+-# The efforts the responses endpoint accepts. A profile names one of these or nothing at all.
+-REASONING_EFFORTS = ("minimal", "low", "medium", "high")
++# The efforts the bridge forwards (EFFORTS in desktop/subscriptions/bridge.js). A profile names one of these or nothing at all.
++REASONING_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+ 
+ 
+ class CodingError(ValueError):
+diff --git a/runner/subscription_transport.py b/runner/subscription_transport.py
+index a2ab6c8..03bb627 100644
+--- a/runner/subscription_transport.py
++++ b/runner/subscription_transport.py
+@@ -43,9 +43,18 @@ def connection(provider, account=None):
+     return record
+ 
+ 
++def patience(data):
++    """Seconds to wait for a completion. Deep reasoning can think for minutes, and the bridge allows it 600."""
++    try:
++        effort = json.loads(data).get("reasoning_effort")
++    except (ValueError, AttributeError):
++        effort = None
++    return 620 if isinstance(effort, str) and effort.strip().lower() in ("high", "xhigh", "max") else 155
++
++
+ def desktop(record, method, path, data=None, *, status_file=None):
+     # Never follow redirects, proxy settings, or worker-supplied addresses.
+-    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else 155)
++    conn = http.client.HTTPConnection("127.0.0.1", record["port"], timeout=3 if data is None else patience(data))
+     try:
+         conn.request(method, path, data, {"Content-Type": "application/json", "Authorization": "Bearer " + record["token"]})
+         response = conn.getresponse()
+diff --git a/tests/subscriptions.js b/tests/subscriptions.js
+index df2374b..f0b9e7c 100644
+--- a/tests/subscriptions.js
++++ b/tests/subscriptions.js
+@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
+ const path = require('node:path');
+ const os = require('node:os');
+ const crypto = require('node:crypto');
+-const {listen} = require('../desktop/subscriptions/bridge');
++const {listen, limitFor} = require('../desktop/subscriptions/bridge');
+ const {connect, completed, identity, credential, responsesInput} = require('../desktop/subscriptions/chatgpt');
+ const {copilotComplete} = require('../desktop/subscriptions/copilot');
+ 
+@@ -24,7 +24,7 @@ test('a reasoning effort is forwarded only when the request asks for one', () =>
+   const {reasoning,...rest} = asked;
+   assert.deepEqual(rest, plain);
+ 
+-  for (const value of [undefined, null, '', '   ', 42, {}, []]) {
++  for (const value of [undefined, null, '', '   ', 42, {}, [], 'none', 'minimal', 'banana']) {
+     const body = responsesInput({model:'fixture',messages,reasoning_effort:value});
+     assert.equal('reasoning' in body, false, 'reasoning forwarded for ' + JSON.stringify(value));
+   }
+@@ -163,6 +163,25 @@ test('ChatGPT replays Hermes instructions, function calls, and tool results usin
+   await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
+ });
+ 
++test('a reply says which reasoning effort was used, and deep efforts get longer', async () => {
++  const frame = reasoning => [Buffer.from('data: ' + JSON.stringify({type:'response.completed', response:{reasoning,
++    output:[{type:'message', content:[{type:'output_text', text:'ok'}]}]}}) + '\n\n')];
++  assert.equal((await completed(frame({effort:'high'}))).effort, 'high');
++  assert.equal('effort' in await completed(frame(undefined)), false);
++  assert.equal(limitFor({}), limitFor({reasoning_effort:'medium'}));
++  assert.ok(limitFor({reasoning_effort:'high'}) > limitFor({reasoning_effort:'medium'}));
++
++  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-effort-'));
++  const connection = await listen(dir, 'chatgpt', 'fixture', async asked => ({role:'assistant', content:'ok', effort:asked.reasoning_effort}));
++  try {
++    const {port, token} = JSON.parse(await fs.readFile(path.join(dir, 'chatgpt.json'), 'utf8'));
++    const reply = await (await fetch('http://127.0.0.1:' + port + '/chatgpt/v1/chat/completions', {method:'POST',
++      headers:{Authorization:'Bearer ' + token}, body:JSON.stringify({model:'fixture', messages:[{role:'user', content:'hi'}], reasoning_effort:'high'})})).json();
++    assert.equal(reply.reasoning_effort, 'high');
++    assert.deepEqual(reply.choices[0].message, {role:'assistant', content:'ok'});
++  } finally { await connection.stop(); }
++});
++
+ test('ChatGPT stream failures carry HTTP statuses only for known plan-limit codes', async () => {
+   const fail = event => completed([Buffer.from('data: ' + JSON.stringify(event) + '\n\n')]);
+   const failed = code => ({type:'response.failed', response:{error:{code}}});
+diff --git a/tests/subscriptions.py b/tests/subscriptions.py
+index afdcf44..42282d8 100644
+--- a/tests/subscriptions.py
++++ b/tests/subscriptions.py
+@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
+ from runner.hermes_coding import load_profile
+ from runner.console_service import CodingConsole
+ from runner.subscriptions import authorize, hermes_command, worker_command
+-from runner.subscription_transport import check_connection
++from runner.subscription_transport import check_connection, patience
+ 
+ 
+ class SubscriptionTests(unittest.TestCase):
+@@ -69,6 +69,11 @@ class SubscriptionTests(unittest.TestCase):
+                 os.environ["FLYWHEEL_SUBSCRIPTIONS_DIR"] = str(root)
+                 self.assertEqual(connection("chatgpt", "a1")["port"], 2222)
+ 
++    def test_deep_reasoning_waits_longer_than_the_bridge(self):
++        waits = [patience(json.dumps({"reasoning_effort": e}).encode()) for e in (None, "medium", 3, " HIGH ", "max")]
++        self.assertEqual(waits, [155, 155, 155, 620, 620])
++        self.assertEqual([patience(body) for body in (b"{}", b"[]", b"not json")], [155, 155, 155])
++
+     def test_only_the_owners_live_local_lease_can_spend(self):
+         db = self.home / "hub.sqlite"
+         run = dict(owner="developer",target="local/developer",status="running",attempt=1,
