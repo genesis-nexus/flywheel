@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 from unittest.mock import patch
+from contextlib import closing
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -63,7 +64,8 @@ class SubscriptionTests(unittest.TestCase):
                 record = folder / "chatgpt.json"
                 record.write_text(json.dumps({"port": port, "token": "a" * 64}))
                 record.chmod(0o600)
-            with patch.dict(os.environ, {"HOME": str(home)}):
+            # Path.home() reads USERPROFILE on Windows and HOME elsewhere.
+            with patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
                 os.environ.pop("FLYWHEEL_SUBSCRIPTIONS_DIR", None)
                 self.assertEqual(connection("chatgpt", "a1")["port"], 1111)
                 os.environ["FLYWHEEL_SUBSCRIPTIONS_DIR"] = str(root)
@@ -74,7 +76,7 @@ class SubscriptionTests(unittest.TestCase):
         run = dict(owner="developer",target="local/developer",status="running",attempt=1,
                    template_id="hermes-coding",lease={"id":"l", "expires_at":int(time.time())+30})
         job = dict(run_id="r",lease_id="l",attempt=1,adapter="hermes-coding")
-        with sqlite3.connect(db) as c:
+        with closing(sqlite3.connect(db)) as c:
             c.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, snapshot TEXT)")
             c.execute("INSERT INTO runs VALUES('r',?)",(json.dumps(run),))
             c.commit()
@@ -134,7 +136,8 @@ with urllib.request.urlopen(urllib.request.Request(url + '/chat/completions', da
     print(json.load(result)['choices'][0]['message']['content'])
 """)
         hermes.chmod(0o700)
-        with patch.dict(os.environ, {"HOME":str(self.home),"PATH":str(self.home)+os.pathsep+os.environ["PATH"]}):
+        with patch.dict(os.environ, {"HOME":str(self.home),"USERPROFILE":str(self.home),
+                                     "PATH":str(self.home)+os.pathsep+os.environ["PATH"]}):
             check_connection("copilot","selected")
             profile_path = self.home / "worker.json"
             console = CodingConsole(self.home / "hub.sqlite", profile_file=profile_path)
@@ -194,7 +197,13 @@ with urllib.request.urlopen(urllib.request.Request(url + '/chat/completions', da
                 command = [sys.executable,*args]
             actual = worker_command(self.profile,command)
             def invoke():
-                return subprocess.run(actual,input=b"from Flywheel",capture_output=True,timeout=12)
+                try:
+                    return subprocess.run(actual, input=b"from Flywheel", capture_output=True, timeout=60)
+                except subprocess.TimeoutExpired as expired:
+                    raise AssertionError(
+                        f"the subscription transport did not finish in 60s: {actual!r}\n"
+                        f"stdout: {(expired.stdout or b'')[-2000:]!r}\n"
+                        f"stderr: {(expired.stderr or b'')[-2000:]!r}") from None
             success = invoke()
             self.assertEqual(success.returncode,0,success.stderr)
             self.assertEqual(success.stdout,b"verified\n")

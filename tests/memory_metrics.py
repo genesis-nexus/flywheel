@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from contextlib import closing
 import sys
 import tempfile
 import time
@@ -104,7 +105,7 @@ class Metrics(unittest.TestCase):
         with patch("memory.metrics.time.time",return_value=time.time()+31*86400):
             write(1)
             self.assertEqual(metrics.report(self.journal,"alice",720)["operations"][0]["calls"],1)
-            with sqlite3.connect(self.journal) as c:self.assertEqual(c.execute("select count(*) from context_hour").fetchone()[0],1)
+            with closing(sqlite3.connect(self.journal)) as c:self.assertEqual(c.execute("select count(*) from context_hour").fetchone()[0],1)
 
     def test_run_chart_counts_all_visible_runs_in_window(self):
         now = 2_000_000_123

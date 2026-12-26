@@ -429,7 +429,7 @@ class CodingTests(unittest.TestCase):
         self.assertEqual((reason, record), ("agent timed out", dict(phases=phases, last_output=last)))
         self.assertIsNone(session.saved)
         import sqlite3
-        with sqlite3.connect(self.root / "jobs.sqlite") as c:
+        with closing(sqlite3.connect(self.root / "jobs.sqlite")) as c:
             stored = c.execute("SELECT error FROM coding_jobs WHERE lease=?", (key,)).fetchone()[0]
         reason, _, record = stored.partition("\n\nRun record: ")
         self.assertEqual((reason, json.loads(record)), ("agent timed out", dict(phases=phases, last_output=last)))
