@@ -227,7 +227,42 @@ function responsesInput(body) {
         name:call.function.name, arguments:call.function.arguments});
     }
   }
-  return {model:body.model, store:false, stream:true, instructions:instructions.join('\n\n'), input};
+  const request = {model:body.model, store:false, stream:true, instructions:instructions.join('\n\n'), input};
+  // A caller that asks for a reasoning effort gets it forwarded to the endpoint that takes one. Every other
+  // request is built exactly as before, with no field added, so existing callers behave as they do today.
+  const effort = reasoningEffort(body);
+  if (effort) request.reasoning = {effort};
+  // A caller that asks for a JSON schema gets it forwarded the same way, whether or not the request carries
+  // tools: the endpoint accepts a reasoning effort, a schema and tools together, which is what a coding
+  // client sends. Anything without a schema object is treated as unset rather than forwarded.
+  const format = responseFormat(body);
+  if (format) request.text = {format};
+  return request;
+}
+
+// The chat-completions response_format, normalised for the responses endpoint. Both a name and a schema
+// object are required: the endpoint refuses a nameless schema with a 400, and a caller that sends one is
+// better served by the request going out as before than by it failing on a field it did not set properly.
+// Absent, empty, whitespace-only or wrongly typed values are treated as unset, like every other optional
+// field here.
+function responseFormat(body) {
+  const wanted = body?.response_format?.json_schema;
+  if (!wanted || typeof wanted !== 'object') return null;
+  const name = typeof wanted.name === 'string' ? wanted.name.trim() : '';
+  if (!name) return null;
+  if (!wanted.schema || typeof wanted.schema !== 'object' || Array.isArray(wanted.schema)) return null;
+  const format = {type:'json_schema', name, schema:wanted.schema};
+  if (wanted.strict === true) format.strict = true;
+  return format;
+}
+
+// The chat-completions field a client sends, normalised for the responses endpoint. Absent, empty or
+// non-string values are treated as unset rather than forwarded.
+function reasoningEffort(body) {
+  const value = body?.reasoning_effort;
+  if (typeof value !== 'string') return null;
+  const effort = value.trim().toLowerCase();
+  return effort && effort.length <= 32 ? effort : null;
 }
 
 // Plan limits can arrive as events after the response has opened with HTTP 200.
@@ -354,5 +389,5 @@ async function connect(ctx, openBrowser) {
     return completed(res.body);
   }, refresh};
 }
-module.exports = {connect, identity, responsesInput, completed, credential, grant, request, issuer, resource, usageScope,
+module.exports = {connect, identity, responsesInput, responseFormat, completed, credential, grant, request, issuer, resource, usageScope,
   desktopProbeDir, probeEnabled, recordNames};
