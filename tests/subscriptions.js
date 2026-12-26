@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const {listen} = require('../desktop/subscriptions/bridge');
+const {listen, limitFor} = require('../desktop/subscriptions/bridge');
 const {connect, completed, identity, credential, responsesInput} = require('../desktop/subscriptions/chatgpt');
 const {copilotComplete} = require('../desktop/subscriptions/copilot');
 
@@ -24,7 +24,7 @@ test('a reasoning effort is forwarded only when the request asks for one', () =>
   const {reasoning,...rest} = asked;
   assert.deepEqual(rest, plain);
 
-  for (const value of [undefined, null, '', '   ', 42, {}, []]) {
+  for (const value of [undefined, null, '', '   ', 42, {}, [], 'none', 'minimal', 'banana']) {
     const body = responsesInput({model:'fixture',messages,reasoning_effort:value});
     assert.equal('reasoning' in body, false, 'reasoning forwarded for ' + JSON.stringify(value));
   }
@@ -161,6 +161,25 @@ test('ChatGPT replays Hermes instructions, function calls, and tool results usin
     {type:'function_call',call_id:call.id,...call.function}]}})+'\r\n\r\n';
   assert.deepEqual((await completed([Buffer.from(frame.slice(0,7)),Buffer.from(frame.slice(7))])).tool_calls,[call]);
   await assert.rejects(completed([Buffer.from('data: [DONE]\n\n')]),/before completion/);
+});
+
+test('a reply says which reasoning effort was used, and deep efforts get longer', async () => {
+  const frame = reasoning => [Buffer.from('data: ' + JSON.stringify({type:'response.completed', response:{reasoning,
+    output:[{type:'message', content:[{type:'output_text', text:'ok'}]}]}}) + '\n\n')];
+  assert.equal((await completed(frame({effort:'high'}))).effort, 'high');
+  assert.equal('effort' in await completed(frame(undefined)), false);
+  assert.equal(limitFor({}), limitFor({reasoning_effort:'medium'}));
+  assert.ok(limitFor({reasoning_effort:'high'}) > limitFor({reasoning_effort:'medium'}));
+
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fw-effort-'));
+  const connection = await listen(dir, 'chatgpt', 'fixture', async asked => ({role:'assistant', content:'ok', effort:asked.reasoning_effort}));
+  try {
+    const {port, token} = JSON.parse(await fs.readFile(path.join(dir, 'chatgpt.json'), 'utf8'));
+    const reply = await (await fetch('http://127.0.0.1:' + port + '/chatgpt/v1/chat/completions', {method:'POST',
+      headers:{Authorization:'Bearer ' + token}, body:JSON.stringify({model:'fixture', messages:[{role:'user', content:'hi'}], reasoning_effort:'high'})})).json();
+    assert.equal(reply.reasoning_effort, 'high');
+    assert.deepEqual(reply.choices[0].message, {role:'assistant', content:'ok'});
+  } finally { await connection.stop(); }
 });
 
 test('ChatGPT stream failures carry HTTP statuses only for known plan-limit codes', async () => {

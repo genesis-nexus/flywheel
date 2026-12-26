@@ -45,6 +45,19 @@ function messageText(value) {
   throw new Error('This worker accepts text and file-tool messages');
 }
 
+// Efforts the plan models accept. Hermes sends "medium" to every custom endpoint, which is also the default, and can
+// send "none" on a retry, which GPT-6 models refuse. Anything outside this list is left unset.
+const EFFORTS = new Set(['low','medium','high','xhigh','max']);
+const LIMIT_MS = 150000, SLOW_LIMIT_MS = 600000;
+
+function effortOf(body) {
+  const value = typeof body?.reasoning_effort === 'string' ? body.reasoning_effort.trim().toLowerCase() : '';
+  return EFFORTS.has(value) ? value : null;
+}
+
+// Deep reasoning can think for minutes before the first word.
+const limitFor = body => ['high','xhigh','max'].includes(effortOf(body)) ? SLOW_LIMIT_MS : LIMIT_MS;
+
 function validate(body, model) {
   if (body.model !== model || !Array.isArray(body.messages) || !body.messages.length)
     throw new Error('Select the connected model');
@@ -61,12 +74,13 @@ function validate(body, model) {
   }
 }
 
-function respond(res, model, stream, {usage, ...message}, includeUsage) {
+// `effort` is the level the provider says it used, so a caller can tell a dropped setting from an honoured one.
+function respond(res, model, stream, {usage, effort, ...message}, includeUsage) {
   const common = {id:'chatcmpl-' + randomUUID(), model, created:Math.floor(Date.now()/1000)};
   const finish = message.tool_calls?.length ? 'tool_calls' : 'stop';
   if (!stream) {
     res.writeHead(200, {'Content-Type':'application/json'});
-    return res.end(JSON.stringify({...common, object:'chat.completion', ...(usage && {usage}), choices:[{index:0, message, finish_reason:finish}]}));
+    return res.end(JSON.stringify({...common, object:'chat.completion', ...(usage && {usage}), ...(effort && {reasoning_effort:effort}), choices:[{index:0, message, finish_reason:finish}]}));
   }
   // Each tool call needs a stable index in the Hermes streaming protocol.
   const delta = {...message};
@@ -129,7 +143,7 @@ async function listen(directory, provider, model, complete, account = null, refr
     if (active.size >= 4) return meteredReply(429, 'This desktop connection is busy');
     const controller = new AbortController();
     active.add(controller);
-    const timer = setTimeout(() => controller.abort(), 150000);
+    let timer = setTimeout(() => controller.abort(), LIMIT_MS);
     res.on('close', () => controller.abort());
     try {
       let size = 0;
@@ -144,6 +158,8 @@ async function listen(directory, provider, model, complete, account = null, refr
         body = JSON.parse(Buffer.concat(chunks));
         validate(body, model);
       } catch { return reply(400, 'Invalid request or model does not match the active connection'); }
+      clearTimeout(timer);
+      timer = setTimeout(() => controller.abort(), limitFor(body));
       const message = await complete(body, controller.signal);
       await meter(200, message.usage);
       if (!res.destroyed) respond(res, model, body.stream === true, message, body.stream_options?.include_usage === true);
@@ -231,4 +247,4 @@ async function listen(directory, provider, model, complete, account = null, refr
   const idle = () => active.size ? new Promise(resolve => idleWaiters.add(resolve)) : Promise.resolve();
   return {stop, idle};
 }
-module.exports = {listen, messageText, validate};
+module.exports = {effortOf, limitFor, listen, messageText, validate};
