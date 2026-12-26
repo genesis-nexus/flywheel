@@ -24,6 +24,10 @@ def rules(v):
 def run(seed, pace="base", weeks=104, firms=8, decide=rules):
     decision = decide({"seed": seed})
     return {"firms": [{"cash": float(decision["price"]) * 1000.0}], "failures": 0, "events": []}
+
+
+def score(result):
+    return sum(firm["cash"] for firm in result["firms"])
 '''
 
 SEED_POLICY = '''
