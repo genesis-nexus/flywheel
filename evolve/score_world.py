@@ -6,7 +6,7 @@ Each evaluation gets one child process, and only one JSON line per leadership me
 crosses in each direction: a view out, a decision back. The child is given no output
 path, no baseline vector and no file this process holds.
 
-The search ranks on the mean paired cash gain over ``rules()`` across seeds 1 to 48, and
+The search ranks on the mean paired gain in ``world.score`` over ``rules()`` across seeds 1 to 48, and
 the confirmation pass scores seeds 49 to 144 and passes at 60 wins or more.
 """
 
@@ -32,15 +32,15 @@ TIMEOUT_SECONDS = 60
 TOLERANCE = 0.5
 DEFAULT_TARGETS = Path("/opt/evolve/base/evolve/targets")
 
-# Baseline cash, ``sum(f["cash"] for f in firms)`` at week 104 with ``world.rules``,
-# measured on the supplied world (sha256 16443e45b726a4d96bf40fe33a2a437426a5debc7963262bd95fa1bc38f1e55e).
+# Baseline value, ``world.score`` at week 104 with ``world.rules``, measured on the supplied
+# world (sha256 a8f60bc53245d458a559634c93af1852d32ddf6c415b1895acaf2bdc491fcbd4).
 BASELINE = (
-    2744.4052, 3753.7468, 3409.5643, 2029.6040, 2217.7132, 2926.1953, 2632.0560, 3330.6597,
-    2599.6053, 2471.2510, 2578.8423, 1391.2107, 2879.7313, 3031.1862, 3426.6668, 2348.7003,
-    1970.7240, 2625.1873, 1952.4353, 2569.7763, 2178.4527, 3334.3132, 2956.3632, 3573.5014,
-    2655.4598, 1912.9169, 1854.1693, 1986.3230, 3607.6354, 1756.8228, 2003.7568, 2680.3980,
-    2704.2092, 2460.5545, 2236.6266, 2806.9326, 2405.9870, 3446.8515, 1961.7832, 2795.4377,
-    3280.9496, 2742.4696, 3336.2880, 3376.6629, 2203.5720, 2152.8478, 3451.0585, 3887.5406,
+    1202.7991, 1254.3044, 1131.5234, 1218.9690, 1212.2883, 1286.8864, 1102.7933, 1080.6904,
+    1228.6688, 1232.6297, 1194.1411, 1222.2703, 1358.0767, 1282.2697, 1249.6620, 1304.3858,
+    1195.1977, 1196.5274, 1486.6846, 1262.0251, 1194.0618, 1212.9421, 1273.2560, 1133.4042,
+    1059.6240, 1337.6224, 1276.3340, 1220.3711, 1441.1573, 1184.0699, 1278.8865, 1262.7491,
+    1089.6317, 1212.4003, 1334.8652, 1240.6951, 1243.2058, 1252.3593, 1283.4937, 1233.6333,
+    1264.0638, 1196.5578, 1262.9177, 1307.5827, 1198.8129, 1246.1366, 1368.4984, 1117.1119,
 )
 
 # The child reads one JSON line, answers with one, and checks on ``done`` that the policy
@@ -230,12 +230,13 @@ class Sandbox:
             self.scratch.cleanup()
 
 
-def _cash(world, seed, decide):
-    return sum(firm["cash"] for firm in world.run(seed, decide=decide)["firms"])
+def _worth(world, seed, decide):
+    """The world decides what counts, so replacement money and unpaid dues can't pass as profit."""
+    return world.score(world.run(seed, decide=decide))
 
 
 def _baseline(world, seeds):
-    return tuple(_cash(world, seed, world.rules) for seed in seeds)
+    return tuple(_worth(world, seed, world.rules) for seed in seeds)
 
 
 def _check_baseline(world):
@@ -264,7 +265,7 @@ def _run(world, program, targets, seeds, timeout, repeat):
             for seed in seeds:
                 sandbox.seed = seed
                 try:
-                    pass_.append(_cash(world, seed, sandbox.decide))
+                    pass_.append(_worth(world, seed, sandbox.decide))
                 except Failure as error:
                     raise Failure(str(error) if "seed" in str(error) else f"{error} on seed {seed}") from None
             passes.append(pass_)
@@ -282,22 +283,22 @@ def _rows(seeds, values):
 
 
 def _search(world, program, targets, timeout, baseline):
-    cash = _run(world, program, targets, SEARCH_SEEDS, timeout, 2)
-    gains = [got - want for got, want in zip(cash, baseline)]
+    worth = _run(world, program, targets, SEARCH_SEEDS, timeout, 2)
+    gains = [got - want for got, want in zip(worth, baseline)]
     combined = sum(gains) / len(gains)
-    return {"unit": UNIT, "combined_score": combined, "cases": _rows(SEARCH_SEEDS, cash)}
+    return {"unit": UNIT, "combined_score": combined, "cases": _rows(SEARCH_SEEDS, worth)}
 
 
 def _confirm(world, program, targets, timeout):
-    cash = _run(world, program, targets, CONFIRM_SEEDS, timeout, 1)
+    worth = _run(world, program, targets, CONFIRM_SEEDS, timeout, 1)
     baseline = _baseline(world, CONFIRM_SEEDS)
-    wins = sum(1 for got, want in zip(cash, baseline) if got > want)
+    wins = sum(1 for got, want in zip(worth, baseline) if got > want)
     return {
         "unit": UNIT,
         "combined_score": wins,
         "passed": wins >= CONFIRM_WINS,
-        # No seed row exists for these cases, so record the gain rather than the cash.
-        "cases": _rows(CONFIRM_SEEDS, [got - want for got, want in zip(cash, baseline)]),
+        # No seed row exists for these cases, so record the gain rather than the score.
+        "cases": _rows(CONFIRM_SEEDS, [got - want for got, want in zip(worth, baseline)]),
     }
 
 
