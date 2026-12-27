@@ -78,8 +78,8 @@ AVERAGE_MONTH = sum(MONTH_CAPACITY) / 12
 REGIONS = {"us": (.025, .024, .022, .8, .6, 0), "uk": (.016, .012, .013, .4, .8, .08),
            "nordics": (.027, .023, .021, .2, .9, .10), "netherlands": (.018, .012, .013, .3, .9, .08),
            "australia": (.020, .013, .019, .3, .9, .10),
-           "gulf": (-.047, .091, .010, .6, .2, 0)}   # IMF regional outlook Oct 2026, GCC: about -4.8% in 2026 and
-           # +9.1% in 2027 [forecast]; no source gives 2028, so that slot stays a guess
+           "gulf": (-.048, .091, .010, .6, .2, 0)}   # IMF regional outlook Oct 2026, GCC: -4.8% in 2026 and +9.1% in
+           # 2027 [forecast]; no source gives 2028, so that slot stays a guess
 SERVICES_GROWTH, GDP_PULL = .021, 2.0     # [forecast, ISG], [guess]
 RIVAL_SITES = "India, the Philippines or the Middle East"
 

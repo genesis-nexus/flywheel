@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ROOT / "evolve" / "targets"
 WORLD_PATH = TARGETS / "world.py"
 POLICY_PATH = TARGETS / "world_policy.py"
-WORLD_SHA256 = "3d1731976a27b13c9f3f79718fa891f3d3141efad4ad5e521e5485122b1a638f"
+WORLD_SHA256 = "a4b01e1a8ccb8f2eb03da8c62b02d81bb61304be0f346803767fde1fbee2f33f"
 
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(TARGETS))
@@ -266,6 +266,8 @@ class WorldMarketTests(unittest.TestCase):
         for name, row in regions.items():
             for slot, year in enumerate((2026, 2027, 2028)):
                 want = row["gdp"].get(year)
+                if isinstance(want, dict):        # a slot may carry its own type, confidence and source
+                    want = want.get("value")
                 if want is None:
                     continue
                 self.assertAlmostEqual(world.REGIONS[name][slot], want, places=3,

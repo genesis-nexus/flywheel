@@ -103,7 +103,11 @@ client_markets:
     nordics:     {gdp: {2026: 0.027, 2027: 0.023, 2028: 0.021}, currency: SEK, src: oecd_se, policy_volatility: 0.2, checks: 0.9, note: "Sweden stands in for the Nordics"}
     netherlands: {gdp: {2026: 0.018, 2027: 0.012, 2028: 0.013}, currency: EUR, src: oecd_nl, policy_volatility: 0.3, checks: 0.9}
     australia:   {gdp: {2026: 0.020, 2027: 0.013, 2028: 0.019}, currency: AUD, src: oecd_au, policy_volatility: 0.3, checks: 0.9}
-    gulf:        {gdp: {2026: -0.047, 2027: 0.091, 2028: 0.010}, currency: USD_PEG, src: imf_reo_meca_2026, policy_volatility: 0.6, checks: 0.2, note: "GCC aggregate, IMF regional outlook October 2026: a contraction of about 4.8 per cent in 2026 and 9.1 per cent growth in 2027. No source gives 2028, so 0.010 is a guess carried over from the original draft"}
+    gulf:        {gdp: {2026: {value: -0.048, type: FORECAST, conf: high, src: imf_reo_meca_2026},
+                         2027: {value: 0.091, type: FORECAST, conf: medium, src: imf_reo_meca_2026},
+                         2028: {value: 0.010, type: ASSUMPTION, conf: low, note: "no source gives 2028; carried over from the first draft"}},
+                  currency: USD_PEG, src: imf_reo_meca_2026, policy_volatility: 0.6, checks: 0.2,
+                  note: "GCC aggregate, IMF regional outlook for the Middle East and Central Asia, October 2026: a contraction of 4.8 per cent in 2026 and 9.1 per cent growth in 2027"}
   policy_scores: {type: ASSUMPTION, conf: low, calibrate_with: [epu_us, vdem], note: "Our own 0 to 1 scores. V-Dem rests on expert coding and its ratings are contested, so keep this layer switchable"}
   policy_state:
     # weekly chance of leaving calm = 0.03 x policy_volatility
@@ -210,8 +214,8 @@ sources:
   oecd_se: https://www.oecd.org/en/publications/oecd-economic-outlook-volume-2026-issue-2_7d1b78b8-en/full-report/sweden_aed3898f.html
   oecd_nl: https://www.oecd.org/en/publications/oecd-economic-outlook-volume-2026-issue-2_7d1b78b8-en/full-report/netherlands_27d6b193.html
   oecd_au: https://www.oecd.org/en/publications/2026/12/oecd-economic-outlook-volume-2026-issue-2_a0662bef/full-report/australia_d9c0f45c.html
-  imf_reo_meca_2026: https://www.imf.org/en/publications/reo/meca/issues/2026/10/22/regional-economic-outlook-middle-east-central-asia-october-2026
-  gulf_imf: https://chipdispatch.com/articles/gulf-funds-sink-30-billion-into-global-tech-as-war-squeezes-budgets   # the trade article the first draft used; it relays the IMF figures above
+  imf_reo_meca_2026: https://www.imf.org/en/news/articles/2026/10/15/tr-101526-middle-east-and-central-asia-department-press-briefing   # the IMF briefing for the October 2026 regional outlook, which states the GCC -4.8% for 2026 and 9.1% for 2027 in text
+  gulf_imf: https://chipdispatch.com/articles/gulf-funds-sink-30-billion-into-global-tech-as-war-squeezes-budgets   # the trade article the first draft used; it relays only the 2026 contraction, not the 2027 rebound
   epu_us: https://fred.stlouisfed.org/series/USEPUINDXM
   vdem: https://www.v-dem.net/documents/75/V-Dem_Institute_Democracy_Report_2026_lowres.pdf
   hire_act: https://outsource-philippines.com/hire-act-outsourcing-tax-explained/
