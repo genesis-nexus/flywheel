@@ -268,8 +268,8 @@ class WorldMarketTests(unittest.TestCase):
                 want = row["gdp"].get(year)
                 if isinstance(want, dict):        # a slot may carry its own type, confidence and source
                     want = want.get("value")
-                if want is None:
-                    continue
+                self.assertIsNotNone(want, f"REGIONS[{name!r}] {year} has no value in sri_lanka_2026.yaml; "
+                                           "a missing slot must be filled, not left to skip the comparison")
                 self.assertAlmostEqual(world.REGIONS[name][slot], want, places=3,
                                        msg=f"REGIONS[{name!r}] {year} disagrees with sri_lanka_2026.yaml ({want})")
 
