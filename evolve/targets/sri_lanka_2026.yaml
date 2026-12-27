@@ -1,0 +1,219 @@
+# Sri Lanka 2026 world: where every number in world.py comes from, and what is still a guess.
+# world.py does not read this file. tests/world_market.py checks that the two agree.
+# Period: 4 Jan 2027 to 31 Dec 2028 (104 weeks). Public or invented figures only, so it is safe for a public repo.
+#
+# type:  LAW | PROPOSAL | FACT | FORECAST | PRACTICE | DERIVED | ASSUMPTION
+# conf:  high | medium | low
+# src:   key in `sources`. Every ASSUMPTION is a starting value to confirm or sweep, not a finding.
+# Legal rows are not legal advice. Have a Sri Lankan labour lawyer check them before publishing.
+
+meta: {world: sri_lanka_2026, version: 3, start: 2027-01-04, weeks: 104, money: USD, local_currency: LKR}
+
+# ---------------------------------------------------------------- 1. HOME MACRO
+home:
+  usd_lkr: {value: 333, range: [325, 375], type: FACT, conf: high, src: cbsl_fx, note: "22 Dec 2026 mid rate. Range is an assumption"}
+  lkr_drift_per_year: {value: 0.03, range: [0.0, 0.06], type: ASSUMPTION, conf: low}
+  inflation: {start: 0.083, target: 0.05, reaches_target: 2027-H2, type: FORECAST, conf: medium, src: cbsl_mpr}
+  policy_rate: {value: 0.09, type: FACT, conf: high, src: cbsl_mpr}
+  gdp_growth: {2026: 0.043, 2027: 0.039, 2028: 0.035, type: FORECAST, conf: high, src: imf_lk}
+  ict_bpm_exports:
+    jan_jun_2026_yoy: {value: 0.176, type: FACT, conf: medium, src: edb_h1}
+    jan_sep_2026_yoy: {value: 0.037, type: FACT, conf: medium, src: edb_9m}
+    implied_q3_2026_yoy: {value: -0.20, type: DERIVED, conf: low, note: "Backed out of the two rows above. EDB figures are estimates and get revised"}
+
+# ---------------------------------------------------------------- 2. EMPLOYMENT LAW AND PAYROLL
+payroll:
+  epf_employer: {value: 0.12, type: LAW, conf: high, src: humanised_pay}
+  etf_employer: {value: 0.03, type: LAW, conf: high, src: humanised_pay}
+  gratuity: {months_per_year: 0.5, vests_after_years: 5, min_headcount: 15, headcount_test: any day in prior 12 months, pay_within_days: 30, paid_on_resignation: true, type: LAW, conf: high, src: humanised_pay}
+  bonus: {target_share_of_annual_pay: 0.10, company_multiplier: [0.65, 1.15], paid_month: 9, type: PRACTICE, conf: medium, note: "Practitioner estimate, rounded"}
+  market_pay_growth: {2027: 0.08, 2028: 0.06, type: ASSUMPTION, conf: low, note: "Follows inflation easing from 8.3% to 5%"}
+  loaded_multiplier: {value: 1.292, type: DERIVED, conf: medium, formula: "1 + 0.12 + 0.03 + 1/24 + 0.10"}
+  apit_monthly_relief_lkr: {to_2027_03: 150000, from_2027_04: 162500, type: PROPOSAL, conf: medium, src: budget_2027}
+termination:
+  applies_from_headcount: {value: 15, type: LAW, conf: high, src: humanised_law}
+  applies_after_days: {value: 180, type: LAW, conf: high, src: humanised_law}
+  lawful_routes: {value: [written_consent, commissioner_approval, disciplinary_cause], type: LAW, conf: high, src: desaram}
+  months_per_year_by_service: {value: [[1, 5, 2.5], [6, 14, 2.0], [15, 19, 1.5], [20, 24, 1.0], [25, 34, 0.5]], max_months: 48, type: LAW, conf: high, src: humanised_law}
+  cap_lkr: {value: 2500000, type: LAW, conf: high, src: desaram}
+  commissioner_delay_weeks: {value: 16, range: [8, 26], type: ASSUMPTION, conf: low, note: "Salary continues while waiting"}
+  voluntary_exit: {offer_multiple: [0.8, 1.5], accept_at_legal_formula: 0.6, type: ASSUMPTION, conf: low}
+  notice_weeks: {junior: 4, senior: 8, type: ASSUMPTION, conf: low}
+capacity:
+  gazetted_holidays_2027: {value: 25, on_weekdays: 18, type: LAW, conf: high, src: holidays}
+  leave_days: {annual: 14, casual: 7, type: LAW, conf: high, src: humanised_pay}
+  productive_days_2027: {value: 222, type: DERIVED, conf: medium}
+  month_capacity: {value: [0.95, 0.97, 0.93, 0.80, 0.92, 0.96, 1.0, 0.97, 0.97, 0.93, 0.97, 0.85], type: ASSUMPTION, conf: low}
+  month_attrition: {value: [1.05, 1.05, 1.05, 1.05, 1.05, 1.05, 0.95, 0.85, 0.9, 1.35, 1.3, 1.0], type: ASSUMPTION, conf: low, note: "People wait for the September bonus, then leave"}
+attrition:
+  yearly_outcome: {value: 0.18, type: PRACTICE, conf: medium, note: "Confirmed as realistic by a practitioner. Average over all firms when they give normal raises"}
+  starting_rate: {value: 0.18, type: DERIVED, conf: medium, note: "Set so the average over firms, seasons and job markets comes out at 18%"}
+  pay_10_percent_behind_adds_points: {value: 3, type: PRACTICE, conf: medium, note: "A practitioner put a skipped raise at a few points, not double"}
+  jobs_elsewhere: {left_after_each_cheaper_ai_model: 0.96, layoff_wave: 0.7, type: ASSUMPTION, conf: low, note: "Direction from a practitioner: AI cost cutting leaves few jobs, so few people take the risk of leaving. Size is a guess"}
+hiring: {lag_weeks: {senior: 10, junior: 5}, cost_months_of_pay: 1.5, ramp_weeks: 12, type: ASSUMPTION, conf: low}
+
+# ---------------------------------------------------------------- 3. ROLES (gross LKR per month: low, typical, high)
+roles:
+  intern:          {pay: [30000, 50000, 80000],    output: 0.20, type: ASSUMPTION, conf: low}
+  associate_se:    {pay: [90000, 105000, 130000],  output: 0.50, type: DERIVED, conf: low, src: glassdoor}
+  software_eng:    {pay: [104000, 175000, 263000], output: 0.75, type: FACT, conf: high, n: 4969, src: glassdoor}
+  senior_se:       {pay: [188000, 260000, 394000], output: 1.00, type: FACT, conf: high, n: 2356, src: glassdoor}
+  assoc_tech_lead: {pay: [275000, 330000, 519000], output: 1.10, type: DERIVED, conf: medium, n: 298, src: glassdoor, note: "Glassdoor median 363k. Smoothed so the ladder rises"}
+  tech_lead:       {pay: [257000, 400000, 561000], output: 1.20, type: DERIVED, conf: medium, n: 221, src: glassdoor, note: "Glassdoor median 345k. Smoothed"}
+  architect:       {pay: [465000, 661000, 988000], output: 1.40, type: FACT, conf: medium, n: 86, src: glassdoor}
+  qe_engineer:     {pay: [65000, 105000, 195000],  output: 0.70, type: FACT, conf: high, n: 248, src: glassdoor}
+  qe_lead:         {pay: [206000, 272000, 450000], output: 1.00, type: FACT, conf: medium, n: 34, src: glassdoor}
+  director:        {pay: [700000, 1000000, 1500000], output: 0,  type: ASSUMPTION, conf: low, n: 2}
+  vp:              {pay: [600000, 1200000, 2500000], output: 0,  type: ASSUMPTION, conf: low, n: 16}
+  hrbp:            {pay: [177000, 242000, 293000], output: 0,    type: FACT, conf: low, n: 6, src: glassdoor}
+  admin_exec:      {pay: [42000, 63000, 139000],   output: 0,    type: FACT, conf: low, n: 6, src: glassdoor}
+  # `output` is an assumption on every row, relative to senior_se = 1.0
+band_mix:   # how roles add up to the two bands the engine hires in
+  junior: {associate_se: 0.3, software_eng: 0.5, qe_engineer: 0.2, type: ASSUMPTION}
+  senior: {senior_se: 0.6, tech_lead: 0.2, architect: 0.05, qe_lead: 0.15, type: ASSUMPTION}
+dollar_linked_pay: {premium: 0.5, range: [0.3, 0.7], share_of_engineers: 0.2, type: ASSUMPTION, conf: low}
+
+# ---------------------------------------------------------------- 4. PRICE AND UNIT ECONOMICS
+economics:
+  bill_rate_usd_hour:
+    junior: {range: [12, 25], type: FACT, conf: low, src: rates_viva}
+    senior: {value: 35, range: [15, 50], type: FACT, conf: low, src: rates_mix, note: "Advertised prices, not signed deals"}
+  opening_workload: {value: 0.90, type: ASSUMPTION, conf: low}
+  target_operating_margin: {value: 0.15, range: [0.05, 0.25], type: ASSUMPTION, conf: low}
+  overhead: {usd_per_head_week: 160, fixed_share: 0.6, type: ASSUMPTION, conf: low}
+  opening_price: {solve_for: target_operating_margin, implied_usd_hour: [20, 30], type: DERIVED, conf: medium, note: "Services firms. Inside the advertised range above, and confirmed as realistic by a practitioner"}
+  vendor_premium_over_centre: {value: 1.30, type: ASSUMPTION, conf: low}
+  profit_tax: {value: 0.15, type: LAW, conf: medium, src: budget_2027, note: "Confirm which rate applies to service exports"}
+  payment_terms_weeks: {value: 6, type: ASSUMPTION, conf: low}
+  ai:
+    tool_usd_per_head_week: {value: [0, 5, 15, 40], per: autonomy level 0 to 3, type: ASSUMPTION, conf: low}
+    productivity_gain: {start: 0.15, per_year: {slow: 0.06, base: 0.12, fast: 0.25}, share_used_by_level: [0, 0.4, 0.75, 1.0], type: ASSUMPTION, conf: low}
+    share_clients_expect_back: {value: 0.6, type: ASSUMPTION, conf: low}
+    buyers_favour_ai_firms: {value: 0.8, type: ASSUMPTION, conf: low}
+
+# ---------------------------------------------------------------- 5. CLIENT MARKETS
+# demand(region, week) = base x (1 + it_growth)^(years) x exp(elasticity x (gdp - gdp_2026)) x policy_state x live shocks
+client_markets:
+  it_services_growth_2027: {value: 0.049, type: FORECAST, conf: high, src: gartner, use: optimistic}
+  managed_services_growth_2026: {value: 0.021, type: FORECAST, conf: high, src: isg, use: base}
+  elasticity_to_gdp: {value: 2.0, range: [1.0, 3.0], type: ASSUMPTION, conf: low}
+  regions:   # policy_volatility: how often rules change. checks: how likely a sudden change is blocked or delayed. Both 0 to 1
+    us:          {gdp: {2026: 0.025, 2027: 0.024, 2028: 0.022}, currency: USD, src: oecd,    policy_volatility: 0.8, checks: 0.6}
+    uk:          {gdp: {2026: 0.016, 2027: 0.012, 2028: 0.013}, currency: GBP, src: oecd_uk, policy_volatility: 0.4, checks: 0.8}
+    nordics:     {gdp: {2026: 0.027, 2027: 0.023, 2028: 0.021}, currency: SEK, src: oecd_se, policy_volatility: 0.2, checks: 0.9, note: "Sweden stands in for the Nordics"}
+    netherlands: {gdp: {2026: 0.018, 2027: 0.012, 2028: 0.013}, currency: EUR, src: oecd_nl, policy_volatility: 0.3, checks: 0.9}
+    australia:   {gdp: {2026: 0.020, 2027: 0.013, 2028: 0.019}, currency: AUD, src: oecd_au, policy_volatility: 0.3, checks: 0.9}
+    gulf:        {gdp: {2026: -0.048, 2027: null, 2028: null}, currency: USD_PEG, src: gulf_imf, policy_volatility: 0.6, checks: 0.2, note: "2027 and 2028 not found, so the demand path in world.py is a guess"}
+  policy_scores: {type: ASSUMPTION, conf: low, calibrate_with: [epu_us, vdem], note: "Our own 0 to 1 scores. V-Dem rests on expert coding and its ratings are contested, so keep this layer switchable"}
+  policy_state:
+    # weekly chance of leaving calm = 0.03 x policy_volatility
+    calm:  {new_work: 1.00, sales_cycle: 1.0}
+    tense: {new_work: 0.90, sales_cycle: 1.5, weeks: [8, 26]}
+    shock: {new_work: 0.70, sales_cycle: 2.0, weeks: [13, 39], reversed_with_probability: checks}
+    type: ASSUMPTION
+    conf: low
+
+# ---------------------------------------------------------------- 6. FIRM TYPES
+# Judge and evolve firms inside their own type. Cash earned is not a fair score for a capability centre.
+firm_types:
+  services:
+    money_in: client contracts by region
+    state: [contracts, largest_client_share, renewal_dates, receivables]
+    fitness: operating margin, then survival
+    dies_when: cash runs out
+    largest_client_share: {value: 0.35, range: [0.15, 0.60], type: ASSUMPTION, conf: low}
+    contract_weeks: {value: 52, range: [13, 156], type: ASSUMPTION, conf: low}
+    renewal_price_change: {value: -0.10, range: [-0.20, 0.0], type: ASSUMPTION, conf: low, src: hcl, note: "One provider chief put it near -20% on large deals"}
+  product:
+    money_in: subscriptions, renewed yearly
+    state: [recurring_revenue, churn, r_and_d_budget, runway]
+    fitness: recurring revenue growth plus margin
+    dies_when: runway ends, or it is acquired
+    annual_churn: {value: 0.12, range: [0.05, 0.25], type: ASSUMPTION, conf: low}
+  centre:
+    money_in: yearly budget from a foreign parent, cost plus a markup
+    state: [parent_health, headcount_approved, cost_per_head_vs_rival_sites, share_of_work_owned]
+    fitness: headcount and work kept, not cash
+    dies_when: parent closes or moves the site
+    markup: {value: 0.10, range: [0.05, 0.15], type: ASSUMPTION, conf: low}
+    rival_sites: {value: [india, philippines, middle_east], type: FACT, conf: medium, src: gic_exit}
+    parent_health:   # chance per quarter
+      healthy:       {to_cost_pressure: 0.08}
+      cost_pressure: {to_healthy: 0.20, to_restructuring: 0.10}
+      restructuring: {to_cost_pressure: 0.60, to_exit: 0.05, headcount_cut: [0.10, 0.20]}
+      type: ASSUMPTION
+      conf: low
+      multiply_down_moves_by: "1 + policy_volatility of the parent's country"
+    exit_pattern: {batches: 4, spread_weeks: 54, notice_weeks: 9, type: FACT, conf: medium, src: gic_exit}
+
+firms:   # eight AI-led firms. Each run shifts one or two habits at the start, so no two seeds open alike
+  - {id: 0, type: centre, parent: us, headcount: 250, pay_vs_market: 1.1, dollar_linked: false, pricing: fixed, autonomy: 2, review: 2, junior: 0.35, bench: 0.05}
+  - {id: 1, type: centre, parent: uk, headcount: 300, pay_vs_market: 1.1, dollar_linked: false, pricing: fixed, autonomy: 1, review: 3, junior: 0.3, bench: 0.05}
+  - {id: 2, type: product, markets: {netherlands: 0.7, nordics: 0.3}, headcount: 400, pay_vs_market: 1.0, dollar_linked: false, pricing: outcome, autonomy: 2, review: 2, junior: 0.4, bench: 0.05}
+  - {id: 3, type: product, markets: {us: 0.6, uk: 0.2, australia: 0.2}, headcount: 80, pay_vs_market: 1.1, dollar_linked: false, pricing: outcome, autonomy: 2, review: 1, junior: 0.3, bench: 0.05}
+  - {id: 4, type: services, markets: {nordics: 0.8, netherlands: 0.2}, headcount: 200, pay_vs_market: 0.9, dollar_linked: false, pricing: time, autonomy: 1, review: 2, junior: 0.45, bench: 0.1}
+  - {id: 5, type: services, markets: {us: 0.8, uk: 0.2}, headcount: 400, pay_vs_market: 0.7, dollar_linked: false, pricing: time, autonomy: 1, review: 1, junior: 0.6, bench: 0.15}
+  - {id: 6, type: services, markets: {australia: 0.5, uk: 0.3, gulf: 0.2}, headcount: 60, pay_vs_market: 1.5, dollar_linked: true, pricing: time, autonomy: 2, review: 2, junior: 0.2, bench: 0.05}
+  - {id: 7, type: services, markets: {us: 0.5, australia: 0.3, gulf: 0.2}, headcount: 40, pay_vs_market: 1.3, dollar_linked: true, pricing: outcome, autonomy: 2, review: 1, junior: 0.3, bench: 0.03}
+firms_type: ASSUMPTION   # fictional. None stands for a real company
+
+# ---------------------------------------------------------------- 7. DATED EVENTS (same in every run)
+scheduled:
+  - {week: 1,  date: 2027-01-04, event: new_us_congress, effect: "Unpassed bills lapse, so an outsourcing tax must be introduced again", type: DERIVED, src: hire_act}
+  - {week: 11, date: 2027-03-19, event: imf_programme_ends, effect: "Outside check on fiscal policy ends. Raise rupee step risk by half until a follow-on is agreed", type: FACT, src: imf_end}
+  - {week: 13, date: 2027-04-01, event: apit_relief_rises, effect: take-home pay up slightly, type: PROPOSAL, src: budget_2027}
+  - {week: 19, date: 2027-05-15, event: gic_exit_batch_2, effect: 750 experienced people reach the job market, type: DERIVED, src: gic_exit}
+  - {week: 32, date: 2027-08-15, event: gic_exit_batch_3, effect: 750 more, type: DERIVED, src: gic_exit}
+  - {week: 50, date: 2027-12-15, event: gic_exit_batch_4, effect: 750 more, type: DERIVED, src: gic_exit}
+  - {week: 97, date: 2028-11-07, event: us_presidential_election, effect: US region moves to tense from week 84, type: ASSUMPTION}
+  # Batch sizes assume the reported 3,000 jobs split evenly. Exact days inside each month are not published
+
+# ---------------------------------------------------------------- 8. RANDOM EVENTS
+# scope decides who is hit. Each lasts for `weeks`, then fades. Draw them from their own random stream.
+random_events:
+  cheaper_ai_model:      {per_quarter: 0.50, scope: all,            weeks: [26, 52], effect: {commodity_price: -0.07, qe_demand: -0.10}, type: ASSUMPTION}
+  ai_vendor_outage:      {per_quarter: 0.15, scope: all,            weeks: [1, 2],   effect: {capacity: "-25% at full AI use"}, type: ASSUMPTION}
+  us_outsourcing_tax:    {per_quarter: 0.01, scope: "region:us",    weeks: [104, 104], effect: {client_after_tax_cost: 0.58, new_work: -0.40}, type: ASSUMPTION, src: hire_act, note: "Bill never left committee. 0.58 assumes a 21% tax rate"}
+  us_visa_squeeze:       {per_quarter: 0.08, scope: "region:us",    weeks: [26, 52], effect: {offshore_new_work: 0.10}, type: ASSUMPTION, src: h1b, note: "Upside for offshore sites"}
+  client_market_downturn: {per_quarter: 0.04, scope: one_region,    weeks: [26, 52], effect: {new_work: -0.25, payment_terms_days: 20}, type: ASSUMPTION}
+  largest_client_lost:   {per_quarter: 0.12, scope: one_services_firm, weeks: [104, 104], effect: {revenue: -largest_client_share}, type: ASSUMPTION}
+  client_builds_own_centre: {per_quarter: 0.10, scope: one_services_firm, weeks: [26, 52], effect: {contracts_lost: 1, senior_attrition: 1.5}, type: ASSUMPTION}
+  owner_sold:  {per_quarter: 0.04, scope: "type:centre,product", weeks: [26, 52], effect: {hiring: frozen, attrition: 1.4}, type: ASSUMPTION}
+  peer_layoff_wave:      {per_quarter: 0.15, scope: all,            weeks: [26, 26], effect: {hiring_supply: 0.20, attrition: 0.7}, type: ASSUMPTION, src: examiner}
+  energy_shock:          {per_quarter: 0.10, scope: all,            weeks: [26, 39], effect: {inflation: 0.04, wage_pressure: 0.04}, type: ASSUMPTION, src: cbsl_mpr}
+  rupee_step:            {per_quarter: 0.10, scope: all,            weeks: [104, 104], effect: {usd_lkr: 0.07}, type: ASSUMPTION}
+  gulf_conflict_flareup: {per_quarter: 0.12, scope: "region:gulf",  weeks: [8, 26],  effect: {new_work: -0.30, payment_terms_days: 30}, type: ASSUMPTION, src: gulf_imf}
+  flood:      {per_quarter: 0.0375, scope: all,          weeks: [1, 2],   effect: {capacity: -0.45}, type: ASSUMPTION, note: "Put most of the weight on Oct to Dec"}
+
+# What AI leaders are told is in world.py (`brief`), beside the rules it describes.
+
+sources:
+  cbsl_fx: https://businessnews.lk/2026/12/22/us-dollar-rate-sri-lanka-december-22-2026/
+  cbsl_mpr: https://www.newswire.lk/2026/11/20/central-bank-raises-interest-rates-to-9-as-inflation-hits-8-3/
+  imf_lk: https://asiadaily.org/news/22099/
+  imf_end: https://www.themorning.lk/articles/wB2idkOLIIY39A7gUkdL
+  edb_h1: https://fintechnews.lk/index.php/2026/07/23/sri-lankas-exports-top-us-9-bn-in-1h-2026/
+  edb_9m: https://www.dailymirror.lk/breaking-news/Sri-Lankas-exports-rise-5-to-US-13-6-billion-in-first-nine-months-of-2026/108-353460
+  humanised_pay: https://www.gethumanised.com/guides/sri-lanka-payroll-rates/
+  humanised_law: https://www.gethumanised.com/guides/labour-law-sri-lanka/
+  desaram: https://www.desaram.com/cap-on-compensation-awarded-by-commissioner-of-labour/
+  budget_2027: https://regfollower.com/sri-lanka-2027-budget-speech-proposes-changes-to-corporate-tax-vat-income-tax/
+  holidays: https://wincore.lk/blog/sri-lanka-public-holidays-payroll-calendar
+  glassdoor: https://www.glassdoor.com/Salaries/colombo-sri-lanka-software-engineer-salary-SRCH_IL.0,17_IM1025_KO18,35.htm
+  rates_viva: https://vivasoftltd.com/offshore-software-development-rates-by-country/
+  rates_mix: [https://microweb.global/outsource-software-development-sri-lanka-australia/, https://elysiancrest.com/insights/custom-software/software-development-cost-sri-lanka, https://www.octoglehire.com/rates/sri-lanka, https://srilankaexport.com/product/dedicated-software-developer-senior-sri-lanka/]
+  gartner: https://marketanalysis.com/gartner-global-it-spending-to-hit-6-31-trillion-in-2026-driven-by-ai-infrastructure/
+  isg: https://finance.yahoo.com/technology/ai/articles/information-services-group-ai-infrastructure-050211107.html
+  hcl: https://fintekcafe.com/ai-agents-it-services-outsourcing-model/
+  oecd: https://stockanalysis.com/news/oecd-raises-global-growth-forecast-december-2026/
+  oecd_uk: https://www.oecd.org/en/publications/2026/12/oecd-economic-outlook-volume-2026-issue-2_a0662bef/full-report/united-kingdom_e2142add.html
+  oecd_se: https://www.oecd.org/en/publications/oecd-economic-outlook-volume-2026-issue-2_7d1b78b8-en/full-report/sweden_aed3898f.html
+  oecd_nl: https://www.oecd.org/en/publications/oecd-economic-outlook-volume-2026-issue-2_7d1b78b8-en/full-report/netherlands_27d6b193.html
+  oecd_au: https://www.oecd.org/en/publications/2026/12/oecd-economic-outlook-volume-2026-issue-2_a0662bef/full-report/australia_d9c0f45c.html
+  gulf_imf: https://chipdispatch.com/articles/gulf-funds-sink-30-billion-into-global-tech-as-war-squeezes-budgets
+  epu_us: https://fred.stlouisfed.org/series/USEPUINDXM
+  vdem: https://www.v-dem.net/documents/75/V-Dem_Institute_Democracy_Report_2026_lowres.pdf
+  hire_act: https://outsource-philippines.com/hire-act-outsourcing-tax-explained/
+  h1b: https://govtschemes.org/h-1b-100000-fee-2026/
+  gic_exit: https://www.ft.lk/front-page/HSBC-service-centre-to-exit-Sri-Lanka/44-798871
+  examiner: https://www.examiner.media/ai-is-cheaper-than-sri-lankan-tech-workers/
