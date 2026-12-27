@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ROOT / "evolve" / "targets"
 WORLD_PATH = TARGETS / "world.py"
 POLICY_PATH = TARGETS / "world_policy.py"
-WORLD_SHA256 = "a8f60bc53245d458a559634c93af1852d32ddf6c415b1895acaf2bdc491fcbd4"
+WORLD_SHA256 = "3d1731976a27b13c9f3f79718fa891f3d3141efad4ad5e521e5485122b1a638f"
 
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(TARGETS))
@@ -236,7 +236,8 @@ class WorldMarketTests(unittest.TestCase):
         try:
             import yaml
         except ImportError:
-            self.skipTest("PyYAML is not installed")
+            # A skip here is what let the Gulf mismatch through: a green suite that never read the provenance file.
+            self.fail("PyYAML is required for the source-agreement check; install it rather than letting this pass unread")
         notes = yaml.safe_load((TARGETS / "sri_lanka_2026.yaml").read_text(encoding="utf-8"))
         pay, end, money = notes["payroll"], notes["termination"], notes["economics"]
         self.assertAlmostEqual(pay["epf_employer"]["value"] + pay["etf_employer"]["value"], world.EPF_ETF)
@@ -257,6 +258,15 @@ class WorldMarketTests(unittest.TestCase):
         self.assertEqual({name: row["per_quarter"] for name, row in notes["random_events"].items()},
                          {name: row[0] for name, row in world.SHOCKS.items()})
         self.assertEqual([row["headcount"] for row in notes["firms"]], [row[2] for row in world.PROFILES])
+        regions = notes["client_markets"]["regions"]
+        self.assertEqual(sorted(regions), sorted(world.REGIONS), "the provenance file and REGIONS name different markets")
+        for name, row in regions.items():
+            for slot, year in enumerate((2026, 2027, 2028)):
+                want = row["gdp"].get(year)
+                if want is None:
+                    continue
+                self.assertAlmostEqual(world.REGIONS[name][slot], want, places=3,
+                                       msg=f"REGIONS[{name!r}] {year} disagrees with sri_lanka_2026.yaml ({want})")
 
     @staticmethod
     def firm(ident=5):

@@ -72,12 +72,14 @@ MONTH_CAPACITY = (.95, .97, .93, .80, .92, .96, 1.0, .97, .97, .93, .97, .85)   
 MONTH_LEAVERS = (1.05, 1.05, 1.05, 1.05, 1.05, 1.05, .95, .85, .9, 1.35, 1.3, 1.0)  # wait for the bonus, then go [guess]
 AVERAGE_MONTH = sum(MONTH_CAPACITY) / 12
 
-# --- Client markets: GDP growth 2026, 2027, 2028 [forecast, OECD Dec 2026], how often policy changes and how likely a
-# sudden change is blocked, both 0 to 1 [guess], yearly currency swing against the dollar [guess].
+# --- Client markets: GDP growth 2026, 2027, 2028 [forecast, OECD Dec 2026 except the Gulf, which is the IMF regional
+# outlook], how often policy changes and how likely a sudden change is blocked, both 0 to 1 [guess], yearly
+# currency swing against the dollar [guess].
 REGIONS = {"us": (.025, .024, .022, .8, .6, 0), "uk": (.016, .012, .013, .4, .8, .08),
            "nordics": (.027, .023, .021, .2, .9, .10), "netherlands": (.018, .012, .013, .3, .9, .08),
            "australia": (.020, .013, .019, .3, .9, .10),
-           "gulf": (.030, -.030, .010, .6, .2, 0)}   # only 2026 was found for the Gulf (-4.8%); this path is a guess
+           "gulf": (-.047, .091, .010, .6, .2, 0)}   # IMF regional outlook Oct 2026, GCC: about -4.8% in 2026 and
+           # +9.1% in 2027 [forecast]; no source gives 2028, so that slot stays a guess
 SERVICES_GROWTH, GDP_PULL = .021, 2.0     # [forecast, ISG], [guess]
 RIVAL_SITES = "India, the Philippines or the Middle East"
 
@@ -763,8 +765,13 @@ def apply(f, d, week):
                          "memo": str(d.get("memo", ""))[:400]})
 
 
-def evolve(firms, r=None):
-    """Quarterly learning inside each firm type. The weakest copies one habit from the best; a failed firm is replaced."""
+def evolve(firms, r=None, week=None):
+    """Quarterly learning inside each firm type. The weakest copies one habit from the best; a failed firm is replaced.
+
+    `week` is the week the market now stands at. A dead firm stops being ticked, so its own `week` is the week it died;
+    using that to build its replacement would start the new firm's staff, contracts and bonus clock up to a quarter in
+    the past, eating into the ramp and probation. Pass the current week, and fall back to the newest week on the market.
+    """
     for kind in ("services", "product", "centre"):
         group = [f for f in firms if f["type"] == kind]
         rank = sorted((f for f in group if f["alive"]),
@@ -787,8 +794,9 @@ def evolve(firms, r=None):
         for i, f in enumerate(firms):
             if f["type"] == kind and not f["alive"] and kind != "centre":   # a centre that leaves does not come back
                 source = rank[0] if rank else f
-                fresh = new_firm(f["id"], mutate(source["genes"], luck(f["seed"], "reborn", f["id"], f["week"])),
-                                 source["id"], f["seed"], f["week"], f["horizon"], f["firms"], made(f))
+                at = week if week is not None else max((o["week"] for o in firms), default=0)
+                fresh = new_firm(f["id"], mutate(source["genes"], luck(f["seed"], "reborn", f["id"], at)),
+                                 source["id"], f["seed"], at, f["horizon"], f["firms"], made(f))
                 fresh["slot_scale"] = f["slot_scale"]
                 fresh["quarter_value"] = made(fresh)
                 firms[i] = fresh
@@ -812,5 +820,5 @@ def run(seed, pace="base", weeks=104, firms=8, decide=rules):
             for f, d in [(f, decide(view(f, market, week, pace, events))) for f in live]:
                 apply(f, d, week)
         if (week + 1) % QUARTER_WEEKS == 0 and week + 1 < weeks:        # never change a culture that won't be played
-            evolve(market, r)
+            evolve(market, r, week + 1)
     return {"firms": market, "failures": failures, "events": events}
