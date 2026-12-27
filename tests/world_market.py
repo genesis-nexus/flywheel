@@ -257,6 +257,9 @@ class WorldMarketTests(unittest.TestCase):
             self.assertEqual((notes["roles"][role]["pay"][1], notes["roles"][role]["output"]), (typical * 1000, output))
         self.assertEqual({name: row["per_quarter"] for name, row in notes["random_events"].items()},
                          {name: row[0] for name, row in world.SHOCKS.items()})
+        for name, row in notes["random_events"].items():
+            self.assertEqual(tuple(row["weeks"]), tuple(world.SHOCKS[name][2:4]),
+                             msg=f"random_events[{name!r}] weeks disagree with world.SHOCKS")
         self.assertEqual([row["headcount"] for row in notes["firms"]], [row[2] for row in world.PROFILES])
         regions = notes["client_markets"]["regions"]
         self.assertEqual(sorted(regions), sorted(world.REGIONS), "the provenance file and REGIONS name different markets")

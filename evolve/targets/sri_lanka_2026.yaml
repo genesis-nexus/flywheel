@@ -176,12 +176,12 @@ random_events:
   us_outsourcing_tax:    {per_quarter: 0.01, scope: "region:us",    weeks: [104, 104], effect: {client_after_tax_cost: 0.58, new_work: -0.40}, type: ASSUMPTION, src: hire_act, note: "Bill never left committee. 0.58 assumes a 21% tax rate"}
   us_visa_squeeze:       {per_quarter: 0.08, scope: "region:us",    weeks: [26, 52], effect: {offshore_new_work: 0.10}, type: ASSUMPTION, src: h1b, note: "Upside for offshore sites"}
   client_market_downturn: {per_quarter: 0.04, scope: one_region,    weeks: [26, 52], effect: {new_work: -0.25, payment_terms_days: 20}, type: ASSUMPTION}
-  largest_client_lost:   {per_quarter: 0.12, scope: one_services_firm, weeks: [104, 104], effect: {revenue: -largest_client_share}, type: ASSUMPTION}
+  largest_client_lost:   {per_quarter: 0.12, scope: one_services_firm, weeks: [1, 1], effect: {revenue: -largest_client_share}, type: ASSUMPTION, note: "one-off: the client is lost and the revenue is gone, the effect does not persist as a duration"}
   client_builds_own_centre: {per_quarter: 0.10, scope: one_services_firm, weeks: [26, 52], effect: {contracts_lost: 1, senior_attrition: 1.5}, type: ASSUMPTION}
   owner_sold:  {per_quarter: 0.04, scope: "type:centre,product", weeks: [26, 52], effect: {hiring: frozen, attrition: 1.4}, type: ASSUMPTION}
   peer_layoff_wave:      {per_quarter: 0.15, scope: all,            weeks: [26, 26], effect: {hiring_supply: 0.20, attrition: 0.7}, type: ASSUMPTION, src: examiner}
   energy_shock:          {per_quarter: 0.10, scope: all,            weeks: [26, 39], effect: {inflation: 0.04, wage_pressure: 0.04}, type: ASSUMPTION, src: cbsl_mpr}
-  rupee_step:            {per_quarter: 0.10, scope: all,            weeks: [104, 104], effect: {usd_lkr: 0.07}, type: ASSUMPTION}
+  rupee_step:            {per_quarter: 0.10, scope: all,            weeks: [1, 1], effect: {usd_lkr: 0.07}, type: ASSUMPTION, note: "one-off: the step lands in one week and the new rate persists on its own"}
   gulf_conflict_flareup: {per_quarter: 0.12, scope: "region:gulf",  weeks: [8, 26],  effect: {new_work: -0.30, payment_terms_days: 30}, type: ASSUMPTION, src: gulf_imf}
   flood:      {per_quarter: 0.0375, scope: all,          weeks: [1, 2],   effect: {capacity: -0.45}, type: ASSUMPTION, note: "Put most of the weight on Oct to Dec"}
 
