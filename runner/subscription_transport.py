@@ -156,7 +156,10 @@ def run(provider, model, command, account=None, pooled=False, cooldown=None, *, 
                                                 status_file=status_file)
                 failures = 0 if 200 <= status < 300 else failures + 1
                 window = None if 200 <= status < 300 else reset_window(payload)
-                if pooled and (status in (401, 403, 429) or failures >= 3):
+                # 503 is here because the bridge sends a ChatGPT plan limit as 503 when the code means
+                # "unavailable" (429 for the usage-limit code). Other 5xx are left out on purpose: a bridge
+                # that is only restarting should not bench every seat behind it.
+                if pooled and (status in (401, 403, 429, 503) or failures >= 3):
                     failures = 0  # rested now: three more failures in a row are needed to rest it again
                     try:
                         from .account_pool import Pool, AccountsUnavailable
