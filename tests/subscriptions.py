@@ -1,5 +1,6 @@
 """Exercise the subscription worker boundary without personal accounts or model spend."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,39 @@ class SubscriptionTests(unittest.TestCase):
         waits = [patience(json.dumps({"reasoning_effort": e}).encode()) for e in (None, "medium", 3, " HIGH ", "max")]
         self.assertEqual(waits, [155, 155, 155, 620, 620])
         self.assertEqual([patience(body) for body in (b"{}", b"[]", b"not json")], [155, 155, 155])
+
+    def pooled_run(self, statuses):
+        """Drive the pooled transport through one completion per bridge status; return the pool's rest calls."""
+        from runner import subscription_transport
+        child = ("import base64, json, sys\n"
+                 "sys.stdin.readline()\n"
+                 "body = base64.b64encode(json.dumps({'model': 'selected'}).encode()).decode()\n"
+                 f"for _ in range({len(statuses)}):\n"
+                 "    print(json.dumps({'kind': 'completion', 'data': body}), flush=True)\n"
+                 "    sys.stdin.readline()\n"
+                 "print(json.dumps({'kind': 'result', 'status': 0, 'data': ''}), flush=True)\n")
+        replies = iter(statuses)
+        stdin = type("In", (), {"buffer": io.BytesIO(b"prompt")})()
+        stdout = type("Out", (), {"buffer": io.BytesIO()})()
+        with patch.object(subscription_transport, "connection", return_value={}), \
+             patch.object(subscription_transport, "desktop",
+                          side_effect=lambda *a, **k: (next(replies), "application/json", b"{}")), \
+             patch("runner.account_pool.Pool") as pool, \
+             patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", stdout), \
+             patch.object(sys, "stderr", io.StringIO()):
+            self.assertEqual(subscription_transport.run("chatgpt", "selected", [sys.executable, "-c", child],
+                                                        "a1", pooled=True), 0)
+        return [c.args for c in pool.return_value.rest.call_args_list]
+
+    def test_a_plan_limit_rests_the_seat_on_the_first_reply(self):
+        self.assertEqual(self.pooled_run([429]), [("a1", 429)])
+        self.assertEqual(self.pooled_run([503]), [("a1", 503)])
+
+    def test_a_transient_bridge_error_needs_three_failures_in_a_row(self):
+        self.assertEqual(self.pooled_run([500]), [])
+        self.assertEqual(self.pooled_run([500, 500]), [])
+        self.assertEqual(self.pooled_run([500, 200, 500, 500]), [])
+        self.assertEqual(self.pooled_run([500, 500, 500]), [("a1", 500)])
 
     def test_only_the_owners_live_local_lease_can_spend(self):
         db = self.home / "hub.sqlite"
