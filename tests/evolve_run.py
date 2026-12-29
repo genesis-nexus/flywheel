@@ -1,6 +1,9 @@
 """Offline run wiring checks; run with python3 tests/evolve_run.py."""
 
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
+from io import StringIO
+import json
 import fcntl
 import os
 from pathlib import Path
@@ -15,7 +18,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import evolve.run as wiring
 from evolve.engine import Engine, Outcome, Proposal
-from evolve.evaluator import Evaluation, EvaluationError, integrity
+from evolve.evaluator import Evaluation, EvaluationError, InstrumentError, integrity
 from evolve.log import Job, read_jobs
 from evolve.proposer import ProposalError, Proposer
 from evolve.spec import Evaluator, Gate, Spec, SpecError
@@ -310,6 +313,59 @@ class InImageTests(unittest.TestCase):
         ) as kill, self.assertRaises(subprocess.TimeoutExpired):
             runner(self.command, cwd="/work", env={}, timeout=9)
         self.assertEqual(kill.call_args.args[0][:2], ["docker", "kill"])
+
+
+class CommandTests(unittest.TestCase):
+    """The evolve run command reports an unstable seed as one line, not a traceback."""
+
+    def setUp(self):
+        from cli import commands
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name) / "install" / ".flywheel"
+        self.state.mkdir(parents=True)
+        self.checkout = Path(folder.name) / "checkout"
+        self.checkout.mkdir()
+        self.profile = {
+            "repository": "owner/program", "checkout": str(self.checkout), "revision": "a" * 40,
+            "container_engine": "podman", "verifier_image": "worker:stable", "check": "/opt/verify",
+            "model": "coder", "subscription": {"accounts": ["coder-a", "coder-b"]},
+        }
+        (self.state / "hermes-worker.json").write_text(json.dumps(self.profile), encoding="utf-8")
+        context = patch.object(commands, "state", return_value=self.state)
+        context.start()
+        self.addCleanup(context.stop)
+
+    def run_spec(self):
+        from cli.main import main
+
+        path = self.state.parent / "job.json"
+        path.write_text(json.dumps({
+            "repository": self.profile["repository"], "base_revision": self.profile["revision"],
+            "program": "example.py", "direction": "maximize", "budget": {"candidates": 2},
+            "evaluator": {"image": "example/evaluator@sha256:" + "b" * 64, "command": ["evaluate"],
+                          "unit": "utf8_bytes", "timeout_seconds": 2, "repeats": 1},
+            "gate": {"command": ["check"], "required": True},
+        }), encoding="utf-8")
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            code = main(["evolve", "run", str(path)])
+        return code, output.getvalue()
+
+    def test_unit_drift_is_one_error_line_without_a_traceback(self):
+        with patch("evolve.run.run", side_effect=InstrumentError("unstable seed")) as run, \
+                patch("evolve.winner.hand_off") as hand_off:
+            code, output = self.run_spec()
+        run.assert_called_once()
+        hand_off.assert_not_called()
+        self.assertEqual(code, 1, output)
+        self.assertNotIn("Traceback", output)
+        self.assertEqual(len(output.splitlines()), 1, output)
+        self.assertTrue(output.startswith("flywheel: "), output)
+        self.assertIn("different unit", output)
+        self.assertIn("unstable", output)
+        self.assertIn("Re-run the same seed", output)
 
 
 if __name__ == "__main__":

@@ -61,6 +61,7 @@ def evolve_run(args):
         raise CommandError("The saved worker profile needs a non-empty subscription.accounts list of coder accounts.")
 
     from evolve import log, run, winner
+    from evolve.evaluator import InstrumentError
     from evolve.proposer import ProposalError, SeatsUnavailable
 
     base = install_state / profile["checkout"]
@@ -92,6 +93,12 @@ def evolve_run(args):
                 marker = "#"
                 print(f"Best: {marker}{best['ordinal']} (score: {best['score']})")
             hand_off = winner.hand_off(spec, base=base, job=job, profile=profile, out_dir=out_dir)
+    except InstrumentError as error:
+        raise CommandError(
+            "The run finished, but the evaluator reported a score in a different unit than the spec requires"
+            f" ({error}), so the seed is unstable and this run's scores should not be trusted. Re-run the same"
+            " seed; if it happens again, check that the evaluator image matches the spec's unit."
+        ) from None
     except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError, ProposalError, SeatsUnavailable) as error:
         raise CommandError(str(error)) from None
 
