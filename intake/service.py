@@ -17,12 +17,28 @@ from .connections import local_profile
 from .github_repositories import REPOSITORY
 from .files import extract
 from .providers import collect, digest, item, RemoteError
-from .board import RUN_STAGE, cards
+from .board import INACTIVE, RUN_STAGE, cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
 PAUSE_FILE = Path(__file__).resolve().parents[1] / ".flywheel" / "PAUSE"
 logger = logging.getLogger(__name__)
+
+
+def holds_slot(item_state, run, status):
+    """Whether a dispatch still counts against its source's max_in_flight."""
+    if run is None:  # A pending receipt reserves its slot unless nobody will launch it.
+        return item_state not in INACTIVE
+    # Reuse the board's run-to-lane mapping; finished runs never count.
+    stage = RUN_STAGE.get(status, ("blocked",))[0]
+    if stage in ("done", "blocked"):
+        return False
+    # A queued or running run occupies the runner whatever happened to its item (closed,
+    # ready label lost, out of scope, skipped or composed); releasing it would let a
+    # second run share the seats. Only a run waiting on signoff can be let go.
+    if stage != "review":
+        return True
+    return not (item_state == "ineligible" or item_state in INACTIVE)
 
 
 def observe_source(c, source, rows, *, upload=False):
@@ -32,13 +48,11 @@ def observe_source(c, source, rows, *, upload=False):
     remaining = spec["cap"]
     issue_recipe = spec.get("recipe") == "issue-to-pr"
     if issue_recipe:
-        statuses = c.execute("""SELECT d.run, r.status FROM intake_dispatch d
+        statuses = c.execute("""SELECT d.run, r.status, i.state FROM intake_dispatch d
             JOIN intake_items i ON i.id=d.item
             LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
             WHERE i.source=?""", (source["id"],))
-        # Reuse the board's run-to-lane mapping. Pending receipts reserve slots too.
-        in_flight = sum(run is None or RUN_STAGE.get(status, ("blocked",))[0] not in ("done", "blocked")
-                        for run, status in statuses)
+        in_flight = sum(holds_slot(item_state, run, status) for run, status, item_state in statuses)
         remaining = min(remaining, spec.get("max_in_flight", 1) - in_flight)
     if remaining <= 0:
         return

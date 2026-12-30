@@ -50,7 +50,7 @@ def cards(c, user):
     # A pinned build keeps its own card if a later build-input revision arrives.
     # Release only the run summaries this principal could read through the hub.
     launches = c.execute("""
-        SELECT d.*,i.source source_id,s.spec,s.enabled,r.status,
+        SELECT d.*,i.source source_id,i.state item_state,s.spec,s.enabled,r.status,
                json_extract(r.snapshot,'$.cursor') cursor,
                json_extract(r.snapshot,'$.attempt') attempt,
                json_array_length(r.snapshot,'$.workflow.steps') steps,
@@ -79,6 +79,12 @@ def cards(c, user):
             lane, status = "blocked", "Source paused"
         else:
             lane, status = "ready", "Awaiting launch"
+        if (not row["run"] and lane != "blocked" and row["item_state"] in INACTIVE
+                or row["run"] and lane == "review"
+                and (row["item_state"] == "ineligible" or row["item_state"] in INACTIVE)):
+            # Nobody will sign off or launch this; show where the item itself stands.
+            # A queued or running run keeps its own label, as it keeps its slot.
+            lane, status = INTAKE_STAGE.get(row["item_state"], ("blocked","Check launch history"))
         card.update(lane=lane, label=status, run=row["run"], receipt=row["id"],
                     step=row["step"], cursor=row["cursor"], steps=row["steps"], attempt=row["attempt"],
                     item=row["item"], source=row["source_id"], error=row["error"])
