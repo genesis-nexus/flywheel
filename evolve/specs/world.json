@@ -1,9 +1,9 @@
 {
   "repository": "genesis-nexus/flywheel",
-  "base_revision": "REPLACE_WITH_FULL_COMMIT_SHA",
+  "base_revision": "494c25c1ea6c2dfd31d57b563d20cf114ac5f05e",
   "program": "evolve/targets/world_policy.py",
   "evaluator": {
-    "image": "flywheel-evolve-evaluator:<revision>@sha256:<64 hex>",
+    "image": "flywheel-evolve-evaluator:494c25c1ea6c2dfd31d57b563d20cf114ac5f05e@sha256:56d4567048ebf3f25c6dd19d77ab792f5d9c295415034caee9b70224ac99d611",
     "command": [
       "python3",
       "/opt/evolve/score_world.py"
