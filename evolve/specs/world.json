@@ -30,8 +30,8 @@
   "direction": "maximize",
   "budget": {
     "candidates": 40,
-    "wall_clock_minutes": 120,
+    "wall_clock_minutes": 300,
     "max_model_calls": 60,
-    "max_total_tokens": 500000
+    "max_total_tokens": 2500000
   }
 }
