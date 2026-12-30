@@ -24,6 +24,11 @@ INTAKE_STAGE = {
     "composed": ("backlog", "Split or merged"),
 }
 INACTIVE = {"skipped", "composed", "out of scope"}
+# Items whose launch no longer holds an in-flight slot. Besides INACTIVE this
+# includes "ineligible": the issue was closed before signoff, or it lost the
+# ready label while staying open. Kept apart from INACTIVE, which also drives
+# archiving and the paused-source lane.
+RELEASED = INACTIVE | {"ineligible"}
 
 
 def make_card(key, spec, record, workflow):
@@ -50,7 +55,7 @@ def cards(c, user):
     # A pinned build keeps its own card if a later build-input revision arrives.
     # Release only the run summaries this principal could read through the hub.
     launches = c.execute("""
-        SELECT d.*,i.source source_id,s.spec,s.enabled,r.status,
+        SELECT d.*,i.source source_id,i.state item_state,s.spec,s.enabled,r.status,
                json_extract(r.snapshot,'$.cursor') cursor,
                json_extract(r.snapshot,'$.attempt') attempt,
                json_array_length(r.snapshot,'$.workflow.steps') steps,
@@ -79,6 +84,9 @@ def cards(c, user):
             lane, status = "blocked", "Source paused"
         else:
             lane, status = "ready", "Awaiting launch"
+        if row["item_state"] in RELEASED and lane not in ("done", "blocked"):
+            # Nobody will sign off or launch this; show where the item itself stands.
+            lane, status = INTAKE_STAGE.get(row["item_state"], ("blocked","Check launch history"))
         card.update(lane=lane, label=status, run=row["run"], receipt=row["id"],
                     step=row["step"], cursor=row["cursor"], steps=row["steps"], attempt=row["attempt"],
                     item=row["item"], source=row["source_id"], error=row["error"])

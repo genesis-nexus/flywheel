@@ -70,6 +70,60 @@ class IntakeQueue(unittest.TestCase):
         self.intake.pull("dev", source)
         self.assert_queue([1, 2], [3])
 
+    def start_review(self, source):
+        """Admit issue 1 and give its receipt a hub run awaiting signoff."""
+        self.intake.pull("dev", source)
+        receipt = self.intake.state("dev")["runs"][0]
+        with db(self.path) as c:
+            snapshot = dict(template_id="hermes-coding", brief=receipt["brief"])
+            c.execute("INSERT INTO runs VALUES(?,?,?,?,?,?,?,?)",
+                      ("run-1", "dev", "dev", "central", "review", 1, 0, json.dumps(snapshot)))
+        self.intake.pull("dev", source)
+        self.assert_queue([1], [2, 3])
+
+    def item_state(self, number):
+        return next(row["state"] for row in self.intake.state("dev")["items"]
+                    if row["key"] == f"github:I_{number}")
+
+    def card(self, number):
+        return next(card for card in self.intake.board(dict(id="dev", role="editor"))
+                    if card["key"] == f"github:I_{number}")
+
+    def test_open_issue_in_review_keeps_slot(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        self.assertEqual(self.card(1)["label"], "Awaiting approval")
+
+    def test_closed_issue_frees_slot(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        self.issues[2].update(state="closed", updated_at="v2")
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "ineligible")
+        self.assert_queue([1, 2], [3])
+        card = self.card(1)
+        self.assertEqual((card["lane"], card["label"]), ("backlog", "Waiting on source"))
+        self.assertEqual(card["run"], "run-1")
+        with db(self.path) as c:  # The hub's run is left alone.
+            self.assertEqual(c.execute("SELECT status FROM runs WHERE id='run-1'").fetchone()[0], "review")
+
+    def test_lost_ready_label_frees_slot(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        self.issues[2].update(labels=[], updated_at="v2")
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "ineligible")
+        self.assert_queue([1, 2], [3])
+        self.assertEqual(self.card(1)["label"], "Waiting on source")
+
+    def test_pending_receipt_for_open_issue_reserves_slot(self):
+        source = self.create_source(cap=3)
+        self.intake.pull("dev", source)
+        self.assertEqual(self.intake.state("dev")["runs"][0]["run"], None)
+        self.intake.pull("dev", source)  # Issue 1 is still open and ready.
+        self.assert_queue([1], [2, 3])
+        self.assertEqual(self.card(1)["label"], "Awaiting launch")
+
     def test_limit_two(self):
         source = self.create_source(max_in_flight=2)
         self.intake.pull("dev", source)

@@ -17,7 +17,7 @@ from .connections import local_profile
 from .github_repositories import REPOSITORY
 from .files import extract
 from .providers import collect, digest, item, RemoteError
-from .board import RUN_STAGE, cards
+from .board import RELEASED, RUN_STAGE, cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
@@ -32,13 +32,15 @@ def observe_source(c, source, rows, *, upload=False):
     remaining = spec["cap"]
     issue_recipe = spec.get("recipe") == "issue-to-pr"
     if issue_recipe:
-        statuses = c.execute("""SELECT d.run, r.status FROM intake_dispatch d
+        statuses = c.execute("""SELECT d.run, r.status, i.state FROM intake_dispatch d
             JOIN intake_items i ON i.id=d.item
             LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
             WHERE i.source=?""", (source["id"],))
-        # Reuse the board's run-to-lane mapping. Pending receipts reserve slots too.
-        in_flight = sum(run is None or RUN_STAGE.get(status, ("blocked",))[0] not in ("done", "blocked")
-                        for run, status in statuses)
+        # Reuse the board's run-to-lane mapping. Pending receipts reserve slots too,
+        # unless the item was released (closed before signoff, or ready label lost).
+        in_flight = sum(item_state not in RELEASED
+                        and (run is None or RUN_STAGE.get(status, ("blocked",))[0] not in ("done", "blocked"))
+                        for run, status, item_state in statuses)
         remaining = min(remaining, spec.get("max_in_flight", 1) - in_flight)
     if remaining <= 0:
         return
