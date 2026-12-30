@@ -69,7 +69,12 @@ def _gate_failure(message: str, output: bytes = b"") -> str:
     return f"{message}: {tail}" if tail else message
 
 
-def _run_gate(spec: Spec, workdir: str | Path) -> str | None:
+def _run_gate(spec: Spec, program_path: str | Path, workdir: str | Path) -> str | None:
+    """Run the gate command with the candidate's path as its last argument.
+
+    The working directory holds nothing but the candidate, so a gate can only
+    check what the program on its own can prove.
+    """
     timeout = spec.evaluator.timeout_seconds
     # Like the evaluator, spool to a file so a descendant holding the output
     # open cannot stall the timeout, and read only the tail for diagnostics.
@@ -77,7 +82,7 @@ def _run_gate(spec: Spec, workdir: str | Path) -> str | None:
         env = {"PATH": os.defpath, "HOME": home, "TMPDIR": home, "LANG": "C.UTF-8"}
         try:
             with subprocess.Popen(
-                spec.gate.command, cwd=workdir, env=env, start_new_session=True,
+                [*spec.gate.command, str(program_path)], cwd=workdir, env=env, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
             ) as process:
                 try:
@@ -110,8 +115,7 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
         raise SpecError("evaluator.image must be pinned by digest (…@sha256:<64 hex>); a tag alone is refused")
 
     def gate(program_path, workdir):
-        # The candidate is already in workdir at spec.program; run the command as written.
-        return _run_gate(spec, workdir)
+        return _run_gate(spec, program_path, workdir)
 
     first_evaluation = True
 
