@@ -79,8 +79,9 @@ def cards(c, user):
             lane, status = "blocked", "Source paused"
         else:
             lane, status = "ready", "Awaiting launch"
-        if (row["item_state"] in INACTIVE and lane not in ("done", "blocked")
-                or row["item_state"] == "ineligible" and lane == "review"):
+        if (not row["run"] and lane != "blocked" and row["item_state"] in INACTIVE
+                or row["run"] and lane == "review"
+                and (row["item_state"] == "ineligible" or row["item_state"] in INACTIVE)):
             # Nobody will sign off or launch this; show where the item itself stands.
             # A queued or running run keeps its own label, as it keeps its slot.
             lane, status = INTAKE_STAGE.get(row["item_state"], ("blocked","Check launch history"))

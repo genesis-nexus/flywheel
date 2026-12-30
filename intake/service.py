@@ -27,18 +27,18 @@ logger = logging.getLogger(__name__)
 
 def holds_slot(item_state, run, status):
     """Whether a dispatch still counts against its source's max_in_flight."""
-    if item_state in INACTIVE:  # Skipped, composed or out of scope: nobody will finish it.
-        return False
-    if run is None:  # A pending receipt reserves its slot.
-        return True
+    if run is None:  # A pending receipt reserves its slot unless nobody will launch it.
+        return item_state not in INACTIVE
     # Reuse the board's run-to-lane mapping; finished runs never count.
     stage = RUN_STAGE.get(status, ("blocked",))[0]
     if stage in ("done", "blocked"):
         return False
-    # An ineligible item (closed, or ready label lost) frees a run only while it waits
-    # on signoff. A queued or running run still occupies the runner whatever the item's
-    # state, so releasing it would let a second run share the seats.
-    return not (item_state == "ineligible" and stage == "review")
+    # A queued or running run occupies the runner whatever happened to its item (closed,
+    # ready label lost, out of scope, skipped or composed); releasing it would let a
+    # second run share the seats. Only a run waiting on signoff can be let go.
+    if stage != "review":
+        return True
+    return not (item_state == "ineligible" or item_state in INACTIVE)
 
 
 def observe_source(c, source, rows, *, upload=False):

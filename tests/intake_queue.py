@@ -130,14 +130,36 @@ class IntakeQueue(unittest.TestCase):
         self.assert_queue([1], [2, 3])  # The live run is not double-booked.
         self.assertEqual(self.card(1)["label"], "Running")
 
-    def test_inactive_card_shows_item_stage(self):
+    def test_out_of_scope_issue_with_live_run_keeps_run_label(self):
         source = self.create_source(cap=3)
         self.start_review(source)
         self.set_run_status("running")
         del self.issues[2]  # Issue 1 drops out of the source.
         self.intake.pull("dev", source)
         self.assertEqual(self.item_state(1), "out of scope")
-        self.assert_queue([1, 2], [3])  # INACTIVE releases regardless of the run.
+        self.assert_queue([1], [2, 3])  # The live run is not double-booked.
+        card = self.card(1)
+        self.assertEqual((card["lane"], card["label"]), ("active", "Running"))
+
+    def test_out_of_scope_issue_in_review_frees_slot(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        del self.issues[2]
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "out of scope")
+        self.assert_queue([1, 2], [3])
+        card = self.card(1)
+        self.assertEqual((card["lane"], card["label"]), ("backlog", "Outside source scope"))
+        self.assertEqual(card["run"], "run-1")
+
+    def test_pending_receipt_for_out_of_scope_issue_frees_slot(self):
+        source = self.create_source(cap=3)
+        self.intake.pull("dev", source)
+        self.assertEqual(self.intake.state("dev")["runs"][0]["run"], None)
+        del self.issues[2]
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "out of scope")
+        self.assert_queue([1, 2], [3])
         card = self.card(1)
         self.assertEqual((card["lane"], card["label"]), ("backlog", "Outside source scope"))
 
