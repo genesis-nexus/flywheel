@@ -116,6 +116,39 @@ class IntakeQueue(unittest.TestCase):
         self.assert_queue([1, 2], [3])
         self.assertEqual(self.card(1)["label"], "Waiting on source")
 
+    def set_run_status(self, status):
+        with db(self.path) as c:
+            c.execute("UPDATE runs SET status=? WHERE id='run-1'", (status,))
+
+    def test_closed_issue_with_running_run_keeps_slot(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        self.set_run_status("running")
+        self.issues[2].update(state="closed", updated_at="v2")
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "ineligible")
+        self.assert_queue([1], [2, 3])  # The live run is not double-booked.
+        self.assertEqual(self.card(1)["label"], "Running")
+
+    def test_inactive_card_shows_item_stage(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        self.set_run_status("running")
+        del self.issues[2]  # Issue 1 drops out of the source.
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "out of scope")
+        self.assert_queue([1, 2], [3])  # INACTIVE releases regardless of the run.
+        card = self.card(1)
+        self.assertEqual((card["lane"], card["label"]), ("backlog", "Outside source scope"))
+
+    def test_ineligible_card_is_not_archived(self):
+        source = self.create_source(cap=3)
+        self.start_review(source)
+        self.issues[2].update(state="closed", updated_at="v2")
+        self.intake.pull("dev", source)
+        self.assertEqual(self.item_state(1), "ineligible")
+        self.assertFalse(self.card(1)["archived"])
+
     def test_pending_receipt_for_open_issue_reserves_slot(self):
         source = self.create_source(cap=3)
         self.intake.pull("dev", source)

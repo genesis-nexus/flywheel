@@ -17,12 +17,28 @@ from .connections import local_profile
 from .github_repositories import REPOSITORY
 from .files import extract
 from .providers import collect, digest, item, RemoteError
-from .board import RELEASED, RUN_STAGE, cards
+from .board import INACTIVE, RUN_STAGE, cards
 from .store import identity, SCHEMA, admit, brief, db, next_due, observe
 
 
 PAUSE_FILE = Path(__file__).resolve().parents[1] / ".flywheel" / "PAUSE"
 logger = logging.getLogger(__name__)
+
+
+def holds_slot(item_state, run, status):
+    """Whether a dispatch still counts against its source's max_in_flight."""
+    if item_state in INACTIVE:  # Skipped, composed or out of scope: nobody will finish it.
+        return False
+    if run is None:  # A pending receipt reserves its slot.
+        return True
+    # Reuse the board's run-to-lane mapping; finished runs never count.
+    stage = RUN_STAGE.get(status, ("blocked",))[0]
+    if stage in ("done", "blocked"):
+        return False
+    # An ineligible item (closed, or ready label lost) frees a run only while it waits
+    # on signoff. A queued or running run still occupies the runner whatever the item's
+    # state, so releasing it would let a second run share the seats.
+    return not (item_state == "ineligible" and stage == "review")
 
 
 def observe_source(c, source, rows, *, upload=False):
@@ -36,11 +52,7 @@ def observe_source(c, source, rows, *, upload=False):
             JOIN intake_items i ON i.id=d.item
             LEFT JOIN runs r ON r.id=d.run AND r.owner=d.owner
             WHERE i.source=?""", (source["id"],))
-        # Reuse the board's run-to-lane mapping. Pending receipts reserve slots too,
-        # unless the item was released (closed before signoff, or ready label lost).
-        in_flight = sum(item_state not in RELEASED
-                        and (run is None or RUN_STAGE.get(status, ("blocked",))[0] not in ("done", "blocked"))
-                        for run, status, item_state in statuses)
+        in_flight = sum(holds_slot(item_state, run, status) for run, status, item_state in statuses)
         remaining = min(remaining, spec.get("max_in_flight", 1) - in_flight)
     if remaining <= 0:
         return

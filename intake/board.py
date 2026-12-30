@@ -24,11 +24,6 @@ INTAKE_STAGE = {
     "composed": ("backlog", "Split or merged"),
 }
 INACTIVE = {"skipped", "composed", "out of scope"}
-# Items whose launch no longer holds an in-flight slot. Besides INACTIVE this
-# includes "ineligible": the issue was closed before signoff, or it lost the
-# ready label while staying open. Kept apart from INACTIVE, which also drives
-# archiving and the paused-source lane.
-RELEASED = INACTIVE | {"ineligible"}
 
 
 def make_card(key, spec, record, workflow):
@@ -84,8 +79,10 @@ def cards(c, user):
             lane, status = "blocked", "Source paused"
         else:
             lane, status = "ready", "Awaiting launch"
-        if row["item_state"] in RELEASED and lane not in ("done", "blocked"):
+        if (row["item_state"] in INACTIVE and lane not in ("done", "blocked")
+                or row["item_state"] == "ineligible" and lane == "review"):
             # Nobody will sign off or launch this; show where the item itself stands.
+            # A queued or running run keeps its own label, as it keeps its slot.
             lane, status = INTAKE_STAGE.get(row["item_state"], ("blocked","Check launch history"))
         card.update(lane=lane, label=status, run=row["run"], receipt=row["id"],
                     step=row["step"], cursor=row["cursor"], steps=row["steps"], attempt=row["attempt"],
