@@ -10,7 +10,7 @@
     "repeats": 3
   },
   "gate": {
-    "command": ["python3", "tests/code_context.py"],
+    "command": ["python3", "-I", "-c", "import ast,sys,pathlib\np=pathlib.Path(sys.argv[1])\ns=p.read_text(encoding='utf-8')\ntry: t=ast.parse(s,str(p))\nexcept (SyntaxError,ValueError) as e: sys.exit(f'{p} does not parse: {e}')\nm=[l.strip().removeprefix('#').strip() for l in s.splitlines()]\nm=[l for l in m if l in ('EVOLVE-BLOCK-START','EVOLVE-BLOCK-END')]\nassert m and m==['EVOLVE-BLOCK-START','EVOLVE-BLOCK-END']*(len(m)//2), f'markers must pair as start then end with no nesting, not {m}'\nd=[n for n in t.body if isinstance(n,ast.FunctionDef) and n.name=='build']\nassert len(d)==1, 'build is not defined once'\na=d[0].args\nassert len(a.posonlyargs+a.args)==2 and not (a.vararg or a.defaults), 'build must take exactly two positional parameters: request, snapshots'"],
     "required": true
   },
   "direction": "maximize",

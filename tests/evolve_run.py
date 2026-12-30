@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 import fcntl
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -55,11 +56,11 @@ class RunTests(unittest.TestCase):
     def run_job(self, spec, **kwargs):
         return wiring.run(spec, base=self.root, log_path=self.log_path, profile=self.profile, **kwargs)
 
-    def run_gate(self, spec):
+    def run_gate(self, spec, program=None):
         def run():
             nonlocal result
             kwargs = self.engine.call_args.kwargs
-            result = kwargs["gate"](self.program, self.workdir)
+            result = kwargs["gate"](program or self.program, self.workdir)
             kwargs["job"].finish("budget")
             return self.outcome
 
@@ -216,6 +217,38 @@ class RunTests(unittest.TestCase):
             sys.exit(3)
         """)
         self.assertEqual(self.run_gate(spec), "gate exited with status 3: " + "x" * 1992 + "é last")
+
+    def test_gate_receives_program_path_as_last_argument(self):
+        spec = self.spec("""
+            import json
+            import sys
+            from pathlib import Path
+
+            Path('argv').write_text(json.dumps(sys.argv[1:]))
+        """)
+        self.assertIsNone(self.run_gate(spec))
+        self.assertEqual(json.loads((self.workdir / "argv").read_text()), [str(self.program)])
+
+    def test_gate_naming_a_file_outside_the_directory_fails_with_its_output(self):
+        spec = replace(self.spec(), gate=Gate([sys.executable, "-I", "tests/code_context.py"], True))
+        self.assertRegex(self.run_gate(spec), r"^gate exited with status 2: .*can't open file .*tests/code_context\.py")
+
+    def template_gate(self, text):
+        root = Path(__file__).resolve().parents[1]
+        template = json.loads((root / "evolve/specs/code-context.json").read_text(encoding="utf-8"))
+        spec = replace(self.spec(), program=template["program"], gate=Gate(template["gate"]["command"], True))
+        program = self.workdir / spec.program
+        program.parent.mkdir(parents=True, exist_ok=True)
+        program.write_text(text, encoding="utf-8")
+        return self.run_gate(spec, program)
+
+    def test_template_gate_checks_the_candidate_alone(self):
+        seed = (Path(__file__).resolve().parents[1] / "src/codecontext/generator.py").read_text(encoding="utf-8")
+        self.assertIsNone(self.template_gate(seed))
+        self.assertRegex(self.template_gate(seed + "\ndef (\n"), r"^gate exited with status 1: .*does not parse")
+        self.assertRegex(self.template_gate(seed.replace("EVOLVE-BLOCK-", "")), r"^gate exited .*markers must pair")
+        self.assertRegex(self.template_gate(seed.replace("def build(request, ", "def build(")),
+                         r"^gate exited .*exactly two positional parameters")
 
     def test_gate_timeout_reaps_child_and_kills_process_group(self):
         spec = self.spec("""
