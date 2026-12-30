@@ -56,6 +56,12 @@ class RunTests(unittest.TestCase):
     def run_job(self, spec, **kwargs):
         return wiring.run(spec, base=self.root, log_path=self.log_path, profile=self.profile, **kwargs)
 
+    def test_the_profile_s_reasoning_effort_reaches_the_seats(self):
+        self.engine.return_value.run.return_value = self.outcome
+        self.profile["reasoning_effort"] = "high"
+        self.run_job(self.spec())
+        self.assertEqual(self.seats.call_args.kwargs["reasoning_effort"], "high")
+
     def run_gate(self, spec, program=None):
         def run():
             nonlocal result
@@ -85,7 +91,7 @@ class RunTests(unittest.TestCase):
                     spec, self.program, workdir=self.workdir, runner=self.in_image.return_value,
                 )
             self.assertIs(kwargs["propose"], self.proposer.return_value.propose)
-            self.seats.assert_called_with(["coder1", "coder2"], "test-model", lease=kwargs["job"].id)
+            self.seats.assert_called_with(["coder1", "coder2"], "test-model", lease=kwargs["job"].id, reasoning_effort=None)
             kwargs["job"].finish("budget")
             return self.outcome
 

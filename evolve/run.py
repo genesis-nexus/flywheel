@@ -140,7 +140,10 @@ def run(spec: Spec, *, base, log_path, profile, paused=None) -> Outcome:
     log_path = Path(log_path)
     job = log.open_job(log_path, spec, evaluator_digest=integrity(spec))
     try:
-        seats = Seats(profile["subscription"]["accounts"], profile["model"], lease=job.id)
+        seats = Seats(
+            profile["subscription"]["accounts"], profile["model"], lease=job.id,
+            reasoning_effort=profile.get("reasoning_effort"),
+        )
         db_path = log_path.with_name(log_path.name + ".program-db")
         try:
             proposer = Proposer(spec, base=base, seats=seats, db_path=db_path)
