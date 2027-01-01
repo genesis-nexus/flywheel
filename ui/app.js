@@ -41,26 +41,35 @@ const plainText = (value) =>
 
 /* A run's brief is the whole request, often thousands of characters of
    markdown. Its first real line is the subject someone wrote, so that is the
-   headline; a brief that starts with a heading or a one-word line falls back to
-   its first sentence, and anything still too long is cut at a word boundary. */
+   headline. Headings, fences, rules and bare labels are skipped, but a short
+   subject is still the subject, so no line is skipped for being short.
+   Anything still too long is cut at a word boundary. */
 const headline = (value, limit = 96) => {
-  const lines = String(value ?? "")
+  const subject = String(value ?? "")
     .split("\n")
-    .map((line) => plainText(line))
-    .filter((line) => line.length >= 12);
-  const base = lines[0] || plainText(value);
+    .map((line) => line.trim())
+    .find(
+      (line) =>
+        line &&
+        !/^#{1,6}\s/.test(line) &&
+        !/^```/.test(line) &&
+        !/^([-*_])\1{2,}$/.test(line) &&
+        !(line.length <= 40 && /:$/.test(line)),
+    );
+  const base = plainText(subject ?? value);
   if (!base) return "";
   const stop = base.search(/[.!?](\s|$)/);
   const kept = stop > 30 && stop + 1 <= limit ? base.slice(0, stop + 1) : base;
   if (kept.length <= limit) return kept;
   /* A trailing bracket group is often the only thing telling two attempts of
-     the same brief apart, so it survives the cut and the body gives way. */
-  const tail = (kept.match(/\s(\([^()]{1,40}\)|\[[^\[\]]{1,40}\])$/) || [""])[0];
-  const room = limit - (tail ? tail.length + 1 : 0);
+     the same brief apart, so it survives the cut and the body gives way. The
+     budget is the ellipsis, the space before the group, then the group. */
+  const tail = (kept.match(/\s(\([^()]{1,40}\)|\[[^\[\]]{1,40}\])$/) || ["", ""])[1];
+  const room = limit - 1 - (tail ? tail.length + 1 : 0);
   const cut = kept.slice(0, room);
   const space = cut.lastIndexOf(" ");
   const trimmed = space > room * 0.6 ? cut.slice(0, space) : cut;
-  return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026${tail}`;
+  return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026${tail ? ` ${tail}` : ""}`;
 };
 
 /* The full brief is the original request, so the panel renders a small subset
