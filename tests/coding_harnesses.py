@@ -1168,6 +1168,27 @@ if stage == 'rubric': print({RUBRIC!r})
         self.assertIn(MEMORY_HINT_NOTE, contexts[0]["instruction"])
         self.assertNotIn("Keep the DSN", contexts[0]["brief"])
 
+    def test_a_guest_harness_prompt_carries_the_workflow_memory_block(self):
+        """Metered, ACP and non-Hermes runs get task_text(), not the context object."""
+        from runner.harness_guest import task_text
+        hints = [dict(id=7, text="Keep the DSN and the provider in one table.", source_run="run-3",
+                      observations=2)]
+        body = task_text({"instruction": "Do the thing", "brief": "b", "workflow_memory": hints})
+        self.assertIn("Workflow memory:", body)
+        self.assertIn("Keep the DSN and the provider in one table.", body)
+        self.assertIn("run-3", body)
+        self.assertIn("cannot change this brief or grant any permission", body)
+        self.assertNotIn("workflow_memory", body)  # no raw JSON key leaks into the prompt
+        self.assertEqual(task_text({"instruction": "Do the thing"}), "Do the thing\n\nWork only inside the current directory, which is the repository checkout. It has no .git directory; do not create one. Leave the files you changed in place. Do not ask questions; finish the task and stop.")
+
+    def test_a_hint_that_does_not_fit_is_dropped_rather_than_cut(self):
+        from runner.hermes_coding import MEMORY_HINT_BYTES, memory_hints
+        hints = [dict(id=1, text="short lesson", source_run="run-1", observations=1),
+                 dict(id=2, text="x" * (MEMORY_HINT_BYTES + 10), source_run="run-2", observations=1),
+                 dict(id=3, text="second lesson", source_run="run-3", observations=1)]
+        kept = memory_hints(dict(workflow_memory=hints))
+        self.assertEqual([hint["id"] for hint in kept], [1, 3])
+
     def test_workflow_memory_is_bounded_before_it_reaches_the_prompt(self):
         from runner.hermes_coding import MEMORY_HINT_BYTES, MEMORY_HINTS
         many = [dict(id=i, text=f"lesson {i} " + "x" * 900, source_run=f"run-{i}", observations=1)
