@@ -3656,6 +3656,10 @@ button.runrow {
 .tree .tree {
   padding: 0;
 }
+/* Same rule for the file rows in the changed-files tree and the editor. */
+button.tr {
+  justify-content: flex-start;
+}
 .tr {
   display: flex;
   align-items: center;
@@ -3996,6 +4000,12 @@ button.runrow {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+/* The workflow list row is a button, and button:not(.choice) packs a button's
+   content to the centre, which indented every row by however wide its own text
+   happened to be. The row starts on its own left edge like the run rows do. */
+button.tpl {
+  justify-content: flex-start;
 }
 .tpl {
   display: flex;
