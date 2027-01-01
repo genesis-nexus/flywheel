@@ -177,6 +177,7 @@ def build_profile(config, label, task, checkout, revision, account=None):
                    hermes_image=images.get(label, images.get(harness, f"flywheel-{harness}:local")),
                    verifier_image=config["verifier_image"], network=config.get("network", "flywheel-model"),
                    model=config["model"], base_url=config.get("base_url", ""), check=f"/opt/checks/{task['id']}/run.sh",
+                   repair_attempts=0,  # a cell measures one unaided attempt, as every earlier result did
                    metered=True, container_engine=config.get("container_engine", "docker"))
     for key in ("key_env", "harness_timeout_seconds", "mini", "opencode"):
         if key in config and (key not in ("mini", "opencode") or harness == key):

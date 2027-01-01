@@ -10,6 +10,11 @@ would import the image's copy instead of the candidate. The check copies the can
 directory, replaces its tests/ with the pinned tests, and runs each selected test file there. The tests are
 pinned; the source under test always comes from the candidate.
 
+The pinned copy cannot prove new behaviour, so the test files the patch adds, and the suite files it changes, then
+run a second time from the candidate's own tests/, in a separate tree, and are reported on their own line. They
+must pass too, but they never replace the pinned result. A changed file outside the suite needs more than this
+image has, so it is named as not run.
+
 After the tests it runs the pinned docs_refs and scope_diff checks (/opt/checks/checks/) on the candidate patch
 and the brief the runner mounts at /inputs/candidate.patch and /inputs/issue.md. A failure in either fails the check.
 
@@ -64,10 +69,13 @@ RAN = re.compile(r"^Ran (\d+) tests? in ")
 SKIPPED = re.compile(r"skipped=(\d+)")
 
 
-def ignore_candidate(root):
+TEST_FILE = re.compile(r"tests/([A-Za-z0-9_]+\.py)")
+
+
+def ignore_candidate(root, own_tests=False):
     def ignore(directory, names):
         skip = {n for n in names if n in (".git", "__pycache__")}
-        if Path(directory) == root and "tests" in names:
+        if not own_tests and Path(directory) == root and "tests" in names:
             skip.add("tests")  # replaced by the pinned tests
         return skip
     return ignore
@@ -78,6 +86,37 @@ def prepare(candidate, work):
     shutil.copytree(candidate, tree, symlinks=True, ignore=ignore_candidate(candidate))
     shutil.copytree(PINNED, tree / "tests", symlinks=True, ignore=shutil.ignore_patterns("__pycache__"))
     return tree
+
+
+def candidate_tests(candidate, patch):
+    """Return (files to run, changed files this image cannot run) from the test files the patch touches."""
+    touched, _ = load_pinned("scope_diff")._patch_changes(patch.read_text(encoding="utf-8", errors="surrogateescape"))
+    names = sorted(m.group(1) for m in map(TEST_FILE.fullmatch, touched) if m)
+    names = [n for n in names if (candidate / "tests" / n).is_file()]  # a deleted file has nothing to run
+    run = [n for n in names if n in SUITE or not (PINNED / n).exists()]
+    return run, [n for n in names if n not in run]
+
+
+def run_all(tree, names, work, deadline):
+    results = []
+    for name in names:
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            results.append((name, "not run", None, 0, [f"{name} (not run, time budget spent)"], []))
+            continue
+        home = Path(tempfile.mkdtemp(dir=work, prefix="home-"))
+        rc, output = run_file(tree, name, home, min(FILE_SECONDS, remaining))
+        results.append((name, *summarize(name, rc, output)))
+    return results
+
+
+def table(results):
+    ran = []
+    for name, status, count, skipped, _, _ in results:
+        extra = f" {count}" if count is not None else ""
+        extra += f", {skipped} skipped" if skipped else ""
+        ran.append(f"{name} {status}{' (' + extra.strip() + ')' if extra else ''}")
+    return ", ".join(ran)
 
 
 def run_file(tree, name, home, seconds):
@@ -191,7 +230,6 @@ def main(argv):
         print(f"Self-build check error: need {patch} and the pinned checks in {PINNED_CHECKS}")
         return 2
     deadline = time.monotonic() + TOTAL_SECONDS
-    results = []
     with tempfile.TemporaryDirectory(prefix="self-build-check-") as tmp:
         work = Path(tmp)
         try:
@@ -199,34 +237,40 @@ def main(argv):
         except OSError as e:
             print(f"Self-build check error: could not prepare the candidate tree: {e}")
             return 2
-        for name in selected:
-            remaining = deadline - time.monotonic()
-            if remaining < 1:
-                results.append((name, "not run", None, 0, [f"{name} (not run, time budget spent)"], []))
-                continue
-            home = Path(tempfile.mkdtemp(dir=work, prefix="home-"))
-            rc, output = run_file(tree, name, home, min(FILE_SECONDS, remaining))
-            results.append((name, *summarize(name, rc, output)))
+        results = run_all(tree, selected, work, deadline)
+        added, unrunnable, added_error = [], [], ""
+        try:
+            own, unrunnable = candidate_tests(candidate, patch)
+            if own:
+                # A tree of its own: the pinned tests ran in the other one and may have left files behind.
+                fresh = work / "candidate"
+                shutil.copytree(candidate, fresh, symlinks=True, ignore=ignore_candidate(candidate, own_tests=True))
+                added = run_all(fresh, own, work, deadline)
+        except Exception as e:  # tests that cannot be found or copied must not pass
+            added_error = f"new tests could not run: {e}"
     checks = patch_checks(patch, INPUTS / "issue.md")
     failed = [r for r in results if r[1] != "ok"]
+    # A new file that runs no tests exits 0 and proves nothing, so it does not count as a pass.
+    added = [(r[0], "no tests", *r[2:4], [f"{r[0]} (ran no tests)"], []) if r[1] == "ok" and not r[2] else r for r in added]
+    bad_added = [r for r in added if r[1] != "ok"]
     bad_checks = [c for c in checks if not c[1]]
     tests = sum(r[2] or 0 for r in results)
     names = [case if case.startswith(r[0]) else f"{r[0]}: {case}" for r in failed for case in r[4]]
+    names += [f"new tests: {case if case.startswith(r[0]) else r[0] + ': ' + case}" for r in bad_added for case in r[4]]
+    names += [added_error] if added_error else []
     names += [f"{c[0]}: {n}" for c in bad_checks for n in c[2]]
-    lines = [f"Self-build check {'passed' if not (failed or bad_checks) else 'FAILED'}: "
+    bad = bool(failed or bad_added or added_error or bad_checks)
+    lines = [f"Self-build check {'FAILED' if bad else 'passed'}: "
              f"{len(results) - len(failed)} of {len(results)} test files passed, {tests} tests"
              + (f", {len(names)} failing" if names else "")]
     if names:
         lines.append("Failing: " + capped(names, NAMES_BYTES))
-    ran = []
-    for name, status, count, skipped, _, _ in results:
-        extra = f" {count}" if count is not None else ""
-        extra += f", {skipped} skipped" if skipped else ""
-        ran.append(f"{name} {status}{' (' + extra.strip() + ')' if extra else ''}")
-    lines.append("Ran: " + ", ".join(ran))
+    lines.append("Ran: " + table(results))
+    if added or unrunnable:
+        lines.append("New tests: " + ", ".join(filter(None, [table(added), *(f"{n} not run here" for n in unrunnable)])))
     lines.append("Checks: " + ", ".join(f"{n} {'ok' if ok else 'FAILED'}" for n, ok, _, _ in checks))
-    if failed:
-        detail = [d for r in failed for d in r[5]]
+    if failed or bad_added:
+        detail = [d for r in [*failed, *bad_added] for d in r[5]]
         room = min(DETAIL_BYTES, OUTPUT_BYTES - len("\n".join(lines).encode()) - len("\nDetail: "))
         if detail and room > 40:
             lines.append("Detail: " + capped(detail, room, sep=" | "))
@@ -238,7 +282,7 @@ def main(argv):
     if len(text.encode()) > OUTPUT_BYTES:
         text = text.encode()[:OUTPUT_BYTES].decode("utf-8", "ignore") + "…"
     print(text)
-    return 1 if failed or bad_checks else 0
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

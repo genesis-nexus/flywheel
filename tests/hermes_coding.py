@@ -462,6 +462,117 @@ class CodingTests(unittest.TestCase):
         self.assertNotIn("last_output", metrics)
         self.assertIsNone(session.failed)
 
+    def repair_run(self, passes_on, repair_attempts=None, agent_fails_on=0, check_exit=1, session=None, **fields):
+        """Drive coding_artifact through an engine whose check first passes on agent turn `passes_on`."""
+        engine, turns = self.root / "repair-engine", self.root / "turns"
+        turns.write_text("0")
+        contexts = self.root / "contexts"
+        contexts.write_text("")
+        (self.root / "fixture-rubric.json").write_text(json.dumps({"items": [
+            {"id": name, "passed": True, "reason": "fine"} for name in ("scope", "citations", "size")], "passed": True}))
+        engine.write_text(f"""#!/bin/sh
+[ -n "$FIXTURE_COMMANDS" ] && printf '%s\\n' "$(echo "$@" | tr '\\n' ' ')" >>"$FIXTURE_COMMANDS"
+case "$1" in volume|rm) exit 0;; esac
+prev=
+for a in "$@"; do [ "$prev" = --name ] && stage="${{a##*-}}"; prev="$a"; done
+n=$(cat "{turns}")
+case "$stage" in
+ agent) n=$((n+1)); echo $n >"{turns}"; cat >>"{contexts}"; echo >>"{contexts}"; [ $n -ne {agent_fails_on} ];;
+ diff) printf 'diff --git a/value b/value\\n--- a/value\\n+++ b/value\\n@@ -1 +1 @@\\n-before\\n+turn %s\\n' $n;;
+ verify) [ $n -ge {passes_on} ] && echo checked && exit 0
+  echo "FAIL: test_value on turn $n token=supersecretvalue"; exit {check_exit};;
+ rubric) cat "{self.root / 'fixture-rubric.json'}";;
+esac
+""")
+        engine.chmod(0o755)
+        if repair_attempts is not None:
+            fields["repair_attempts"] = repair_attempts
+        self.path.write_text(json.dumps(dict(self.profile, **fields)))
+        profile, metrics = dict(load_profile(self.path), container_engine=str(engine)), {}
+        artifact = coding_artifact(profile, dict(self.job, lease_id=str(uuid.uuid4())), session, metrics)
+        return artifact, metrics, [json.loads(line) for line in contexts.read_text().splitlines() if line]
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_failed_check_goes_back_to_the_agent_once_and_the_repaired_patch_is_rechecked(self):
+        commands = self.root / "commands"
+        with patch.dict(os.environ, FIXTURE_COMMANDS=str(commands)):
+            artifact, metrics, contexts = self.repair_run(passes_on=2)
+        # Only the offline verify stage may run programs it wrote to /tmp.
+        mounts = [(line.split()[line.split().index("--name") + 1].rsplit("-", 1)[1], "/tmp:rw,exec," in line)
+                  for line in commands.read_text().splitlines() if " --name " in line]
+        self.assertEqual({stage for stage, executable in mounts if executable}, {"verify"})
+        self.assertTrue(artifact["tests_passed"], artifact["body"])
+        self.assertIn("+turn 2", artifact["body"])
+        self.assertIn("Repair turns: 1\n", artifact["body"])
+        self.assertEqual(metrics["repairs"], 1)
+        self.assertEqual([p["phase"] for p in metrics["phases"]],
+                         ["admit", "setup", "agent", "patch", "verify", "agent", "patch", "verify", "publish"])
+        self.assertEqual(contexts[0]["followups"], [])
+        note, = contexts[1]["followups"]
+        self.assertIn("Repair turn 1 of 1", note)
+        self.assertIn("FAIL: test_value on turn 1", note)
+        self.assertNotIn("supersecretvalue", note)
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_repairs_stop_at_the_limit_and_the_run_still_fails(self):
+        for limit, turns in ((0, 1), (1, 2), (2, 3)):
+            with self.subTest(limit):
+                artifact, metrics, contexts = self.repair_run(passes_on=99, repair_attempts=limit)
+                self.assertFalse(artifact["tests_passed"])
+                self.assertEqual((len(contexts), metrics["repairs"]), (turns, limit))
+                self.assertIn(f"FAIL: test_value on turn {turns}", artifact["body"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_check_that_cannot_run_or_a_short_budget_gets_no_repair_turn(self):
+        for name, fields in (("missing check", dict(check_exit=127)), ("no time", dict(agent_seconds=300))):
+            with self.subTest(name):
+                artifact, metrics, contexts = self.repair_run(passes_on=99, **fields)
+                self.assertFalse(artifact["tests_passed"])
+                self.assertEqual((len(contexts), metrics["repairs"]), (1, 0))
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_broken_repair_turn_keeps_the_first_verdict(self):
+        artifact, _, contexts = self.repair_run(passes_on=2, agent_fails_on=2)
+        self.assertFalse(artifact["tests_passed"])
+        self.assertEqual(len(contexts), 2)
+        self.assertIn("+turn 1", artifact["body"])
+        self.assertIn("the last did not finish: Hermes did not complete the coding step", artifact["body"])
+        self.assertIn("FAIL: test_value on turn 1", artifact["body"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX fake container engine")
+    def test_a_repair_is_recorded_on_the_real_session_and_its_candidate(self):
+        from runner.sessions import WorkerSession, initialize
+        hub, rid = self.root / "hub.sqlite", str(uuid.uuid4())
+        with db(hub) as c:
+            c.execute("CREATE TABLE runs(id TEXT PRIMARY KEY, snapshot TEXT NOT NULL)")
+            now = int(time.time())
+            c.execute("INSERT INTO runs VALUES(?,?)", (rid, json.dumps(dict(
+                status="running", attempt=1, template_id="hermes-coding", workflow=dict(max_attempts=3),
+                lease=dict(id="claim", claimed_at=now, expires_at=now + 120, renew_until=now + 2700)))))
+        initialize(hub)
+        session = WorkerSession(hub, dict(run_id=rid, attempt=1, lease_id="claim"))
+        artifact, *_ = self.repair_run(passes_on=2, session=session)
+        self.assertTrue(artifact["tests_passed"], artifact["body"])
+        with db(hub, write=False) as c:
+            row = c.execute("SELECT phase,candidate FROM coding_attempts").fetchone()
+            events = [r["message"] for r in c.execute("SELECT message FROM coding_events ORDER BY id")]
+        self.assertEqual((row["phase"], json.loads(row["candidate"])["repairs"]), ("finished", 1))
+        self.assertTrue(any("Repair turn 1 of 1" in e and "FAIL: test_value on turn 1" in e for e in events), events)
+        self.assertEqual(events[-1], "Independent check passed")
+
+    def test_repair_attempts_is_bounded(self):
+        self.assertEqual(load_profile(self.path)["repair_attempts"], 1)
+        for value in (-1, 3, True, "1", None):
+            self.path.write_text(json.dumps(dict(self.profile, repair_attempts=value)))
+            with self.subTest(value), self.assertRaisesRegex(CodingError, "repair_attempts"):
+                load_profile(self.path)
+
+    def test_a_patch_only_pass_says_the_tests_were_not_run(self):
+        artifact, *_ = self.repair_run(passes_on=1, verification="patch")
+        self.assertIn("- patch check: pass", artifact["body"])
+        self.assertIn("Project tests were not run.", artifact["body"])
+        self.assertNotIn("- tests: pass", artifact["body"])
+
     def export_summary(self, rows, db=True):
         """Run the exact collector the container runs, against a throwaway HERMES_HOME."""
         from runner.hermes_coding import _SESSION_SUMMARY, _drain_session_summary

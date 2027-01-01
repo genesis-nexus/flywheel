@@ -322,14 +322,16 @@ def draft_pr_body(record):
     summary = record["patch_summary"]
     sections.append(f"## What changed\n\nFiles added: {summary['added']}; modified: {summary['modified']}; "
                     f"deleted: {summary['deleted']}.")
+    tests = str(record["tests_passed"]).lower()
     if record.get("verification") == "patch":
+        tests = "not run"  # only Git looked at the patch, so a pass here says nothing about the tests
         check = "Independent patch check (Git whitespace and conflict markers)"
     elif record.get("check_name"):
         check = f"Independent project verifier: {public_name(record['check_name'])}"
     else:
         check = "Independent project verifier"
     sections.extend([
-        f"## Verification\n\n- `tests_passed`: `{str(record['tests_passed']).lower()}`\n- Check: {check}",
+        f"## Verification\n\n- `tests_passed`: `{tests}`\n- Check: {check}",
         f"## Run details\n\n- Run id: `{record['id']}`\n- Verified patch SHA-256: `{record['digest']}`\n"
         f"- Harness: Hermes\n- Model: {public_name(record.get('model'))}",
     ])

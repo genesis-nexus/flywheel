@@ -165,7 +165,9 @@ It has no GitHub write credential and never pushes the candidate.
    this adapter. A repository mentioned in a brief does not change the target.
 5. Inspect the base SHA, patch SHA-256, independent check result, bounded
    output and complete patch in the run's artifact. Passing checks lead to
-   reviewer sign-off. Failed checks retain the evidence and end the run.
+   reviewer sign-off. A failed check goes back to the agent for one repair turn
+   ([`repair_attempts`](Coding-Profile.md)). If the repaired patch fails too, the
+   run keeps the evidence and ends.
    A revision starts again from the pinned base with previous evidence and
    reviewer feedback. The configured charge is 10 accounting cents per step.
 

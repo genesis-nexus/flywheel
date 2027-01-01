@@ -59,9 +59,11 @@ class DraftBody(unittest.TestCase):
 
     def test_absent_metrics_and_issue_are_omitted(self):
         body = draft_pr_body(dict(self.record, issue=None, wall_seconds=None, usage={},
-                                  verification="patch", tests_passed=False))
+                                  verification="patch", tests_passed=True))
         self.assertTrue(body.startswith("## What changed"))
-        self.assertIn("`tests_passed`: `false`", body)
+        # A patch-only pass must not read as a test pass.
+        self.assertIn("`tests_passed`: `not run`", body)
+        self.assertNotIn("`true`", body)
         self.assertIn("Check: Independent patch check", body)
         self.assertNotIn("acceptance", body)
         self.assertNotIn("Wall seconds", body)
