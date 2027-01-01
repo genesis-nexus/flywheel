@@ -2755,6 +2755,12 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   cursor: pointer;
   font: inherit;
 }
+/* button:not(.choice) centres a button's content, which left a short row
+   indented while a long one filled the width. Every row starts on one edge. */
+button.runrow {
+  align-items: stretch;
+  justify-content: flex-start;
+}
 .runrow:hover {
   background: var(--hover);
 }
