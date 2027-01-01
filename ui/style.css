@@ -2755,6 +2755,12 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   cursor: pointer;
   font: inherit;
 }
+/* button:not(.choice) centres a button's content, which left a short row
+   indented while a long one filled the width. Every row starts on one edge. */
+button.runrow {
+  align-items: stretch;
+  justify-content: flex-start;
+}
 .runrow:hover {
   background: var(--hover);
 }
@@ -2778,6 +2784,12 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   font-size: 14px;
   font-weight: 500;
   line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 .sdot {
   width: 8px;
@@ -2907,6 +2919,92 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   line-height: 1.2;
   text-wrap: balance;
   max-width: 900px;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.ibrief {
+  max-width: 900px;
+  font-size: 13px;
+}
+.ibrief summary {
+  width: fit-content;
+  padding: 2px 0;
+  color: var(--soft);
+  font-size: 12.5px;
+  cursor: pointer;
+  list-style: none;
+}
+.ibrief summary::-webkit-details-marker {
+  display: none;
+}
+.ibrief summary::before {
+  content: "▸ ";
+  color: var(--soft);
+}
+.ibrief[open] summary::before {
+  content: "▾ ";
+}
+.ibrief summary:hover {
+  color: var(--text);
+}
+.ibrief-text {
+  margin-top: 8px;
+  padding: 12px 14px;
+  max-height: 340px;
+  overflow: auto;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.ibrief-text p {
+  margin: 0 0 10px;
+}
+.ibrief-text > :last-child {
+  margin-bottom: 0;
+}
+.ibrief-h {
+  margin: 16px 0 8px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.ibrief-text > .ibrief-h:first-child {
+  margin-top: 0;
+}
+.ibrief-list {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+.ibrief-list li {
+  margin: 0 0 6px;
+}
+.ibrief-inline {
+  padding: 1px 5px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--raised);
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+}
+.ibrief-code {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--canvas);
+  overflow: auto;
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .insp-meta {
   display: flex;

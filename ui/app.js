@@ -25,6 +25,133 @@ const esc = (value) =>
         c
       ],
   );
+const plainText = (value) =>
+  String(value ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/(^|\s)>\s+/g, "$1")
+    .replace(/(^|\s)([-*+]|\d+\.)\s+/g, "$1")
+    .replace(/\*\*|__/g, "")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/* A run's brief is the whole request, often thousands of characters of
+   markdown. Its first real line is the subject someone wrote, so that is the
+   headline. Headings, fences, rules and bare labels are skipped, but a short
+   subject is still the subject, so no line is skipped for being short.
+   Anything still too long is cut at a word boundary. */
+const headline = (value, limit = 96) => {
+  const subject = String(value ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .find(
+      (line) =>
+        line &&
+        !/^#{1,6}\s/.test(line) &&
+        !/^```/.test(line) &&
+        !/^([-*_])\1{2,}$/.test(line) &&
+        !(line.length <= 40 && /:$/.test(line)),
+    );
+  const base = plainText(subject ?? value);
+  if (!base) return "";
+  const stop = base.search(/[.!?](\s|$)/);
+  const kept = stop > 30 && stop + 1 <= limit ? base.slice(0, stop + 1) : base;
+  if (kept.length <= limit) return kept;
+  /* A trailing bracket group is often the only thing telling two attempts of
+     the same brief apart, so it survives the cut and the body gives way. The
+     budget is the ellipsis, the space before the group, then the group. */
+  const tail = (kept.match(/\s(\([^()]{1,40}\)|\[[^\[\]]{1,40}\])$/) || ["", ""])[1];
+  const room = limit - 1 - (tail ? tail.length + 1 : 0);
+  const cut = kept.slice(0, room);
+  const space = cut.lastIndexOf(" ");
+  const trimmed = space > room * 0.6 ? cut.slice(0, space) : cut;
+  return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026${tail ? ` ${tail}` : ""}`;
+};
+
+/* The full brief is the original request, so the panel renders a small subset
+   of markdown: headings, bold, inline code, dash and bullet lists, fenced code.
+   Everything is escaped first and the tags below are the only ones emitted, so
+   a brief can never inject markup. */
+const briefInline = (text) =>
+  esc(text)
+    .replace(/`([^`]+)`/g, '<code class="ibrief-inline">$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+
+const briefHtml = (value) => {
+  const text = String(value ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/([^\n])\s+(#{1,6})\s+/g, "$1\n$2 ")
+    .replace(/([.!?:])\s+([-*+])\s+/g, "$1\n$2 ");
+  const lines = text.split("\n");
+  const out = [];
+  let listOpen = false;
+  const closeList = () => {
+    if (listOpen) {
+      out.push("</ul>");
+      listOpen = false;
+    }
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      closeList();
+      const body = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        body.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      out.push(`<pre class="ibrief-code"><code>${esc(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      i += 1;
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+    if (heading) {
+      closeList();
+      const level = heading[1].length <= 2 ? 4 : 5;
+      out.push(`<h${level} class="ibrief-h">${briefInline(heading[2])}</h${level}>`);
+      i += 1;
+      continue;
+    }
+    const bullet = line.match(/^\s{0,3}[-*+]\s+(.*)$/);
+    if (bullet) {
+      if (!listOpen) {
+        out.push('<ul class="ibrief-list">');
+        listOpen = true;
+      }
+      out.push(`<li>${briefInline(bullet[1])}</li>`);
+      i += 1;
+      continue;
+    }
+    const body = [line];
+    i += 1;
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s{0,3}#{1,6}\s+/.test(lines[i]) &&
+      !/^\s{0,3}[-*+]\s+/.test(lines[i]) &&
+      !/^\s*```/.test(lines[i])
+    ) {
+      body.push(lines[i]);
+      i += 1;
+    }
+    closeList();
+    out.push(`<p>${briefInline(body.join(" "))}</p>`);
+  }
+  closeList();
+  return out.join("");
+};
+
 const paths = {
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   layers: "m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
@@ -327,7 +454,7 @@ function notifications() {
       group: "Approvals",
       tone: "warn",
       glyph: "review",
-      title: `Owner sign-off: ${r.brief || r.workflow.name}`,
+      title: `Owner sign-off: ${headline(r.brief, 80) || r.workflow.name}`,
       sub: `${r.workflow.name}, ${r.review_due && r.review_due <= now() ? "reminder due" : "waiting for you"}`,
       actions: [
         { label: "Review", action: "open-run", id: r.id, primary: true },
@@ -339,7 +466,7 @@ function notifications() {
       tone: "bad",
       glyph: "x",
       title: `${r.workflow.name} ${states[r.status].toLowerCase()}`,
-      sub: `${r.brief || "No brief"} · attempt ${r.attempt} · ${stamp(r.created_at)}`,
+      sub: `${headline(r.brief, 80) || "No brief"} · attempt ${r.attempt} · ${stamp(r.created_at)}`,
       actions: [
         { label: "Open run", action: "open-run", id: r.id },
       ],
@@ -606,7 +733,7 @@ function listPane(runs, current) {
           ${runs.length
             ? runs.map((r) => `<button type="button" role="listitem" class="runrow ${r.id === current?.id ? "runrow-on" : ""}" data-run="${esc(r.id)}" ${r.id === current?.id ? 'aria-current="page"' : ""}>
                 <span class="runrow-meta"><span class="sdot ${esc(r.status)}"></span>${esc(r.workflow.name)}<time datetime="${new Date(r.created_at * 1000).toISOString()}">${esc(clockOf(r.created_at))}</time></span>
-                <span class="runrow-title">${esc(r.brief || "No brief")}</span>
+                <span class="runrow-title">${esc(headline(r.brief) || r.workflow.name)}</span>
               </button>`).join("")
             : `<p class="listnote">No runs match this view.</p>`}
         </div>
@@ -727,13 +854,17 @@ function inspector(run) {
           <button type="button" class="btn btn-icon" data-action="copy-link" aria-label="Copy link to this run">${glyph("copy", 16)}</button>
         </div>
       </div>
-      <h2 class="ititle">${esc(run.brief || run.workflow.name)}</h2>
+      <h2 class="ititle">${esc(headline(run.brief, 140) || run.workflow.name)}</h2>
       <div class="insp-meta">
         <span class="state-tag ${esc(run.status)}"><span class="sdot ${esc(run.status)}"></span>${esc(stateTag[run.status] || states[run.status] || run.status)}</span>
         <span>Started by ${esc(run.owner)} at <span class="mono" style="font-size:12px">${esc(clockOf(run.created_at))}</span></span>
         <span>${esc(run.target)}</span>
         <span class="mono" style="font-size:12px">${esc(run.id)}</span>
       </div>
+      ${run.brief ? `<details class="ibrief">
+        <summary>Full brief</summary>
+        <div class="ibrief-text">${briefHtml(run.brief)}</div>
+      </details>` : ""}
     </div>
     <div class="ib">
       <div class="ib-steps">
@@ -987,7 +1118,7 @@ function workflowsView() {
           <div style="display:flex;gap:8px">${canStart() ? btn("edit", "Customize", t.id, "secondary") : ""}</div>
         </div>
         ${configureForm(t)}
-        ${last ? `<div class="wf-last"><span>Last run of this workflow</span><a href="${hashFor("Runs", last.id)}">${esc(last.brief || last.workflow.name)}</a>
+        ${last ? `<div class="wf-last"><span>Last run of this workflow</span><a href="${hashFor("Runs", last.id)}">${esc(headline(last.brief, 72) || last.workflow.name)}</a>
           <span class="state-tag ${esc(last.status)}" style="font-size:13px"><span class="sdot ${esc(last.status)}"></span>${esc(states[last.status])}</span>
           <span class="mono" style="font-size:12px;color:var(--muted)">${esc(clockOf(last.created_at))}</span></div>` : ""}
       </section>
