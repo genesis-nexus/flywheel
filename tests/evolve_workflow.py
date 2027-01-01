@@ -114,7 +114,8 @@ class CpuFallback(unittest.TestCase):
 
     def test_an_engine_that_cannot_run_at_all_reports_no_control(self):
         run, _ = self.engine(["--cpuset-cpus=0", "--cpus=1"], [], bare=False)
-        with patch("evolve.workspace.subprocess.run", side_effect=run):
+        with patch("evolve.workspace.shutil.which", return_value="/usr/bin/docker"), \
+                patch("evolve.workspace.subprocess.run", side_effect=run):
             self.assertIsNone(engine_for(self.IMAGE, run=True))
             with self.assertRaisesRegex(ValueError, "cannot start a container"):
                 Sandbox(self.IMAGE, "docker")

@@ -62,7 +62,7 @@ def search(ctx, config, train, seed, evaluate, summarize):
                 scores=parent["scores"], previous=attempts[-4:]))
             proposal = reply.get("text")
         record = dict(ordinal=index+1, parent=parent["record"].get("ordinal", 0),
-                  cpu_control=getattr(ctx, "instrument", {}).get("cpu_control", "none"))
+                  cpu_control=(getattr(ctx, "instrument", None) or {}).get("cpu_control", "none"))
         attempts.append(record)
         try:
             validate_text(proposal)

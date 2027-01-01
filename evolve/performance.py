@@ -298,7 +298,7 @@ def run(config: dict, ctx) -> dict:
                 body = response.get("body")
             else:
                 break
-            row = {"ordinal": i + 1, "cpu_control": getattr(ctx, "instrument", {}).get("cpu_control", "none")}
+            row = {"ordinal": i + 1, "cpu_control": (getattr(ctx, "instrument", None) or {}).get("cpu_control", "none")}
             journal.append(row)
             try:
                 candidate, block = target.replace(body, parent)

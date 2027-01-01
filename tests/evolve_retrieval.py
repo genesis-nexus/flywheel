@@ -291,12 +291,17 @@ class ReplayTests(unittest.TestCase):
                 control.append(prefix)
             tuned = prefix == control[0]
             # Half the tasks to each arm: three decided each way, which cannot reach 0.05.
-            return dict(passed=int(task["id"].split("-")[1]) % 2 == 0 == tuned,
+            return dict(passed=(int(task["id"].split("-")[1]) % 2 == 0) == tuned,
                         tokens=100 if tuned else 1)
         with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):
             report = self.evaluate(bank="bank.json")
         self.assertFalse(report["passed"])
         self.assertIn("sign test was not met", report["reason"])
+        agent = report["metrics"]["agent"]
+        # wins and losses count pairs; decided counts tasks, three up and three down.
+        self.assertEqual((agent["wins"], agent["losses"]), (6, 6))
+        self.assertEqual(agent["decided"], 6)
+        self.assertFalse(agent["significant"])
 
 
 class AgentGate(unittest.TestCase):
