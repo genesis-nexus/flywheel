@@ -681,7 +681,9 @@ mod tests {
                 Some("image/svg+xml"),
                 "/assets/{name} has the wrong type"
             );
-            let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
             assert!(
                 body.starts_with(b"<svg"),
                 "/assets/{name} does not start with an SVG root"
