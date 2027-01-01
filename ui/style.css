@@ -538,8 +538,8 @@ button:not(.choice),
   stroke-linecap: round;
 }
 .brand-mark {
-  width: 32px;
-  height: 32px;
+  width: 40px;
+  height: 40px;
   flex: none;
   display: block;
   transition: transform 480ms cubic-bezier(0.32, 0.72, 0, 1);
@@ -1559,8 +1559,8 @@ summary .ic {
     height: 55px;
   }
   .brand .brand-mark {
-    width: 26px;
-    height: 26px;
+    width: 34px;
+    height: 34px;
   }
   .session {
     order: 1;
