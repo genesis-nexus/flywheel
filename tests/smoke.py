@@ -407,9 +407,10 @@ def main():
                     if user == "reviewer":
                         # A run sent to you for review is in your list as well as
                         # in approvals, so the approvals view has something to
-                        # show. Everyone else still sees nothing.
-                        assert [run["id"] for run in state["runs"]] == [r["id"]]
-                        assert [run["id"] for run in api(base, "/api/runs", tokens[user])["runs"]] == [r["id"]]
+                        # show. Earlier runs in this fixture were sent to the same
+                        # reviewer, so this asks for the run, not for only it.
+                        assert r["id"] in [run["id"] for run in state["runs"]]
+                        assert r["id"] in [run["id"] for run in api(base, "/api/runs", tokens[user])["runs"]]
                     else:
                         assert api(base, "/api/runs", tokens[user])["runs"] == []
                         assert state["runs"] == []
