@@ -169,3 +169,50 @@ fn cancelled_coding_attempt_is_terminal_and_rejects_a_late_receipt() {
     assert!(r.renew(14, &job.lease_id).is_err());
     assert!(r.artifacts.is_empty());
 }
+
+fn lost_worker(adapter: &str) -> Run {
+    let mut w = workflow();
+    let Step::Agent { adapter: a, .. } = &mut w.steps[0] else {
+        unreachable!()
+    };
+    *a = adapter.into();
+    w.max_attempts = 3;
+    let mut r = Run::new(
+        w,
+        "dev".into(),
+        "reviewer".into(),
+        "central".into(),
+        "Evidence please".into(),
+        10,
+    )
+    .unwrap();
+    r.claim(11, 6).unwrap();
+    r
+}
+#[test]
+fn a_lost_coding_worker_gets_one_more_attempt_and_its_old_receipt_is_refused() {
+    let mut r = lost_worker("hermes-coding");
+    let old = r.lease.as_ref().unwrap().id.clone();
+    r.lose_worker(200);
+    assert_eq!((r.status, r.attempt, r.spent_cents), (Status::Queued, 2, 3));
+    assert!(r.complete(201, &old, Ok(receipt("the evidence"))).is_err());
+    let job = r.claim(202, 6).unwrap();
+    assert_eq!(job.attempt, 2);
+    r.lose_worker(400);
+    assert_eq!(r.status, Status::Failed);
+}
+#[test]
+fn a_lost_worker_with_possible_outside_effects_is_not_replayed() {
+    let mut r = lost_worker("pilot-http");
+    r.lose_worker(200);
+    assert_eq!((r.status, r.attempt), (Status::Failed, 1));
+    assert!(r.events.last().unwrap().message.contains("outcome unknown"));
+}
+#[test]
+fn a_coding_step_that_used_all_its_time_is_not_replayed() {
+    let mut r = lost_worker("hermes-coding");
+    let lease = r.lease.as_mut().unwrap();
+    lease.expires_at = lease.renew_until.unwrap();
+    r.lose_worker(5000);
+    assert_eq!(r.status, Status::Failed);
+}
