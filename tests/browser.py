@@ -77,8 +77,10 @@ def verify(project_root, local, hub, tokens):
         editor.reload()
         expect(editor.locator(".outcome-row")).to_have_count(1)
         editor.get_by_role("button", name="View evidence").click()
+        # Evidence opens in the run inspector now, not in a dialog, so there is
+        # nothing to close - the inspector's own artifact panel is the view.
+        expect(editor.locator(".insp-head .state-tag")).to_be_visible()
         expect(editor.locator("details.artifact").first).to_have_attribute("open", "")
-        editor.get_by_role("button", name="Close dialog").click()
 
         reviewer.goto(hub + "/#token=" + tokens["reviewer"])
         expect(reviewer.get_by_role("button", name="Outcomes", exact=True)).to_be_visible()
