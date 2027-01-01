@@ -237,7 +237,7 @@ class ReplayTests(unittest.TestCase):
         # The example snapshot splits into two held-out tasks, and two decided tasks cannot
         # reach 0.05 on a sign test, so the run now fails closed at the confirmation. What
         # this test proves is the container path itself: eight real replays through the
-        # engine, the tokens they measured, and the instrument recorded with the result.
+        # engine, the tokens they measured, the agent's wins, and the instrument recorded.
         self.assertFalse(report["passed"], report)
         self.assertIn("sign test was not met", report["reason"])
         self.assertEqual(report["usage"]["sandbox_runs"], 8)

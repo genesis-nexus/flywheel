@@ -43,6 +43,17 @@ fn default_active_steps() -> u32 {
 pub struct Config {
     pub users: Vec<User>,
     pub adapters: std::collections::BTreeMap<String, CatalogEntry>,
+    /// The header the authenticating proxy in front of the console sets, if there is one.
+    #[serde(default)]
+    pub gate: Option<Gate>,
+}
+
+/// Where the console learns who is signed in, when a proxy sits in front of it.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gate {
+    /// The header carrying the signed-in person's name, for example "remote-user".
+    pub user_header: String,
 }
 #[derive(Clone, Deserialize)]
 #[serde(untagged)]

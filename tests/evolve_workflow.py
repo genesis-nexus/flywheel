@@ -338,7 +338,14 @@ class Workflow(unittest.TestCase):
         if engine is None:
             self.skipTest(f"no container engine can inspect {IMAGE}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
         result = self._skill(Sandbox(IMAGE, engine))
+        # One held-out task, two repeats: at most two decided pairs, and two decided tasks
+        # cannot reach 0.05 on the sign test, so this run fails closed at the confirmation.
+        # What the test still proves is the real sandbox path: the replays ran in the
+        # container, and the report records the instrument that ran them.
         self.assertFalse(result["passed"], result)
+        self.assertFalse(result["metrics"]["comparisons"]["human"]["significant"])
+        self.assertLessEqual(result["metrics"]["comparisons"]["human"]["decided"], 2)
+        self.assertGreaterEqual(result["usage"]["sandbox_runs"], 1)
         self.assertEqual(result["instrument"]["engine"], os.environ.get("FLYWHEEL_EVOLVE_ENGINE") or "docker")
         self.assertIn(result["instrument"]["cpu_control"], ("cpuset", "cpus", "none"))
         self.assertFalse(result["metrics"]["comparisons"]["none"]["significant"])
