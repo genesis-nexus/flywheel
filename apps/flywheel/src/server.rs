@@ -162,6 +162,18 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "font/woff2",
             include_bytes!("../../../ui/assets/interface.woff2"),
         ),
+        "favicon.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../ui/assets/favicon.svg"),
+        ),
+        "flywheel-mark.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../ui/assets/flywheel-mark.svg"),
+        ),
+        "flywheel-mark-compact.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../ui/assets/flywheel-mark-compact.svg"),
+        ),
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     ([(header::CONTENT_TYPE, kind)], bytes).into_response()
@@ -639,4 +651,57 @@ pub async fn start() -> Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn serve(name: &str) -> Response {
+        ui_asset(Path(name.to_string())).await
+    }
+
+    /// The console's mark ships as three SVG files under ui/assets. Each has to
+    /// be in the match above, or the page asks for a file the server answers 404.
+    #[tokio::test]
+    async fn the_console_mark_is_served() {
+        for name in ["favicon.svg", "flywheel-mark.svg", "flywheel-mark-compact.svg"] {
+            let res = serve(name).await;
+            assert_eq!(res.status(), StatusCode::OK, "/assets/{name} is not served");
+            let kind = res
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok());
+            assert_eq!(kind, Some("image/svg+xml"), "/assets/{name} has the wrong type");
+        }
+    }
+
+    /// Every asset the console page and stylesheet ask for has to answer 200.
+    /// This is the check that would have caught the mark returning 404 after it
+    /// was added to ui/assets without a match arm here.
+    #[tokio::test]
+    async fn every_asset_the_console_asks_for_is_served() {
+        let mut checked = 0;
+        for source in [
+            include_str!("../../../ui/index.html"),
+            include_str!("../../../ui/style.css"),
+        ] {
+            for chunk in source.split("/assets/").skip(1) {
+                let name: String = chunk
+                    .chars()
+                    .take_while(|&c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                    .collect();
+                if name.is_empty() {
+                    continue;
+                }
+                checked += 1;
+                assert_eq!(
+                    serve(&name).await.status(),
+                    StatusCode::OK,
+                    "/assets/{name} is used by the console but not served"
+                );
+            }
+        }
+        assert!(checked > 0, "expected the console to reference some assets");
+    }
 }
