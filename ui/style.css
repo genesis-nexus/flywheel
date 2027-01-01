@@ -4565,3 +4565,29 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
+@media (max-width: 860px) {
+  .ed-toggles [data-ed-pane="explorer"],
+  .ed-toggles [data-ed-pane="agent"] {
+    display: none;
+  }
+}
+
+/* Dense filter rows: keep the run and notification filters on one line. */
+.listhead .tabs .seg,
+.nfilters .seg {
+  padding: 7px 8px;
+  font-size: 12.5px;
+  gap: 5px;
+}
+.listhead .tabs .count,
+.nfilters .count {
+  padding: 2px 4px;
+}
+
+/* The run page already titles the trace; keep only its status line. */
+.insp .activity-heading h3 {
+  display: none;
+}
+.insp .activity-heading {
+  justify-content: flex-end;
+}

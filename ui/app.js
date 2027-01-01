@@ -983,7 +983,7 @@ function workflowsView() {
       ${templateList()}
       <section class="wf-detail" aria-label="${esc(t.workflow.name)}">
         <div class="wf-detail-head">
-          <div><h2>${esc(t.workflow.name)}</h2><p>${esc(t.workflow.description)}</p></div>
+          <div><h2 id="selected-name">${esc(t.workflow.name)}</h2><p>${esc(t.workflow.description)}</p></div>
           <div style="display:flex;gap:8px">${canStart() ? btn("edit", "Customize", t.id, "secondary") : ""}</div>
         </div>
         ${configureForm(t)}
@@ -1739,7 +1739,8 @@ document.addEventListener("submit", async (e) => {
       disposeCoding = mountCoding($("#coding-session"), { id: next, attempt: Number(form.dataset.attempt) }, api, refresh);
     } else {
       runId = next;
-      render(true);
+      changesOpen = false;
+      navigate("Runs", next);
     }
   } catch (e) {
     const box = $("#modal").open ? $("#modal-error") : $("#notice");
