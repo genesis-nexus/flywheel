@@ -1353,7 +1353,7 @@ function insightsView() {
       cost: list.length ? Math.round(list.reduce((n, r) => n + (r.spent_cents || 0), 0) / list.length) : 0,
     };
   }).filter((row) => row.runs).sort((a, b) => b.runs - a.runs);
-  const mins = (s) => (s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+  const mins = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m` : s >= 60 ? `${Math.round(s / 60)}m` : `${s}s`);
   const money$ = (cents) => money(cents);
   const budget = state.user.budget_cents || 0;
   const pace = days.length ? Math.round((spend / Math.max(1, days.filter((d) => d.f + d.r + d.x || true).length)) * insRange) : 0;
@@ -1469,6 +1469,10 @@ function render(animate = false) {
   const active = document.activeElement;
   const restore = active && ["filter", "run-search"].includes(active.id) ? { id: active.id, value: active.value } : null;
   shell();
+  // On a narrow screen the nav scrolls sideways, so bring the current page into view.
+  const navNow = document.querySelector(".topnav [aria-current=\"page\"]");
+  const navBar = navNow && navNow.closest(".topnav");
+  if (navBar && navBar.scrollWidth > navBar.clientWidth) navBar.scrollLeft = Math.max(0, navNow.offsetLeft - 12);
   renderNotes();
   if (page === "Insights" && tab === "intake" && v.querySelector("#metrics-view")) return;
   refreshOutcomes = null;
