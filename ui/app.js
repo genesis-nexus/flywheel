@@ -1,5 +1,5 @@
 import { extensionCatalog, activityPanel, mountActivity } from "./assets/extensions.js";
-import { codingAvailable, mountCoding, mountSetup, mountWorkerConfig } from "./assets/coding.js";
+import { codingAvailable, mountCoding, mountWorkerConfig } from "./assets/coding.js";
 import { mountPublishing } from "./assets/publishing.js";
 import { pickFolder } from "./assets/folder-picker.js";
 import { mountMetrics } from "./assets/metrics.js";
