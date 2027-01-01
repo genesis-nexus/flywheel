@@ -234,11 +234,18 @@ class ReplayTests(unittest.TestCase):
             self.skipTest(f"no container engine can inspect {image}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
         report = run_step(step, repo=repo, ref="HEAD", output=output, seats=SimpleNamespace(complete=complete),
                           image=image, engine=engine)
-        self.assertTrue(report["passed"], report)
+        # The example snapshot splits into two held-out tasks, and two decided tasks cannot
+        # reach 0.05 on a sign test, so the run now fails closed at the confirmation. What
+        # this test proves is the container path itself: eight real replays through the
+        # engine, the tokens they measured, and the instrument recorded with the result.
+        self.assertFalse(report["passed"], report)
+        self.assertIn("sign test was not met", report["reason"])
         self.assertEqual(report["usage"]["sandbox_runs"], 8)
         self.assertEqual(report["usage"]["tokens"], 320)
         self.assertEqual(report["metrics"]["agent"]["wins"], 4)
-        self.assertEqual(load_policy(output / "policy.json")[1].strategy, "paths")
+        self.assertEqual(report["instrument"]["engine"], engine)
+        self.assertIn(report["instrument"]["cpu_control"], ("cpuset", "cpus", "none"))
+        self.assertFalse((output / "policy.json").exists())
 
     def test_efficiency_requires_nonzero_solves_and_equal_or_better_success(self):
         # The third case used to pass on two tasks. Two decided tasks cannot reach 0.05, so

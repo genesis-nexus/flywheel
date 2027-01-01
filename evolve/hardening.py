@@ -421,7 +421,7 @@ def run(config: dict, ctx) -> dict:
                 assertions = reply.get("assertions")
             else:
                 assertions = fixtures[index]
-            row = {"ordinal": index + 1}
+            row = {"ordinal": index + 1, "cpu_control": getattr(ctx, "instrument", {}).get("cpu_control", "none")}
             trace.append(row)
             try:
                 candidate = _suite(seed, module, assertions, allowed)
