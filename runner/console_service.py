@@ -125,14 +125,14 @@ class CodingConsole:
                 if len(key) < 24:
                     raise ValueError("Configure a webhook signing secret of at least 24 characters")
                 self.secret = key.encode()
-            self.publisher=Publisher(database,profile,cfg)
+            self.publisher=Publisher(database,profile,cfg,profile_file=self.profile_file)
 
         elif publisher_file and profile:
             try:
                 cfg = self.saved_publisher()
                 if cfg and cfg["repository"] == profile["repository"]:
                     self.secret = cfg.get("webhook_secret", "").encode() or None
-                    self.publisher = Publisher(database, profile, cfg)
+                    self.publisher = Publisher(database, profile, cfg, profile_file=self.profile_file)
             except (ValueError, KeyError, OSError):
                 self.publisher_load_error = "The saved connection could not be loaded. Reconnect GitHub publishing."
 

@@ -137,6 +137,10 @@ def pinned_tip(coding, branch):
 
 def check_pin(coding, cfg):
     """Refuse publication when the pinned revision is no longer the tip of the base branch."""
+    failed = cfg.get("pin_move_failed")
+    if failed and coding.get("revision") != failed["tip"]:
+        raise Conflict(f"Pinned revision {coding.get('revision')} is not the tip of {failed['base_branch']} "
+                       f"({failed['tip']}). Re-pin the coding profile and run and review a fresh candidate.")
     try:
         tip = pinned_tip(coding, cfg["base_branch"])
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -450,8 +454,9 @@ def open_draft(api, cfg, checkout, candidate, rid, created, record):
 
 
 class Publisher:
-    def __init__(self,path,coding,cfg,api_factory=GitHub):
+    def __init__(self,path,coding,cfg,api_factory=GitHub,profile_file=None):
         self.path,self.coding,self.cfg,self.api_factory = path,coding,cfg,api_factory
+        self.profile_file = profile_file
 
     def publish(self, rid, user, attempt, digest):
         check_pin(self.coding, self.cfg)
@@ -552,4 +557,20 @@ class Publisher:
                 return {"accepted":queued}
             c.execute("INSERT OR IGNORE INTO coding_deliveries(id,run,action,head,at) VALUES(?,?,?,?,?)",
                       (key,row["run"],payload["action"],pr["head"]["sha"],int(time.time())))
+        if (payload["action"] == "closed" and pr.get("merged") is True
+                and (pr.get("base") or {}).get("ref") == self.cfg["base_branch"]):
+            self.move_pin(pr.get("merge_commit_sha"))
         return {"accepted":True}
+
+    def move_pin(self, commit):
+        """Pin the coding profile to a self-build merge commit; on failure refuse publication and raise."""
+        from .hermes_coding import CodingError, move_pin
+        branch = self.cfg["base_branch"]
+        try:
+            move_pin(self.coding, commit, branch, self.profile_file)
+        except CodingError:
+            self.cfg["pin_move_failed"] = dict(revision=self.coding.get("revision"), tip=commit, base_branch=branch)
+            logging.getLogger(__name__).exception("Could not move the pinned revision to merge commit %s", commit)
+            raise
+        self.cfg.pop("pin_move_failed", None)
+        self.cfg.pop("revision_lag", None)

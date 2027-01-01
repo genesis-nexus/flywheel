@@ -263,6 +263,69 @@ class PhaseTwo(unittest.TestCase):
         with db(self.path) as c:
             self.assertEqual(c.execute("SELECT count(*) FROM coding_deliveries").fetchone()[0],1)
 
+    def test_a_merged_self_build_pr_moves_the_pin_or_fails_loudly(self):
+        from runner.hermes_coding import CodingError
+        from runner.publisher import check_pin
+        from runner.sessions import Conflict
+        self.prepare();self.publish()
+        checkout=self.publisher.coding["checkout"]
+        def git(*args):
+            return subprocess.check_output(["git","-C",checkout,"-c","user.name=QA","-c","user.email=q@example.invalid",*args],text=True).strip()
+        git("branch","-M","main");git("remote","add","origin",checkout)
+        old=git("rev-parse","HEAD")
+        profile=self.dir/"coding.json";profile.write_text(json.dumps({"checkout":checkout,"revision":old}))
+        self.publisher.coding["revision"]=old;self.publisher.profile_file=profile
+        git("commit","-qm","merge","--allow-empty");merge=git("rev-parse","HEAD")
+        secret=b"fixture signing secret"
+        def deliver(sha):
+            pr=dict(self.remote.pr,merged=True,merge_commit_sha=sha)
+            body=json.dumps({"repository":{"full_name":self.repo},"action":"closed","pull_request":pr}).encode()
+            headers={"X-GitHub-Event":"pull_request","X-GitHub-Delivery":str(uuid.uuid4()),
+                     "X-Hub-Signature-256":"sha256="+hmac.new(secret,body,hashlib.sha256).hexdigest()}
+            return self.publisher.webhook(headers,body,secret)
+        self.assertTrue(deliver(merge)["accepted"])
+        self.assertEqual(self.publisher.coding["revision"],merge)
+        self.assertEqual(json.loads(profile.read_text())["revision"],merge)
+        self.assertEqual(git("rev-parse","refs/remotes/origin/main"),merge)
+        check_pin(self.publisher.coding,self.publisher.cfg)
+        missing="f"*40
+        with self.assertLogs("runner.publisher",level="ERROR"), self.assertRaises(CodingError) as failed:
+            deliver(missing)
+        for text in (merge,missing,"main"):
+            self.assertIn(text,str(failed.exception))
+        self.assertEqual(self.publisher.coding["revision"],merge)  # never half-moved
+        with self.assertRaises(Conflict) as refused:
+            check_pin(self.publisher.coding,self.publisher.cfg)
+        for text in (merge,missing,"main","Re-pin the coding profile"):
+            self.assertIn(text,str(refused.exception))
+
+    def test_console_built_publisher_writes_the_moved_pin_into_the_console_profile(self):
+        self.prepare();self.publish()
+        checkout=self.publisher.coding["checkout"]
+        def git(*args):
+            return subprocess.check_output(["git","-C",checkout,"-c","user.name=QA","-c","user.email=q@example.invalid",*args],text=True).strip()
+        git("branch","-M","main");git("remote","add","origin",checkout)
+        old=git("rev-parse","HEAD")
+        coding=dict(checkout=checkout,repository=self.repo,revision=old)
+        worker=self.dir/"worker.json";worker.write_text(json.dumps(coding))
+        store=self.dir/"publisher.json"
+        store.write_text(json.dumps({"auth_method":"pat","pat":"test-personal-token","repository":self.repo,"base_branch":"main",
+                                     "webhook_secret":"not-a-credential-fixture-value-for-coding-phase2-tests"}))
+        console=CodingConsole(self.path,coding,profile_file=worker,publisher_file=store)
+        self.assertEqual(console.publisher.profile_file,worker)
+        git("commit","-qm","merge","--allow-empty");merge=git("rev-parse","HEAD")
+        pr=dict(self.remote.pr,merged=True,merge_commit_sha=merge)
+        body=json.dumps({"repository":{"full_name":self.repo},"action":"closed","pull_request":pr}).encode()
+        headers={"X-GitHub-Event":"pull_request","X-GitHub-Delivery":str(uuid.uuid4()),
+                 "X-Hub-Signature-256":"sha256="+hmac.new(console.secret,body,hashlib.sha256).hexdigest()}
+        self.assertTrue(console.publisher.webhook(headers,body,console.secret)["accepted"])
+        self.assertEqual(json.loads(worker.read_text())["revision"],merge)
+        # The operator-config construction carries the same profile file.
+        (self.dir/"token").write_text("test-personal-token\n")
+        config=self.dir/"operator.json"
+        config.write_text(json.dumps(dict(auth_method="pat",token_file="token",base_branch="main")))
+        self.assertEqual(CodingConsole(self.path,coding,config,profile_file=worker).publisher.profile_file,worker)
+
     def test_deleted_branch_after_ambiguous_write_keeps_original_pr(self):
         self.prepare()
         self.remote.lose_response=True
