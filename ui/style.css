@@ -499,11 +499,59 @@ button:not(.choice),
   font-weight: 620;
   letter-spacing: -0.04em;
 }
-.brand svg {
-  width: 30px;
-  height: 30px;
-  color: var(--blue);
+.brand-mark {
+  width: 32px;
+  height: 32px;
   flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--accent);
+  background: linear-gradient(150deg, rgba(196, 208, 255, 0.16), transparent);
+  transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1), border-color 320ms ease;
+}
+:root[data-theme="light"] .brand-mark {
+  color: var(--accent);
+  background: linear-gradient(150deg, rgba(35, 60, 152, 0.1), transparent);
+}
+.brand-mark svg {
+  width: 20px;
+  height: 20px;
+  display: block;
+}
+.brand:hover .brand-mark,
+.brand:focus-visible .brand-mark {
+  transform: rotate(-8deg) scale(1.06);
+  border-color: var(--blue);
+}
+.signin-mark {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  color: var(--accent);
+  background: linear-gradient(150deg, rgba(196, 208, 255, 0.16), transparent);
+  margin-bottom: 18px;
+}
+:root[data-theme="light"] .signin-mark {
+  background: linear-gradient(150deg, rgba(35, 60, 152, 0.1), transparent);
+}
+.signin-mark svg {
+  width: 26px;
+  height: 26px;
+  display: block;
+}
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark {
+    transition: none;
+  }
+  .brand:hover .brand-mark,
+  .brand:focus-visible .brand-mark {
+    transform: none;
+  }
 }
 .brand:hover .wordmark {
   color: var(--text);
@@ -4590,4 +4638,11 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
 }
 .insp .activity-heading {
   justify-content: flex-end;
+}
+
+/* Sign-in keeps a gutter at phone width instead of running to the edge. */
+@media (max-width: 860px) {
+  .signin {
+    padding-inline: 18px;
+  }
 }

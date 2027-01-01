@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0c0e12" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%230c0e12%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23e9e5dc%22%20stroke-width%3D%222.4%22%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%226.2%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.2%22%20fill%3D%22%23e9e5dc%22%2F%3E%3Cg%20stroke%3D%22%23e9e5dc%22%20stroke-width%3D%222.6%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M16%203.4v4M16%2024.6v4M3.4%2016h4M24.6%2016h4%22%2F%3E%3Cpath%20d%3D%22M7.1%207.1l2.8%202.8M22.1%2022.1l2.8%202.8M24.9%207.1l-2.8%202.8M9.9%2022.1l-2.8%202.8%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <script>
       (function () {
         var root = document.documentElement;
@@ -45,13 +45,7 @@
     <header class="topbar">
       <div class="topbar-in">
         <a class="brand" href="#/runs" aria-label="Flywheel, go to Runs">
-          <svg aria-hidden="true" viewBox="0 0 36 36" fill="none">
-            <g transform="rotate(-33 18 18)" stroke="currentColor" stroke-width="2.4">
-              <ellipse cx="18" cy="18" rx="15.3" ry="9" />
-              <ellipse cx="18" cy="18" rx="9.2" ry="15.3" />
-            </g>
-            <circle cx="18" cy="18" r="3.2" fill="currentColor" />
-          </svg>
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="16" cy="16" r="8.3"/><circle cx="16" cy="16" r="2.2" fill="currentColor" stroke="none"/><path d="M22.30 14.00L25.30 14.00M21.45 11.91L24.05 10.41M19.36 10.55L20.86 7.95M16.00 9.70L16.00 6.70M12.64 10.55L11.14 7.95M10.55 11.91L7.95 10.41M9.70 14.00L6.70 14.00M9.70 18.00L6.70 18.00M10.55 20.09L7.95 21.59M12.64 21.45L11.14 24.05M16.00 22.30L16.00 25.30M19.36 21.45L20.86 24.05M21.45 20.09L24.05 21.59M22.30 18.00L25.30 18.00"/></svg></span>
           <span class="wordmark">Flywheel</span>
         </a>
         <button type="button" class="wsbtn" id="workspace-switch" aria-label="Workspace and account">
@@ -107,6 +101,7 @@
     <template id="login">
       <section class="signin">
         <div class="signin-copy">
+          <span class="signin-mark" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="16" cy="16" r="8.3"/><circle cx="16" cy="16" r="2.2" fill="currentColor" stroke="none"/><path d="M22.30 14.00L25.30 14.00M21.45 11.91L24.05 10.41M19.36 10.55L20.86 7.95M16.00 9.70L16.00 6.70M12.64 10.55L11.14 7.95M10.55 11.91L7.95 10.41M9.70 14.00L6.70 14.00M9.70 18.00L6.70 18.00M10.55 20.09L7.95 21.59M12.64 21.45L11.14 24.05M16.00 22.30L16.00 25.30M19.36 21.45L20.86 24.05M21.45 20.09L24.05 21.59M22.30 18.00L25.30 18.00"/></svg></span>
           <h1>Open your workspace</h1>
           <p>Sign in to launch a workflow or review an outcome.</p>
           <form id="signin">
