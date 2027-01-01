@@ -161,8 +161,8 @@ class Workflow(unittest.TestCase):
         self.spec = self.base / "step.json"
         self.out = self.base / "out"
 
-    def fixture(self):
-        for i in range(2):
+    def fixture(self, rules=2):
+        for i in range(rules):
             source = self.repo / f"rule{i}.py"
             source.write_text("def valid(n): return n > 0\n")
             commit(self.repo, "Add rule")
@@ -316,9 +316,9 @@ class Workflow(unittest.TestCase):
         self.assertFalse(self._review(True)["passed"])
         self.assertFalse((self.out / "resource.json").exists())
 
-    def _skill(self, sandbox, *, expensive=False, smoke_regression=False):
-        bank = self.fixture()
-        history.mine(self.repo, sandbox, bank)
+    def _skill(self, sandbox, *, expensive=False, smoke_regression=False, rules=2, fraction=.25):
+        bank = self.fixture(rules)
+        history.mine(self.repo, sandbox, bank, fraction=fraction)
         (self.base / "hand.md").write_text("Use the existing code style.")
         write_json(self.spec, dict(type="evolve", mode="skill", bank=bank.name, skill="hand.md",
                                    budget=dict(candidates=1), repeats=2))
@@ -397,6 +397,18 @@ class Workflow(unittest.TestCase):
         self.assertEqual(result["instrument"]["engine"], os.environ.get("FLYWHEEL_EVOLVE_ENGINE") or "docker")
         self.assertIn(result["instrument"]["cpu_control"], ("cpuset", "cpus", "none"))
         self.assertFalse(result["metrics"]["comparisons"]["none"]["significant"])
+
+    def test_skill_mode_passes_end_to_end_on_a_bank_that_can_decide(self):
+        # Eight mined tasks with three quarters sealed: six held-out tasks, which is the first
+        # sample the sign test can confirm. This is the success path through run_step, not just
+        # through the comparison helper.
+        result = self._skill(local_checks, rules=8, fraction=.75)
+        self.assertEqual(result["metrics"]["heldout_tasks"], 6)
+        human = result["metrics"]["comparisons"]["human"]
+        self.assertEqual(human["decided"], 6)
+        self.assertAlmostEqual(human["paired_sign_p"], 2 / 64)
+        self.assertTrue(human["significant"])
+        self.assertTrue(result["passed"], result)
 
     def test_cost_regression_cannot_win(self):
         result = self._skill(local_checks, expensive=True)
