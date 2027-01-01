@@ -2,6 +2,8 @@
 
 An evolve job is one budgeted search over one or more marked regions of one Python program. An evaluator reduces each candidate's result to one number. A candidate that would take the lead must pass a gate; only the winner goes to independent verification and human review. This is not a second way to ship issues: most work has no single number to optimise. Use [self-build](Self-Build.md) for a small, reviewed change with ordinary acceptance criteria.
 
+For historical task mining and end-to-end test, performance, skill, retrieval or review experiments, see [the five workflow modes](Evolve-Workflows.md).
+
 ## Before the first job
 
 Use the launcher from a Flywheel source checkout, with its saved worker profile in `.flywheel/hermes-worker.json`. Use `./flywheel` from the checkout root if the launcher is not on your PATH. If the profile is missing, run setup with the target repository and a GitHub token. Without a repository, setup stops and asks for `--repo`.

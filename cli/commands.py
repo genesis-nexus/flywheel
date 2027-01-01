@@ -132,3 +132,43 @@ def version(args):
     print(f"flywheel {installed_version()}")
     print(f"installed at {ROOT}")
     return 0
+
+
+def evolution_step(args):
+    from uuid import uuid4
+    from evolve.workflow import run_step, write_json
+    from evolve.workspace import Sandbox
+    from evolve.history import mine
+
+    out = Path(args.out).expanduser() if args.out else state() / "evolve" / uuid4().hex
+    pause_file = state() / "PAUSE"
+    try:
+        if args.action == "mine":
+            out.mkdir(mode=0o700, parents=True, exist_ok=False)
+            summary = mine(args.repo, Sandbox(args.image, args.engine), out / "bank.json",
+                           ref=args.revision, single=args.single, limit=args.limit, scan=args.scan,
+                           fraction=args.heldout, timeout=args.timeout, paused=pause_file.exists)
+            write_json(out / "report.json", summary)
+            print(f"Verified {summary['train']} training and {summary['heldout']} held-out tasks")
+            print(f"Bank: {out / 'bank.json'}")
+            return 0
+        result = run_step(args.spec, repo=args.repo, ref=args.revision, output=out, image=args.image,
+                          engine=args.engine, profile=args.profile, paused=pause_file.exists)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as exc:
+        raise CommandError(str(exc)) from None
+    print(f"Report: {out / 'report.json'}")
+    if not result["passed"]:
+        print(result.get("reason", "Confirmation did not pass"))
+        return 2
+    print(f"Ready for human review: {out / result['winner']['file']}")
+    return 0
+
+
+def evolve_publish(args):
+    import os
+    from evolve.publish import publish
+    try:
+        record = publish(args.directory, args.template, args.index, args.hub, os.getenv("FLYWHEEL_HUB_TOKEN"))
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        raise CommandError(f"Publication failed. Check published.json for partial results. {exc}") from None
+    print(f"Revision {record['revision']} pinned in template {record['template_id']}")

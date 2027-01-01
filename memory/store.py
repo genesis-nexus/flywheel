@@ -4,7 +4,6 @@ import os
 import hashlib
 from http.client import HTTPException
 import json
-import re
 from pathlib import Path
 import sqlite3
 import time
@@ -12,10 +11,7 @@ import time
 import psycopg
 from psycopg.rows import dict_row
 from . import metrics
-
-
-def bounded(text, size):
-    return text.encode()[:size].decode("utf-8", "ignore")
+from .ranking import MAX_BYTES, Policy, bounded, load_policy, pack, terms
 
 
 SCOPE = "workspace=%s AND owner=%s AND workflow=%s AND step=%s AND NOT retired"
@@ -25,6 +21,7 @@ class Memory:
     def __init__(self, hub_db, dsn, workspace, embeddings):
         if not workspace.strip():
             raise ValueError("Set a unique workspace namespace")
+        self.policy_scope, self.policy = load_policy(os.getenv("FLYWHEEL_MEMORY_RANKER"))
         self.hub_db = Path(hub_db).resolve().as_uri() + "?mode=rw"
         self.dsn, self.workspace, self.embeddings = dsn, workspace, embeddings
 
@@ -160,11 +157,10 @@ class Memory:
             vector = None
             m["embedding_errors"] = 1
         with self.pg() as db:
-            terms = list(dict.fromkeys(re.findall(r"[^\W_]+", query.casefold())))[:48]
             lexical = db.execute(f"""SELECT id FROM fw_memory_lessons, websearch_to_tsquery('simple',%s) q
                 WHERE {SCOPE} AND to_tsvector('simple',note) @@ q ORDER BY
                 ts_rank(to_tsvector('simple',note),q) DESC,last_seen DESC,id DESC LIMIT 12""",
-                (" OR ".join(terms),*scope)).fetchall()
+                (" OR ".join(terms(query)),*scope)).fetchall()
             semantic = []
             if vector:
                 # Limit comparison to one embedding generation, including its dimension.
@@ -173,32 +169,16 @@ class Memory:
                     SELECT id FROM candidates WHERE embedding <=> %s::vector <= 0.45
                     ORDER BY embedding <=> %s::vector,id DESC LIMIT 12""",
                     (*scope,self.embeddings.space,vector,vector)).fetchall()
-            scores = {}
-            for ranked in (lexical, semantic):
-                for rank, item in enumerate(ranked, 1):
-                    scores[item["id"]] = scores.get(item["id"], 0) + 1/(60+rank)
-            # Reserve room for reinforced context even when semantic matches are numerous.
-            ranked_ids = sorted(scores, key=lambda k: (-scores[k], -k))
-            candidates = list(dict.fromkeys(ranked_ids[:3] + [r["id"] for r in warm] + ranked_ids))
-            ids = candidates[:5]
-            rows = db.execute(f"""SELECT id,note AS text,source_run,observations FROM fw_memory_lessons
+            channels = [[r["id"] for r in ranked] for ranked in (lexical, semantic, warm)]
+            ids = sorted(set().union(*channels))
+            rows = db.execute(f"""SELECT id,left(note,601) AS text,source_run,observations FROM fw_memory_lessons
                 WHERE {SCOPE} AND id=ANY(%s)""", (*scope,ids)).fetchall()
-        by_id = {r["id"]: r for r in rows}
-        result, remaining = [], 2400
-        clipped = len(candidates)>len(ids)
-        for key in ids:
-            if key in by_id and not remaining:
-                clipped = True
-            if key in by_id and remaining:
-                item = by_id[key]
-                clipped |= len(item["text"].encode())>min(600,remaining)
-                item["text"] = bounded(item["text"], min(600, remaining))
-                if item["text"]:
-                    result.append(item)
-                    remaining -= len(item["text"].encode())
-        m.update(hits=int(bool(result)),items=len(result),context_bytes=2400-remaining,
+        policy = self.policy if scope == self.policy_scope else Policy()
+        result, clipped = pack(query, *channels, rows, policy)
+        used = sum(len(item["text"].encode()) for item in result)
+        m.update(hits=int(bool(result)),items=len(result),context_bytes=used,
                  lexical=len(lexical),semantic=len(semantic),reinforced=len(warm),truncated=int(clipped),
-                 budgeted_bytes=2400-remaining,budget_bytes=2400)
+                 budgeted_bytes=used,budget_bytes=MAX_BYTES)
         return result
 
     def inventory(self,owner):

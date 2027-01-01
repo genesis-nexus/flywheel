@@ -101,9 +101,10 @@ class ScoreTests(unittest.TestCase):
             'openevolve @ git+https://github.com/algorithmicsuperintelligence/'
             'openevolve@73448d715968b3578d8458b16295e827edd2b6bf',
             'tiktoken==0.12.0',
+            'pyyaml>=6.0',
         ])
         dockerfile = (ROOT / 'runner/images/evolve-evaluator.Dockerfile').read_text(encoding='utf-8').splitlines()
-        self.assertEqual([line[2:] for line in dockerfile if line.startswith(('# openevolve ', '# tiktoken'))], pins)
+        self.assertEqual([line[2:] for line in dockerfile if line.startswith(('# openevolve ', '# tiktoken', '# pyyaml'))], pins)
         self.assertIn('COPY evolve/requirements.txt /opt/evolve/requirements.txt', dockerfile)
         self.assertIn('RUN pip install --no-cache-dir -r /opt/evolve/requirements.txt', dockerfile)
 

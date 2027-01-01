@@ -92,6 +92,28 @@ def parser():
     run.add_argument("--log", help="Job database (default: .flywheel/evolve/jobs.sqlite in the install)")
     run.add_argument("--out", help="Hand-off directory (default: .flywheel/evolve/<job-id> in the install)")
     run.set_defaults(handler=commands.evolve_run)
+    publish = actions.add_parser("publish", help="Publish a reviewed skill or prompt and a new pinned template.")
+    publish.add_argument("directory", help="Confirmed step output")
+    publish.add_argument("--template", required=True, help="Workflow template JSON")
+    publish.add_argument("--index", type=int, default=0, help="Zero-based agent step index")
+    publish.add_argument("--hub", default="http://127.0.0.1:7400")
+    publish.set_defaults(handler=commands.evolve_publish)
+    step = actions.add_parser("step", help="Run a pinned evolution workflow step and write review artifacts.")
+    step.add_argument("spec", help="Trusted step JSON. Input files resolve relative to this file.")
+    step.add_argument("--profile", help="Worker profile. Enables measured seat calls.")
+    mine = actions.add_parser("mine", help="Verify historical regression tasks in an isolated container.")
+    mine.add_argument("--single", action="store_true", help="Mine only the selected fix as held-out evidence.")
+    mine.add_argument("--limit", type=int, default=60)
+    mine.add_argument("--scan", type=int, default=500)
+    mine.add_argument("--heldout", type=float, default=0.25)
+    mine.add_argument("--timeout", type=int, default=30)
+    for action in (mine, step):
+        action.add_argument("--repo", default=".", help="Local Git checkout")
+        action.add_argument("--revision", default="HEAD", help="Commit to pin at start")
+        action.add_argument("--image", required=action is mine, help="Local image by digest or sha256 ID")
+        action.add_argument("--engine", choices=["docker", "podman"], default="docker")
+        action.add_argument("--out", help="New directory for the report and evidence")
+        action.set_defaults(handler=commands.evolution_step)
     return root
 
 

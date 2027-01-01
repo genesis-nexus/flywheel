@@ -1,0 +1,7 @@
+{
+  "type": "evolve",
+  "mode": "retrieval",
+  "snapshot": "replay.json",
+  "budget": {"candidates": 12},
+  "latency_ms": 25
+}

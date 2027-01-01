@@ -453,9 +453,10 @@ impl Run {
             ceiling_cents: *ceiling_cents,
         };
         self.lease = Some(Lease {
-            // The coding profile lives on the trusted worker, not the hub. Keep
-            // the legacy ceiling until that worker pins its deadline in the store.
-            renew_until: Some(now + 1200),
+            // The evolve shim caps experiments at 12h. Allow the HTTP adapter's 13h
+            // ceiling, still requiring heartbeats every 120s. Coding pins its own
+            // deadline in the store. All other agents keep the legacy ceiling.
+            renew_until: Some(now + if adapter == "evolve" { 46_800 } else { 1200 }),
             claimed_at: (adapter == "hermes-coding").then_some(now),
             agent_seconds: None,
             account: None,
@@ -602,8 +603,7 @@ impl Run {
 mod tests {
     use super::*;
 
-    #[test]
-    fn coding_lease_keeps_the_worker_deadline_and_reports_its_expiry() -> Result<()> {
+    fn claimed_run(adapter: &str) -> Result<(Run, Job)> {
         let mut run = Run::new(
             Workflow {
                 memory: false,
@@ -611,7 +611,7 @@ mod tests {
                 description: String::new(),
                 steps: vec![Step::Agent {
                     name: "Edit".into(),
-                    adapter: "hermes-coding".into(),
+                    adapter: adapter.into(),
                     instruction: "Apply the change".into(),
                     prompt: None,
                     skills: vec![],
@@ -628,6 +628,29 @@ mod tests {
             10,
         )?;
         let job = run.claim(20, 3).unwrap();
+        Ok((run, job))
+    }
+
+    #[test]
+    fn only_evolve_may_renew_through_a_long_experiment() -> Result<()> {
+        let (mut run, job) = claimed_run("evolve")?;
+        let deadline = 20 + 46_800;
+        assert_eq!(run.lease.as_ref().unwrap().expires_at, 140);
+        for now in (55..deadline).step_by(35) {
+            run.renew(now, &job.lease_id)?;
+        }
+        assert_eq!(run.lease.as_ref().unwrap().expires_at, deadline);
+        assert!(run.renew(deadline, &job.lease_id).is_err());
+        let (mut idle, job) = claimed_run("evolve")?;
+        assert!(idle.renew(140, &job.lease_id).is_err());
+        let (other, _) = claimed_run("demo")?;
+        assert_eq!(other.lease.unwrap().renew_until, Some(1220));
+        Ok(())
+    }
+
+    #[test]
+    fn coding_lease_keeps_the_worker_deadline_and_reports_its_expiry() -> Result<()> {
+        let (mut run, job) = claimed_run("hermes-coding")?;
         let lease = run.lease.as_mut().unwrap();
         // The trusted Python worker pins this metadata in the shared store.
         lease.renew_until = Some(lease.claimed_at.unwrap() + 2700);

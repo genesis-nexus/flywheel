@@ -1,0 +1,32 @@
+{
+  "type": "evolve",
+  "mode": "hardening",
+  "module": "runner/lessons.py",
+  "program": "test_lesson_paths.py",
+  "bank": "bank.json",
+  "budget": {"candidates": 2, "wall_clock_minutes": 15},
+  "mutant_count": 6,
+  "seed": 71,
+  "functions": ["slug", "_one_separator", "assert_no_leak_paths"],
+  "probes": [
+    "subject.slug('dotted/path')",
+    "subject.slug('..')",
+    "subject.slug('---a-')",
+    "subject.assert_no_leak_paths({r'spec\\answer': ''}, ['spec/answer'])",
+    "subject.assert_no_leak_paths({'src/answer': ''}, ['answer'])",
+    "subject.assert_no_leak_paths({'answer': ''}, ['./answer'])",
+    "subject.assert_no_leak_paths({'answer': ''}, ['answer'])",
+    "subject.assert_no_leak_paths({'src/test': ''}, ['answer'])"
+  ],
+  "proposals": [
+    ["self.assertEqual(subject.slug('simple'), 'simple')"],
+    [
+      "self.assertEqual(subject.slug('simple'), 'simple')",
+      "self.assertEqual(subject.slug('x/y'), 'x__y')",
+      "self.assertEqual(subject.slug('.-'), 'task')",
+      "self.assertRaises(ValueError, subject.assert_no_leak_paths, {r'tests\\expected.json': '{}'}, ['tests/expected.json'])",
+      "self.assertRaises(ValueError, subject.assert_no_leak_paths, {'project/expected.json': ''}, ['expected.json'])",
+      "self.assertRaises(ValueError, subject.assert_no_leak_paths, {'expected.json': ''}, ['./expected.json'])"
+    ]
+  ]
+}

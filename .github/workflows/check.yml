@@ -46,6 +46,16 @@ jobs:
       - run: cargo +1.90.0 clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo +1.90.0 test --locked --workspace
       - run: cargo +1.90.0 build --locked
+      - name: Verify the five evolution workflows and hub integration
+        if: runner.os == 'Linux'
+        run: |
+          docker pull python:3.12-slim
+          image="$(docker image inspect python:3.12-slim --format '{{.Id}}')"
+          FLYWHEEL_HARDENING_IMAGE="$image" python tests/evolve_hardening.py
+          python tests/evolve_performance.py
+          FLYWHEEL_WORKFLOW_IMAGE="$image" python tests/evolve_workflow.py
+          FLYWHEEL_RETRIEVAL_TEST_IMAGE="$image" python tests/evolve_retrieval.py
+          python tests/evolve_hub.py
       - name: Exercise repository build contracts, fixtures and the offline pilot
         if: runner.os == 'Linux'
         env:
@@ -171,5 +181,6 @@ jobs:
       - run: |
           python tests/workflow_memory.py
           python tests/build_memory.py
+          FLYWHEEL_RETRIEVAL_TEST_DSN="$FLYWHEEL_MEMORY_DSN" python tests/evolve_retrieval.py
         env:
           FLYWHEEL_MEMORY_DSN: postgresql://postgres:fixture@127.0.0.1:5432/memory_test

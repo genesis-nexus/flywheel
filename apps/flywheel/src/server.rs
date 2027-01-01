@@ -362,6 +362,7 @@ async fn import(
 #[serde(deny_unknown_fields)]
 struct Launch {
     template_id: String,
+    resource_revision: Option<String>,
     brief: String,
     reviewer: String,
     target: String,
@@ -395,13 +396,30 @@ async fn launch(State(h): State<Hub>, headers: HeaderMap, Json(l): Json<Launch>)
         .find(|v| v.id == l.template_id)
         .ok_or_else(|| bad("Unknown template"))?
         .workflow;
+    // Preserve the built-in template identity used by intake and approval checks.
+    if let Some(revision) = l.resource_revision {
+        let Some(Step::Agent { prompt, skills, .. }) = w.steps.first_mut() else {
+            return Err(bad("Expected an agent step"));
+        };
+        match l.template_id.as_str() {
+            "hermes-pr-review" => *prompt = Some(revision),
+            "hermes-coding" => skills.push(revision),
+            _ => return Err(bad("Use a pinned template for this workflow")),
+        }
+        h.store
+            .tx(|tx| crate::resources::instructions(tx, &w.steps[0]))
+            .map_err(bad)?;
+    }
     for (index, runtime) in l.runtimes {
         let Some(Step::Agent { adapter, .. }) = w.steps.get_mut(index) else {
             return Err(bad("Runtime overrides require an agent step"));
         };
-        let protected = matches!(adapter.as_str(), "hermes-coding" | "hermes-pr-review");
+        let protected = matches!(
+            adapter.as_str(),
+            "hermes-coding" | "hermes-pr-review" | "evolve"
+        );
         if protected && runtime != *adapter {
-            return Err(bad("The Hermes workflow requires its configured runtime"));
+            return Err(bad("This workflow requires its configured runtime"));
         }
         *adapter = runtime;
     }

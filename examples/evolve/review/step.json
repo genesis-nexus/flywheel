@@ -1,0 +1,10 @@
+{
+  "type": "evolve",
+  "mode": "review",
+  "name": "Functional review",
+  "mutants": "mutants.json",
+  "corpus": "controls.json",
+  "precision_floor": 0.7,
+  "comment_cap": 5,
+  "budget": {"candidates": 4, "max_model_calls": 160, "max_total_tokens": 1000000}
+}

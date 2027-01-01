@@ -1,0 +1,10 @@
+{
+  "type": "evolve",
+  "mode": "skill",
+  "name": "Repository repair",
+  "skill": "SKILL.md",
+  "bank": "bank.json",
+  "batch": 4,
+  "repeats": 2,
+  "budget": {"candidates": 4, "max_total_tokens": 4000000, "max_model_calls": 400, "wall_clock_minutes": 360}
+}

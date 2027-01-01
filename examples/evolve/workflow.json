@@ -1,0 +1,11 @@
+{
+  "name": "Evolve a pinned target",
+  "description": "Run the operator's bound experiment. Review only confirmed changes.",
+  "steps": [
+    {"kind": "agent", "name": "Search and confirm", "adapter": "evolve", "instruction": "Run the bound evolution step.", "ceiling_cents": 10},
+    {"kind": "approval", "name": "Review experiment evidence", "nudge_after_seconds": 300}
+  ],
+  "rework_from": 0,
+  "max_attempts": 1,
+  "budget_cents": 10
+}

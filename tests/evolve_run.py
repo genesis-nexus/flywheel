@@ -191,7 +191,10 @@ class RunTests(unittest.TestCase):
 
             assert Path('candidate.py').is_file()
             Path('seat-token').write_text(os.environ.get('SEAT_TOKEN', ''))
-            assert sorted(os.environ) == ['HOME', 'LANG', 'PATH', 'TMPDIR']
+            # Apple's Python launcher can insert this entry after exec.
+            import sys
+            extra = {'__CF_USER_TEXT_ENCODING'} if sys.platform == 'darwin' else set()
+            assert sorted(set(os.environ) - extra) == ['HOME', 'LANG', 'PATH', 'TMPDIR']
             home = Path.home()
             assert home == Path(os.environ['TMPDIR'])
             assert not list(home.iterdir())

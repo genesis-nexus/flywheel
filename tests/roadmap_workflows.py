@@ -72,6 +72,34 @@ class Reviews(unittest.TestCase):
         with self.assertRaises(CodingError):
             review_job(self.db,{"repository":"acme/repo"},dict(job,lease_id="stale"),reviewer)
 
+        profiles=[]
+        def inspect(profile,evidence,feedback):
+            profiles.append(profile)
+            return {"findings":[]}
+        job["instruction"]="Check error paths."
+        review_job(self.db,{"repository":"acme/repo"},job,inspect)
+        self.assertNotIn("review_rubric",profiles[-1])
+        snap["workflow"]["steps"][0]["prompt"]="prompt-evidence-v1"
+        with db(self.db) as c:
+            c.execute("UPDATE runs SET snapshot=? WHERE id='run1'",(json.dumps(snap),))
+        review_job(self.db,{"repository":"acme/repo"},job,inspect)
+        self.assertEqual(profiles[-1]["review_rubric"],job["instruction"])
+
+    def test_pinned_review_source_dispatch(self):
+        for resource in ("skill-review-v1", "missing"):
+            with self.assertRaisesRegex(ValueError,"correct kind"):
+                self.intake.create("dev",dict(self.spec,resource_revision=resource),False)
+        sid=self.intake.create("dev",dict(self.spec,resource_revision="prompt-evidence-v1"),False)["id"]
+        self.pr["head"]={"sha":"d"*40}
+        self.intake.pull("dev",sid)
+        self.intake.users[0]["token"]="test"
+        self.intake.hub="http://localhost"
+        with patch("intake.service.urlopen") as post:
+            self.intake.dispatch()
+        sent=json.loads(post.call_args.args[0].data)
+        self.assertEqual(sent["resource_revision"],"prompt-evidence-v1")
+        self.assertEqual(sent["template_id"],"hermes-pr-review")
+
     def test_signed_synchronize_wakes_only_the_review_source(self):
         initialize(self.db)
         self.intake.create("dev",self.spec,False)

@@ -6,6 +6,7 @@
 # Pins installed from evolve/requirements.txt:
 # openevolve @ git+https://github.com/algorithmicsuperintelligence/openevolve@73448d715968b3578d8458b16295e827edd2b6bf
 # tiktoken==0.12.0
+# pyyaml>=6.0
 FROM python:3.12-slim-bookworm
 ARG EVOLVE_BASE_REVISION
 RUN test -n "$EVOLVE_BASE_REVISION" || (echo 'EVOLVE_BASE_REVISION is required' >&2; exit 1)
