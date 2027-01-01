@@ -275,7 +275,7 @@ mod gate_tests {
         serde_json::from_value(body).expect("config")
     }
 
-    fn named(config: &Config, header: &str, value: &str) -> Option<&User> {
+    fn named<'a>(config: &'a Config, header: &str, value: &str) -> Option<&'a User> {
         let gate = config.gate.as_ref()?;
         config
             .users
