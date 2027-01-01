@@ -125,8 +125,10 @@ def verify(project_root, local, hub, tokens):
         editor.get_by_role("button", name="Outcomes", exact=True).click()
         editor.get_by_role("link", name="Pull requests", exact=True).click()
         expect(editor.get_by_role("heading", name="No recorded pull requests")).to_be_visible()
-        editor.get_by_role("button", name="Workflows", exact=True).click()
         for workflow in ("hermes-coding", "hermes-pr-review"):
+            # Starting a run takes you to it, so each pass comes back to the
+            # template list before picking the next workflow.
+            editor.get_by_role("button", name="Workflows", exact=True).click()
             editor.locator(f'[data-template="{workflow}"]').click()
             editor.get_by_label("Run brief").fill("Try this workflow offline")
             editor.get_by_role("button", name="Start run", exact=True).click()
