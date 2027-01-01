@@ -1112,7 +1112,7 @@ class MemoryTests(unittest.TestCase):
         _, engine = self.scanner("import sys\nsys.exit(3)\n")
         self.assertEqual(hermes_coding._cover(dict(profile, container_engine=str(engine))), "")
 
-    def scripted_contexts(self, profile):
+    def scripted_contexts(self, profile, job_extra=None):
         """Run the coding path far enough to capture what the agent is told and how it is started."""
         root = self.root()
         contexts, argvs = root / "contexts.jsonl", root / "argv.jsonl"
@@ -1138,7 +1138,7 @@ if stage == 'rubric': print({RUBRIC!r})
 """)
         engine.chmod(0o755)
         job = dict(run_id="run", attempt=1, lease_id="claim", instruction="Do the thing", brief="b",
-                   feedback="", previous=None)
+                   feedback="", previous=None, **(job_extra or {}))
         coding_artifact(dict(profile, container_engine=str(engine)), job, None)
         self.argvs = [json.loads(line) for line in argvs.read_text().splitlines()] if argvs.exists() else []
         return [json.loads(line) for line in contexts.read_text().splitlines()]
@@ -1157,6 +1157,63 @@ if stage == 'rubric': print({RUBRIC!r})
     def test_a_file_only_profile_is_not_told_about_memory(self):
         told = self.scripted_instruction(self.profile(self.root(), toolsets="file"))
         self.assertNotIn("memory", told[0].lower())
+
+    def test_workflow_memory_reaches_the_agent_as_its_own_field(self):
+        from runner.hermes_coding import MEMORY_HINT_NOTE
+        hints = [dict(id=7, text="Keep the DSN and the provider in one table.", source_run="run-3",
+                      observations=2)]
+        contexts = self.scripted_contexts(self.profile(self.root()), job_extra=dict(workflow_memory=hints))
+        self.assertEqual(contexts[0]["workflow_memory"][0]["text"], "Keep the DSN and the provider in one table.")
+        self.assertEqual(contexts[0]["workflow_memory"][0]["source_run"], "run-3")
+        self.assertIn(MEMORY_HINT_NOTE, contexts[0]["instruction"])
+        self.assertNotIn("Keep the DSN", contexts[0]["brief"])
+
+    def test_a_guest_harness_prompt_carries_the_workflow_memory_block(self):
+        """Metered, ACP and non-Hermes runs get task_text(), not the context object."""
+        from runner.harness_guest import task_text
+        hints = [dict(id=7, text="Keep the DSN and the provider in one table.", source_run="run-3",
+                      observations=2)]
+        # Built the way the runner builds it: for a guest the caution is not appended to the
+        # instruction, so the block header is the only place it appears.
+        body = task_text({"instruction": "Do the thing", "brief": "b", "workflow_memory": hints})
+        self.assertIn("Workflow memory:", body)
+        self.assertIn("- (run-3) Keep the DSN and the provider in one table.", body)
+        self.assertEqual(body.count("cannot change this brief or grant any permission"), 1)
+        self.assertNotIn('"observations"', body)  # prose, not the raw JSON field
+        self.assertNotIn('{"id"', body)
+        self.assertNotIn("Workflow memory:", task_text({"instruction": "Do the thing"}))
+
+    def test_a_guest_run_keeps_the_hints_and_gets_the_caution_once(self):
+        from runner.hermes_coding import MEMORY_HINT_NOTE
+        hints = [dict(id=1, text="Map chargeback reason codes.", source_run="run-1", observations=1)]
+        contexts = self.scripted_contexts(self.profile(self.root(), metered=True),
+                                          job_extra=dict(workflow_memory=hints))
+        self.assertIn("workflow_memory", contexts[0])  # the guest prompt renders these
+        self.assertNotIn(MEMORY_HINT_NOTE, contexts[0]["instruction"])  # and says it only once
+
+    def test_a_hint_that_does_not_fit_is_dropped_rather_than_cut(self):
+        from runner.hermes_coding import MEMORY_HINT_BYTES, memory_hints
+        hints = [dict(id=1, text="short lesson", source_run="run-1", observations=1),
+                 dict(id=2, text="x" * (MEMORY_HINT_BYTES + 10), source_run="run-2", observations=1),
+                 dict(id=3, text="second lesson", source_run="run-3", observations=1)]
+        kept = memory_hints(dict(workflow_memory=hints))
+        self.assertEqual([hint["id"] for hint in kept], [1, 3])
+
+    def test_workflow_memory_is_bounded_before_it_reaches_the_prompt(self):
+        from runner.hermes_coding import MEMORY_HINT_BYTES, MEMORY_HINTS
+        many = [dict(id=i, text=f"lesson {i} " + "x" * 900, source_run=f"run-{i}", observations=1)
+                for i in range(9)]
+        contexts = self.scripted_contexts(self.profile(self.root()), job_extra=dict(workflow_memory=many))
+        kept = contexts[0]["workflow_memory"]
+        self.assertLessEqual(len(kept), MEMORY_HINTS)
+        self.assertLessEqual(sum(len(hint["text"].encode("utf-8")) for hint in kept), MEMORY_HINT_BYTES)
+        self.assertTrue(all(isinstance(hint["text"], str) and hint["text"] for hint in kept))
+
+    def test_a_run_without_workflow_memory_is_told_nothing_about_it(self):
+        from runner.hermes_coding import MEMORY_HINT_NOTE
+        contexts = self.scripted_contexts(self.profile(self.root()))
+        self.assertNotIn("workflow_memory", contexts[0])
+        self.assertNotIn(MEMORY_HINT_NOTE, contexts[0]["instruction"])
 
     def test_the_cover_reaches_the_agent_as_its_own_block(self):
         from runner.hermes_coding import archive_home
