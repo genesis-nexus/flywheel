@@ -10,6 +10,7 @@ better than a blind one-shot attempt, hand-written rules, or plain mutation.
 | `preregistration.md` | The rules fixed before any run: the primary seed, one primary run per mode, the minimum decided-task count, the pass rule for each mode, and what counts as a failure. Nothing in it changes after the first run. |
 | `provenance.md` | Every one of the 46 verified tasks, with its commit, the test that fails without the fix, the source files it touches, the command that reproduces it, and which bank it landed in. |
 | `bank.20.json` | The primary task bank: 16 training and 20 held-out tasks, as a JSON list. sha256 `0dbe76dde855a8b6e45d2c0044bda97c7ecd919785e809c3a5dd1a48e631f542`. |
+| `bank.strict.json` | The conservative alternative: 6 training and 20 held-out tasks, with no source or test path shared between the splits. sha256 `104fc11da52654315dbee75fc061fd9adb5124e2664b8f3b9b2d59b101728e4f`. |
 
 ## How the tasks were verified
 
@@ -31,9 +32,13 @@ The relaxation is on source paths only. Four source paths appear in both splits:
 again on a different historical bug; the test file that does the discriminating is never shared.
 
 `preregistration.md` also names a conservative alternative, `bank.strict.json`, which follows the
-repository's own partition rule with no shared source or test path. It is not in this commit: it
-reaches 20 held-out tasks only by leaving 6 training tasks, and the primary bank is the one the
-pre-registration fixes for the run.
+repository's own partition rule with no shared source or test path. It reaches 20 held-out tasks
+only by leaving 6 training tasks, and the primary bank is the one the pre-registration fixes for
+the run.
+
+Both files come from the same 46-task mining run and differ only in the split rule, so a reviewer
+can diff them task by task on the `split` field. The primary bank's rows also carry a `review`
+note that the conservative bank's rows do not.
 
 ## Using it
 
