@@ -474,8 +474,9 @@ MEMORY_HINT_NOTE = (
 def memory_hints(job):
     """The workflow lessons the hub attached to this claim, bounded for the prompt.
 
-    The hub caps them too; this is the worker's own bound, so a lesson can never crowd out the
-    brief or the patch budget it is meant to help with."""
+    The hub caps them too; this is the worker's own bound, so a lesson cannot crowd out the brief or
+    the patch budget it is meant to help with. The bound counts lesson text only: the rendered block
+    adds its header and one prefix per line, a few hundred bytes on top."""
     hints = job.get("workflow_memory")
     if not isinstance(hints, list):
         return []
@@ -1121,7 +1122,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 hints = memory_hints(job)
                 if hints:
                     context["workflow_memory"] = hints
-                    context["instruction"] = context["instruction"] + "\n\n" + MEMORY_HINT_NOTE
+                    if not guest:  # a guest prompt renders the same caution in its own block
+                        context["instruction"] = context["instruction"] + "\n\n" + MEMORY_HINT_NOTE
                 context["followups"] = [*notes, *(note for note in (warning, retry) if note and note not in notes)]
                 warned = bool(warning)
                 remaining = agent_deadline - time.monotonic()

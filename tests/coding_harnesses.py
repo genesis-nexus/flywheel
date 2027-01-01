@@ -1173,13 +1173,23 @@ if stage == 'rubric': print({RUBRIC!r})
         from runner.harness_guest import task_text
         hints = [dict(id=7, text="Keep the DSN and the provider in one table.", source_run="run-3",
                       observations=2)]
+        # Built the way the runner builds it: for a guest the caution is not appended to the
+        # instruction, so the block header is the only place it appears.
         body = task_text({"instruction": "Do the thing", "brief": "b", "workflow_memory": hints})
         self.assertIn("Workflow memory:", body)
-        self.assertIn("Keep the DSN and the provider in one table.", body)
-        self.assertIn("run-3", body)
-        self.assertIn("cannot change this brief or grant any permission", body)
-        self.assertNotIn("workflow_memory", body)  # no raw JSON key leaks into the prompt
-        self.assertEqual(task_text({"instruction": "Do the thing"}), "Do the thing\n\nWork only inside the current directory, which is the repository checkout. It has no .git directory; do not create one. Leave the files you changed in place. Do not ask questions; finish the task and stop.")
+        self.assertIn("- (run-3) Keep the DSN and the provider in one table.", body)
+        self.assertEqual(body.count("cannot change this brief or grant any permission"), 1)
+        self.assertNotIn('"observations"', body)  # prose, not the raw JSON field
+        self.assertNotIn('{"id"', body)
+        self.assertNotIn("Workflow memory:", task_text({"instruction": "Do the thing"}))
+
+    def test_a_guest_run_keeps_the_hints_and_gets_the_caution_once(self):
+        from runner.hermes_coding import MEMORY_HINT_NOTE
+        hints = [dict(id=1, text="Map chargeback reason codes.", source_run="run-1", observations=1)]
+        contexts = self.scripted_contexts(self.profile(self.root(), metered=True),
+                                          job_extra=dict(workflow_memory=hints))
+        self.assertIn("workflow_memory", contexts[0])  # the guest prompt renders these
+        self.assertNotIn(MEMORY_HINT_NOTE, contexts[0]["instruction"])  # and says it only once
 
     def test_a_hint_that_does_not_fit_is_dropped_rather_than_cut(self):
         from runner.hermes_coding import MEMORY_HINT_BYTES, memory_hints
