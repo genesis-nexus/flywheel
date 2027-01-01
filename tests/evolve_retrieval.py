@@ -234,7 +234,12 @@ class ReplayTests(unittest.TestCase):
             self.skipTest(f"no container engine can inspect {image}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
         report = run_step(step, repo=repo, ref="HEAD", output=output, seats=SimpleNamespace(complete=complete),
                           image=image, engine=engine)
-        self.assertTrue(report["passed"], report)
+        # The example snapshot splits into two held-out tasks, and two decided tasks cannot
+        # reach 0.05 on a sign test, so the run now fails closed at the confirmation. What
+        # this test still proves is the container path: eight real replays ran, the tokens
+        # they measured, and the agent's wins.
+        self.assertFalse(report["passed"], report)
+        self.assertIn("sign test was not met", report["reason"])
         self.assertEqual(report["usage"]["sandbox_runs"], 8)
         self.assertEqual(report["usage"]["tokens"], 320)
         self.assertEqual(report["metrics"]["agent"]["wins"], 4)
