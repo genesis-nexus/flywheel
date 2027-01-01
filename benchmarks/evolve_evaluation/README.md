@@ -40,3 +40,15 @@ pre-registration fixes for the run.
 The bank is the `bank` input the evolve modes read (see `examples/evolve/` and
 `docs/Evolve-Workflows.md`). Nothing here runs on its own: the pre-registration records what a
 run is allowed to claim, and it is not a script.
+
+## Depends on #376 landing first
+
+The provenance rule and the six-decided sign test this bank is built for are not in this
+branch's own tree: `evolve/history.py` and the gated sign test land with #376. This branch is
+recorded against base `0ace71fd`, the head of #376 when the bank was built, and it is data, so
+it carries no code of its own.
+
+One held-out task is `0ace71fd` itself. If #376 is squashed or rebased before it lands, that
+task's revision no longer exists in the history this bank cites, so both that task and the base
+recorded here need re-recording, and the bank's hash changes with them. Landing #376 as it
+stands, without a rewrite, keeps both valid.
