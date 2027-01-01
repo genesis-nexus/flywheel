@@ -1859,6 +1859,10 @@ document.addEventListener("submit", async (e) => {
       selected = created;
       query = "";
       tab = "";
+      /* The designer is a modal dialog, so it has to close before the new
+         workflow's page is usable - the early return below skips the close at
+         the end of the chain. */
+      $("#modal").close();
       render();
       navigate("Workflows");
       return;
