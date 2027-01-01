@@ -2996,8 +2996,49 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   color: var(--text);
   font-size: 13px;
   line-height: 1.55;
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.ibrief-text p {
+  margin: 0 0 10px;
+}
+.ibrief-text > :last-child {
+  margin-bottom: 0;
+}
+.ibrief-h {
+  margin: 16px 0 8px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.ibrief-text > .ibrief-h:first-child {
+  margin-top: 0;
+}
+.ibrief-list {
+  margin: 0 0 10px;
+  padding-left: 18px;
+}
+.ibrief-list li {
+  margin: 0 0 6px;
+}
+.ibrief-inline {
+  padding: 1px 5px;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  background: var(--raised);
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+}
+.ibrief-code {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--canvas);
+  overflow: auto;
+  font-family: "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
 }
 .insp-meta {
   display: flex;
@@ -5084,6 +5125,86 @@ const headline = (value, limit = 96) => {
   return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026`;
 };
 
+/* The full brief is the original request, so the panel renders a small subset
+   of markdown: headings, bold, inline code, dash and bullet lists, fenced code.
+   Everything is escaped first and the tags below are the only ones emitted, so
+   a brief can never inject markup. */
+const briefInline = (text) =>
+  esc(text)
+    .replace(/`([^`]+)`/g, '<code class="ibrief-inline">$1</code>')
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+
+const briefHtml = (value) => {
+  const text = String(value ?? "")
+    .replace(/\r\n?/g, "\n")
+    .replace(/([^\n])\s+(#{1,6})\s+/g, "$1\n$2 ")
+    .replace(/([.!?:])\s+([-*+])\s+/g, "$1\n$2 ");
+  const lines = text.split("\n");
+  const out = [];
+  let listOpen = false;
+  const closeList = () => {
+    if (listOpen) {
+      out.push("</ul>");
+      listOpen = false;
+    }
+  };
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      closeList();
+      const body = [];
+      i += 1;
+      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+        body.push(lines[i]);
+        i += 1;
+      }
+      i += 1;
+      out.push(`<pre class="ibrief-code"><code>${esc(body.join("\n"))}</code></pre>`);
+      continue;
+    }
+    if (!line.trim()) {
+      closeList();
+      i += 1;
+      continue;
+    }
+    const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+    if (heading) {
+      closeList();
+      const level = heading[1].length <= 2 ? 4 : 5;
+      out.push(`<h${level} class="ibrief-h">${briefInline(heading[2])}</h${level}>`);
+      i += 1;
+      continue;
+    }
+    const bullet = line.match(/^\s{0,3}[-*+]\s+(.*)$/);
+    if (bullet) {
+      if (!listOpen) {
+        out.push('<ul class="ibrief-list">');
+        listOpen = true;
+      }
+      out.push(`<li>${briefInline(bullet[1])}</li>`);
+      i += 1;
+      continue;
+    }
+    const body = [line];
+    i += 1;
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s{0,3}#{1,6}\s+/.test(lines[i]) &&
+      !/^\s{0,3}[-*+]\s+/.test(lines[i]) &&
+      !/^\s*```/.test(lines[i])
+    ) {
+      body.push(lines[i]);
+      i += 1;
+    }
+    closeList();
+    out.push(`<p>${briefInline(body.join(" "))}</p>`);
+  }
+  closeList();
+  return out.join("");
+};
+
 const paths = {
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   layers: "m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
@@ -5795,7 +5916,7 @@ function inspector(run) {
       </div>
       ${run.brief ? `<details class="ibrief">
         <summary>Full brief</summary>
-        <div class="ibrief-text">${esc(run.brief)}</div>
+        <div class="ibrief-text">${briefHtml(run.brief)}</div>
       </details>` : ""}
     </div>
     <div class="ib">
