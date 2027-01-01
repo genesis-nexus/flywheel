@@ -189,6 +189,8 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(result["metrics"]["agent"]["tasks"], 2)
             self.assertFalse(result["metrics"]["agent"]["significant"])
             self.assertFalse(result["metrics"]["agent"]["passed"])
+            self.assertIn("sign test was not met", result["reason"])
+            self.assertIn("decided tasks", result["reason"])
             self.assertFalse((self.root / "winner.json").exists())
             self.bank[0]["split"] = "train"
             with self.assertRaisesRegex(ValueError, "sealed"):

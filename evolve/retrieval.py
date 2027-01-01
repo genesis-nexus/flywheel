@@ -273,6 +273,12 @@ def run(config, ctx):
     agent = _confirm(ctx, bank, heldout, control, candidate, repeats)
     metrics["agent"] = agent
     if not agent["passed"]:
+        # Name the real cause: a sample too small to decide is not the same failure as a
+        # comparison that ran and lost, and the two need different fixes.
+        if not agent.get("significant"):
+            return dict(report, reason=(
+                f"The sign test was not met: {agent['decided']} decided tasks, p={agent['exact_sign_p']:.3f}. "
+                f"At least {MIN_DECIDED} decided tasks and p<={SIGN_LEVEL:g} are required to confirm."))
         return dict(report, reason="No paired improvement in pass rate or tokens")
     policy = dict(version=1, scope=snapshot["scope"], policy=asdict(leader))
     return dict(report, passed=True, winner=json.dumps(policy, indent=2) + "\n")
