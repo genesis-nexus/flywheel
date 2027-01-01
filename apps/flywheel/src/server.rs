@@ -681,18 +681,25 @@ mod tests {
                 Some("image/svg+xml"),
                 "/assets/{name} has the wrong type"
             );
+            let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            assert!(
+                body.starts_with(b"<svg"),
+                "/assets/{name} does not start with an SVG root"
+            );
         }
     }
 
-    /// Every asset the console page and stylesheet ask for has to answer 200.
-    /// This is the check that would have caught the mark returning 404 after it
-    /// was added to ui/assets without a match arm here.
+    /// Every asset the console page, stylesheet and script ask for has to
+    /// answer 200. This is the check that would have caught the mark returning
+    /// 404 after it was added to ui/assets without a match arm here, and it
+    /// covers the nine modules app.js imports from the same directory.
     #[tokio::test]
     async fn every_asset_the_console_asks_for_is_served() {
         let mut checked = 0;
         for source in [
             include_str!("../../../ui/index.html"),
             include_str!("../../../ui/style.css"),
+            include_str!("../../../ui/app.js"),
         ] {
             for chunk in source.split("/assets/").skip(1) {
                 let name: String = chunk
