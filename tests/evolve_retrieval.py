@@ -243,7 +243,7 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(report["usage"]["sandbox_runs"], 8)
         self.assertEqual(report["usage"]["tokens"], 320)
         self.assertEqual(report["metrics"]["agent"]["wins"], 4)
-        self.assertEqual(load_policy(output / "policy.json")[1].strategy, "paths")
+        self.assertFalse((output / "policy.json").exists())
 
     def test_efficiency_requires_nonzero_solves_and_equal_or_better_success(self):
         # The third case used to pass on two tasks. Two decided tasks cannot reach 0.05, so
