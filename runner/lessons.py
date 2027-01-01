@@ -26,7 +26,10 @@ the directory's name; nothing else in this repository reads or writes it):
 That directory is host state. It is mounted read-only into the agent so a run can read what
 earlier runs learned, and nothing a run does can write it.
 """
-import fcntl
+try:
+    from .filelock import exclusive_handle
+except ImportError:  # imported as a top-level module by the transport
+    from filelock import exclusive_handle
 import fnmatch
 import hashlib
 import os
@@ -263,12 +266,9 @@ class Library:
         The lock file sits beside the library, not inside it: the library is what gets mounted.
         """
         self.root.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.root.parent / ".lessons.lock", "a+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
-            try:
+        with open(self.root.parent / ".lessons.lock", "a+b") as handle:
+            with exclusive_handle(handle):
                 yield
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
 
     def forget(self, task):
         """Drop one entry and rebuild INDEX.md. Unknown tasks are ignored."""

@@ -51,7 +51,7 @@ class IssueWorkflow(unittest.TestCase):
         self.console.secret = b"fixture-webhook-secret-for-issues"
         self.console.publisher = Publisher(self.path, {}, {"installation_id":123, "repository":REPO,"base_branch":"main"})
         self.issue = {"node_id":"I_42","number":42,"state":"open","labels":[],"title":"Update value",
-                      "body":"Set value to new. The independent check must pass.","updated_at":"v1",
+                      "body":"Set value to new. The independent check must pass.\n\n## Files in scope\n\n- value\n","updated_at":"v1",
                       "html_url":f"https://github.com/{REPO}/issues/42"}
         self.intake = self.new_intake()
         token = patch.dict(os.environ, ISSUE_TEST_TOKEN="fixture"); token.start(); self.addCleanup(token.stop)
@@ -448,6 +448,22 @@ class IssueWorkflow(unittest.TestCase):
             deadline=time.monotonic()+120
             while not (card:=pending()) and time.monotonic()<deadline:
                 time.sleep(.3)
+            if not card:
+                # A run that failed never reaches the review lane, so print what the
+                # boards hold and the run's own events: a failed run and a slow one
+                # look the same from the assertion alone.
+                requester=self.intake.board(self.users[0])
+                run=next((c["run"] for c in requester if c.get("run")),None)
+                detail={}
+                if run:
+                    try:
+                        detail=api(self.intake.hub,"/api/runs/"+run,self.users[0]["token"])
+                    except Exception as exc:
+                        detail={"unreadable":repr(exc)}
+                print("no review card after 120s; boards:",
+                      json.dumps({"requester":requester,"reviewer":self.intake.board(self.users[1])},
+                                 default=str)[:3000], flush=True)
+                print("run detail:",json.dumps(detail,default=str)[:6000], flush=True)
             self.assertTrue(card,"Timed out waiting for the container-backed issue workflow")
         else:
             card=wait(pending)

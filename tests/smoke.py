@@ -32,6 +32,25 @@ def port():
         return sock.getsockname()[1]
 
 
+def stop(p):
+    """Stop a launched process and the children it started.
+
+    On Windows a terminate() reaches only the parent, and dev.py starts the runtimes
+    itself: the grandchildren keep the inherited stdout pipe open, so waiting for the
+    pipe afterwards blocks for as long as they live. taskkill /T takes the tree.
+    """
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                       capture_output=True, timeout=30)
+    else:
+        p.send_signal(signal.SIGINT)
+
+
+def stage(name):
+    """Name the section being exercised, so a hang says where it happened."""
+    print("smoke:", name, flush=True)
+
+
 def wait(fn):
     for _ in range(120):
         try:
@@ -168,26 +187,44 @@ def check_clean_launch():
              "--local-port", str(port()), "--adapter-port", str(port())],
             cwd=copy, env=dict(os.environ, HOME=temp), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            lines = []
-            while not any("Ctrl+C" in line for line in lines):
-                line = p.stdout.readline()
-                assert line, "".join(lines)
-                lines.append(line)
+            # A launch that never prints its prompt must fail with what it did print,
+            # not hang the job: a plain readline() blocks forever on a platform where
+            # the child dies before the banner.
+            lines, seen = [], threading.Event()
+
+            def read():
+                for line in p.stdout:
+                    lines.append(line)
+                    if "Ctrl+C" in line:
+                        seen.set()
+                seen.set()
+
+            threading.Thread(target=read, daemon=True).start()
+            if not seen.wait(timeout=120):
+                raise AssertionError("the console never printed its Ctrl+C prompt: " + "".join(lines))
             time.sleep(1)
         finally:
-            p.send_signal(signal.SIGINT)
+            # Ctrl+C to a child is a POSIX capability; Windows raises "Unsupported signal: 2"
+            # for it, so the whole process tree is stopped there instead.
+            stop(p)
             try:
                 tail = p.communicate(timeout=15)[0]
             except subprocess.TimeoutExpired:
                 p.kill()
-                tail = p.communicate()[0]
+                try:
+                    tail = p.communicate(timeout=15)[0]
+                except subprocess.TimeoutExpired:
+                    tail = ""  # a surviving grandchild still holds the pipe
         output = "".join(lines) + tail
         assert "could not reach its queue" not in output, output
 
 
 def main():
+    stage("cli shims")
     check_cli_shims()
+    stage("clean launch")
     check_clean_launch()
+    stage("hub workflow")
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         hub_port = port()
@@ -421,7 +458,7 @@ def main():
             review(r, "approve", status=409)
             assert review(v, "approve", base=local)["status"] == "completed"
             central.terminate()
-            central.wait()
+            central.wait(timeout=20)
             central = start("hub", FLYWHEEL_BIND=f"127.0.0.1:{hub_port}")
             wait(lambda: get(r)["status"] == "completed")
             # Real HTTP round trips against local fixture implementations of both protocols.
@@ -492,7 +529,7 @@ def main():
                         },
                     )
                     try:
-                        with urlopen(req) as res:
+                        with urlopen(req, timeout=10) as res:
                             return res.status
                     except HTTPError as e:
                         return e.code
@@ -527,9 +564,16 @@ def main():
         finally:
             for p in procs:
                 if p.poll() is None:
-                    p.terminate()
+                    if sys.platform == "win32":
+                        stop(p)
+                    else:
+                        p.terminate()
             for p in procs:
-                p.wait()
+                try:
+                    p.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+                    p.wait()
             fake.shutdown()
             fake.server_close()
 

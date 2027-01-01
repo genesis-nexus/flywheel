@@ -9,7 +9,10 @@ A lease belongs to the process that took it. It lasts while that process is aliv
 for a holder that never releases), and is dropped at once when the process is gone.
 """
 import contextlib
-import fcntl
+try:
+    from .filelock import exclusive
+except ImportError:  # imported as a top-level module by the transport
+    from filelock import exclusive
 import http.client
 import json
 import math
@@ -60,8 +63,7 @@ class Pool:
     @contextlib.contextmanager
     def _state(self, write=True):
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with open(self.path.with_name(self.path.name + ".lock"), "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        with exclusive(self.path.with_name(self.path.name + ".lock")):
             try:
                 state = json.loads(self.path.read_text()) if self.path.exists() else {}
                 if not isinstance(state, dict) or not all(isinstance(v, dict) for v in state.values()):
