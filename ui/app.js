@@ -25,6 +25,40 @@ const esc = (value) =>
         c
       ],
   );
+const plainText = (value) =>
+  String(value ?? "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/`([^`]*)`/g, "$1")
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(^|\s)#{1,6}\s+/g, "$1")
+    .replace(/(^|\s)>\s+/g, "$1")
+    .replace(/(^|\s)([-*+]|\d+\.)\s+/g, "$1")
+    .replace(/\*\*|__/g, "")
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1$2")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/* A run's brief is the whole request, often thousands of characters of
+   markdown. Its first real line is the subject someone wrote, so that is the
+   headline; a brief that starts with a heading or a one-word line falls back to
+   its first sentence, and anything still too long is cut at a word boundary. */
+const headline = (value, limit = 96) => {
+  const lines = String(value ?? "")
+    .split("\n")
+    .map((line) => plainText(line))
+    .filter((line) => line.length >= 12);
+  const base = lines[0] || plainText(value);
+  if (!base) return "";
+  const stop = base.search(/[.!?](\s|$)/);
+  const kept = stop > 30 && stop + 1 <= limit ? base.slice(0, stop + 1) : base;
+  if (kept.length <= limit) return kept;
+  const cut = kept.slice(0, limit);
+  const space = cut.lastIndexOf(" ");
+  const trimmed = space > limit * 0.6 ? cut.slice(0, space) : cut;
+  return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026`;
+};
+
 const paths = {
   grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   layers: "m12 3 9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5",
@@ -327,7 +361,7 @@ function notifications() {
       group: "Approvals",
       tone: "warn",
       glyph: "review",
-      title: `Owner sign-off: ${r.brief || r.workflow.name}`,
+      title: `Owner sign-off: ${headline(r.brief, 80) || r.workflow.name}`,
       sub: `${r.workflow.name}, ${r.review_due && r.review_due <= now() ? "reminder due" : "waiting for you"}`,
       actions: [
         { label: "Review", action: "open-run", id: r.id, primary: true },
@@ -339,7 +373,7 @@ function notifications() {
       tone: "bad",
       glyph: "x",
       title: `${r.workflow.name} ${states[r.status].toLowerCase()}`,
-      sub: `${r.brief || "No brief"} · attempt ${r.attempt} · ${stamp(r.created_at)}`,
+      sub: `${headline(r.brief, 80) || "No brief"} · attempt ${r.attempt} · ${stamp(r.created_at)}`,
       actions: [
         { label: "Open run", action: "open-run", id: r.id },
       ],
@@ -606,7 +640,7 @@ function listPane(runs, current) {
           ${runs.length
             ? runs.map((r) => `<button type="button" role="listitem" class="runrow ${r.id === current?.id ? "runrow-on" : ""}" data-run="${esc(r.id)}" ${r.id === current?.id ? 'aria-current="page"' : ""}>
                 <span class="runrow-meta"><span class="sdot ${esc(r.status)}"></span>${esc(r.workflow.name)}<time datetime="${new Date(r.created_at * 1000).toISOString()}">${esc(clockOf(r.created_at))}</time></span>
-                <span class="runrow-title">${esc(r.brief || "No brief")}</span>
+                <span class="runrow-title">${esc(headline(r.brief) || r.workflow.name)}</span>
               </button>`).join("")
             : `<p class="listnote">No runs match this view.</p>`}
         </div>
@@ -727,13 +761,17 @@ function inspector(run) {
           <button type="button" class="btn btn-icon" data-action="copy-link" aria-label="Copy link to this run">${glyph("copy", 16)}</button>
         </div>
       </div>
-      <h2 class="ititle">${esc(run.brief || run.workflow.name)}</h2>
+      <h2 class="ititle">${esc(headline(run.brief, 140) || run.workflow.name)}</h2>
       <div class="insp-meta">
         <span class="state-tag ${esc(run.status)}"><span class="sdot ${esc(run.status)}"></span>${esc(stateTag[run.status] || states[run.status] || run.status)}</span>
         <span>Started by ${esc(run.owner)} at <span class="mono" style="font-size:12px">${esc(clockOf(run.created_at))}</span></span>
         <span>${esc(run.target)}</span>
         <span class="mono" style="font-size:12px">${esc(run.id)}</span>
       </div>
+      ${run.brief ? `<details class="ibrief">
+        <summary>Full brief</summary>
+        <div class="ibrief-text">${esc(run.brief)}</div>
+      </details>` : ""}
     </div>
     <div class="ib">
       <div class="ib-steps">
@@ -987,7 +1025,7 @@ function workflowsView() {
           <div style="display:flex;gap:8px">${canStart() ? btn("edit", "Customize", t.id, "secondary") : ""}</div>
         </div>
         ${configureForm(t)}
-        ${last ? `<div class="wf-last"><span>Last run of this workflow</span><a href="${hashFor("Runs", last.id)}">${esc(last.brief || last.workflow.name)}</a>
+        ${last ? `<div class="wf-last"><span>Last run of this workflow</span><a href="${hashFor("Runs", last.id)}">${esc(headline(last.brief, 72) || last.workflow.name)}</a>
           <span class="state-tag ${esc(last.status)}" style="font-size:13px"><span class="sdot ${esc(last.status)}"></span>${esc(states[last.status])}</span>
           <span class="mono" style="font-size:12px;color:var(--muted)">${esc(clockOf(last.created_at))}</span></div>` : ""}
       </section>
