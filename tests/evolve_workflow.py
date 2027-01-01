@@ -98,6 +98,31 @@ class CpuFallback(unittest.TestCase):
 
 
 
+class SkillGate(unittest.TestCase):
+    """The confirmation rule itself: six decided tasks is the first sample that can pass."""
+
+    def comparison(self, decided, wins=None):
+        wins = decided if wins is None else wins
+        pairs = [dict(task=f"t{index}", repeat=1, none=dict(passed=index >= wins, tokens=30),
+                      evolved=dict(passed=True, tokens=30)) for index in range(decided)]
+        summary = {key: skill._metrics(pairs, key) for key in ("none", "evolved")}
+        return skill._comparison(pairs, summary, "none")
+
+    def test_six_decided_tasks_can_pass(self):
+        row = self.comparison(6)
+        self.assertEqual(row["decided"], 6)
+        self.assertAlmostEqual(row["paired_sign_p"], 2 / 64)
+        self.assertTrue(row["significant"])
+        self.assertTrue(row["passed"])
+
+    def test_five_decided_tasks_fail_closed_at_the_boundary(self):
+        row = self.comparison(5)
+        self.assertEqual(row["decided"], 5)
+        self.assertGreater(row["paired_sign_p"], skill.SIGN_LEVEL)
+        self.assertFalse(row["significant"])
+        self.assertFalse(row["passed"])
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

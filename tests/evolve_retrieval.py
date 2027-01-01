@@ -82,6 +82,19 @@ class ReplayTests(unittest.TestCase):
         self.snapshot = json.loads((EXAMPLE / "replay.json").read_text())
         self.bank = [dict(id=row["task_id"], split="heldout") for row in self.snapshot["rows"][-2:]]
 
+    def bigger(self, tasks=24):
+        """A snapshot large enough to decide: a quarter of its rows are held out."""
+        base = self.snapshot["rows"][-1]
+        rows = []
+        for index in range(tasks):
+            row = deepcopy(base)
+            row.update(id=f"example-{index}", at=1000 + 100 * index,
+                       finished=1000 + 100 * index, task_id=f"task-{index}")
+            rows.append(row)
+        self.snapshot["rows"] = rows
+        self.bank = [dict(id=f"task-{index}", split="heldout") for index in range(18, 24)]
+        return self.bank
+
     def evaluate(self, **kw):
         (self.root / "replay.json").write_text(json.dumps(self.snapshot))
         (self.root / "bank.json").write_text(json.dumps(self.bank))
@@ -247,14 +260,51 @@ class ReplayTests(unittest.TestCase):
         self.assertIn(report["instrument"]["cpu_control"], ("cpuset", "cpus", "none"))
         self.assertFalse((output / "policy.json").exists())
 
-    def test_efficiency_requires_nonzero_solves_and_equal_or_better_success(self):
-        # The third case used to pass on two tasks. Two decided tasks cannot reach 0.05, so
-        # it now fails closed; the efficiency rule is still exercised by the first two.
-        for passed, gain, accept in ((False, 1, False), (True, 0, False), (True, 1, False)):
-            def attempt(ctx, task, prefix):
-                return dict(passed=passed, tokens=100 - gain * ("verify boundaries" in prefix))
+    def test_efficiency_requires_a_significant_sample_and_accepts_one(self):
+        # Six held-out tasks decide, so this test can accept again. The example snapshot has
+        # two, which cannot reach 0.05 and is covered by the fail-closed cases above.
+        self.bigger()
+        for solved, accept in ((True, True), (False, False)):
+            arms = []
+            # Six held-out tasks, two repeats: four calls per task, and _confirm reverses the
+            # arm order on every other task, so the arm of each call follows from its position.
+            def attempt(ctx, task, prefix, solved=solved):
+                row, position = divmod(len(arms), 4)
+                tuned = position in ((0, 3) if row % 2 == 0 else (1, 2))
+                arms.append(tuned)
+                return dict(passed=solved and not tuned, tokens=100)
             with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):
                 self.assertEqual(self.evaluate(bank="bank.json")["passed"], accept)
+            self.assertEqual((arms.count(True), arms.count(False)), (12, 12))
+
+
+class AgentGate(unittest.TestCase):
+    """The paired agent confirmation: six decided tasks is the first sample that can pass."""
+
+    def confirm(self, decided):
+        bank = [dict(id=f"task-{index}", split="heldout") for index in range(decided)]
+        heldout = [dict(task_id=f"task-{index}") for index in range(decided)]
+
+        def attempt(ctx, task, prefix):
+            return dict(passed=prefix == "evolved", tokens=100)
+
+        with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):
+            return retrieval._confirm(SimpleNamespace(checkpoint=lambda: None), bank, heldout,
+                                      ["tuned"] * decided, ["evolved"] * decided, 1)
+
+    def test_six_decided_tasks_can_pass(self):
+        row = self.confirm(6)
+        self.assertEqual(row["decided"], 6)
+        self.assertAlmostEqual(row["exact_sign_p"], 2 / 64)
+        self.assertTrue(row["significant"])
+        self.assertTrue(row["passed"])
+
+    def test_five_decided_tasks_fail_closed_at_the_boundary(self):
+        row = self.confirm(5)
+        self.assertEqual(row["decided"], 5)
+        self.assertGreater(row["exact_sign_p"], retrieval.SIGN_LEVEL)
+        self.assertFalse(row["significant"])
+        self.assertFalse(row["passed"])
 
 
 class ExportTests(unittest.TestCase):
