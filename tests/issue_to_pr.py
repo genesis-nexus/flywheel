@@ -409,9 +409,13 @@ class IssueWorkflow(unittest.TestCase):
                     from runner.hermes_coding import coding_artifact
                     engine=os.environ["FLYWHEEL_TEST_ISSUE_ENGINE"]
                     image="localhost/flywheel-coding-fixture:test"
+                    # The fixture image carries a hermes stub and its check, nothing else, so name the
+                    # agent here. An unnamed profile means OpenCode now, which this image does not
+                    # ship, and the run died at "opencode did not complete the coding step". This
+                    # test is about the issue-to-PR workflow, not about which harness runs the edit.
                     profile=dict(repository=REPO,revision=suite.candidate["base"],checkout=str(suite.root/"repo"),
                                  container_engine=engine,hermes_image=image,verifier_image=image,network="none",
-                                 model="fixture",base_url="http://model/v1",check="/opt/check")
+                                 agent="hermes",model="fixture",base_url="http://model/v1",check="/opt/check")
                     session=sessions.WorkerSession.for_job(suite.path,job,"main",REPO)
                     artifact=coding_artifact(profile,job,session)
                 else:
