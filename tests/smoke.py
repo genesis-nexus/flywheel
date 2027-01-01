@@ -402,10 +402,18 @@ def main():
             for base in (local, hub):
                 for user in ("viewer", "admin", "reviewer", "stranger"):
                     api(base, "/api/runs/" + r["id"], tokens[user], status=404)
-                    assert api(base, "/api/runs", tokens[user])["runs"] == []
                     state = api(base, "/api/state", tokens[user])
-                    assert state["runs"] == []
                     assert bool(state["approvals"]) == (user == "reviewer")
+                    if user == "reviewer":
+                        # A run sent to you for review is in your list as well as
+                        # in approvals, so the approvals view has something to
+                        # show. Earlier runs in this fixture were sent to the same
+                        # reviewer, so this asks for the run, not for only it.
+                        assert r["id"] in [run["id"] for run in state["runs"]]
+                        assert r["id"] in [run["id"] for run in api(base, "/api/runs", tokens[user])["runs"]]
+                    else:
+                        assert api(base, "/api/runs", tokens[user])["runs"] == []
+                        assert state["runs"] == []
             assert api(hub, "/api/worker/demand", tokens["other-worker"]) == []
             assert api(hub, "/api/worker/claim", tokens["other-worker"],
                        {"adapters":["demo"], "run_id":r["id"]}) is None

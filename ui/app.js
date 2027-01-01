@@ -674,7 +674,10 @@ function filterRuns(runs) {
 }
 function currentRun(list) {
   const runs = list || filterRuns(visibleRuns());
-  return runs.find((r) => r.id === runId) || runs[0] || null;
+  /* The run you are looking at stays in the inspector even when the current
+     filter no longer matches it - approving a run from Approvals must not swap
+     the pane to the next one before you have seen the result. */
+  return runs.find((r) => r.id === runId) || (runId && visibleRuns().find((r) => r.id === runId)) || runs[0] || null;
 }
 function stepState(run, index) {
   const cursor = run.cursor ?? 0;
@@ -1859,6 +1862,10 @@ document.addEventListener("submit", async (e) => {
       selected = created;
       query = "";
       tab = "";
+      /* The designer is a modal dialog, so it has to close before the new
+         workflow's page is usable - the early return below skips the close at
+         the end of the chain. */
+      $("#modal").close();
       render();
       navigate("Workflows");
       return;

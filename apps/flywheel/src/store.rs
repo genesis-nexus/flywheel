@@ -152,7 +152,7 @@ impl Store {
     pub fn history(&self, owner: &str, before: Option<i64>) -> Result<serde_json::Value> {
         self.tx(|tx| {
             let mut stmt = tx.prepare(
-                "SELECT rowid,snapshot FROM runs WHERE owner=?1 AND rowid<?2
+                "SELECT rowid,snapshot FROM runs WHERE (owner=?1 OR reviewer=?1) AND rowid<?2
                  ORDER BY rowid DESC LIMIT 51",
             )?;
             let mut rows = stmt.query(params![owner, before.unwrap_or(i64::MAX)])?;
@@ -435,6 +435,41 @@ mod tests {
         assert_eq!(rest["runs"][1]["id"], "0");
         assert!(rest["before"].is_null());
         assert_eq!(store.history("b", None)?["runs"][0]["id"], "1");
+        Ok(())
+    }
+
+    #[test]
+    fn a_run_sent_to_you_for_review_is_in_your_history() -> Result<()> {
+        let store = Store::open(Path::new(":memory:"))?;
+        let template = store.templates()?.remove(0).workflow;
+        let mut sent = Run::new(
+            template.clone(),
+            "owner".into(),
+            "reviewer".into(),
+            "central".into(),
+            "Sent for review".into(),
+            1,
+        )?;
+        sent.id = "sent".into();
+        store.insert(&sent)?;
+        let mut theirs = Run::new(
+            template,
+            "owner".into(),
+            "someone-else".into(),
+            "central".into(),
+            "Not yours to review".into(),
+            2,
+        )?;
+        theirs.id = "theirs".into();
+        store.insert(&theirs)?;
+        let page = store.history("reviewer", None)?;
+        let ids: Vec<&str> = page["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| run["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["sent"]);
         Ok(())
     }
 }

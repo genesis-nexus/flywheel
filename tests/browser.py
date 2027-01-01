@@ -34,7 +34,7 @@ def verify(project_root, local, hub, tokens):
         for runtime in ("hermes", "pi", "opencode", "demo"):
             picker.select_option(runtime)
             expect(picker).to_have_value(runtime)
-        editor.get_by_text("Prompts and skills", exact=True).click()
+        editor.locator("summary", has_text="Prompts and skills").click()
         editor.get_by_label("Managed prompt").select_option(label="Release summary (v1)")
         editor.get_by_label("Review checklist (v1)").check()
         editor.get_by_label("Workflow name", exact=True).fill("Browser verification")
@@ -77,8 +77,10 @@ def verify(project_root, local, hub, tokens):
         editor.reload()
         expect(editor.locator(".outcome-row")).to_have_count(1)
         editor.get_by_role("button", name="View evidence").click()
+        # Evidence opens in the run inspector now, not in a dialog, so there is
+        # nothing to close - the inspector's own artifact panel is the view.
+        expect(editor.locator(".insp-head .state-tag")).to_be_visible()
         expect(editor.locator("details.artifact").first).to_have_attribute("open", "")
-        editor.get_by_role("button", name="Close dialog").click()
 
         reviewer.goto(hub + "/#token=" + tokens["reviewer"])
         expect(reviewer.get_by_role("button", name="Outcomes", exact=True)).to_be_visible()
@@ -123,8 +125,10 @@ def verify(project_root, local, hub, tokens):
         editor.get_by_role("button", name="Outcomes", exact=True).click()
         editor.get_by_role("link", name="Pull requests", exact=True).click()
         expect(editor.get_by_role("heading", name="No recorded pull requests")).to_be_visible()
-        editor.get_by_role("button", name="Workflows", exact=True).click()
         for workflow in ("hermes-coding", "hermes-pr-review"):
+            # Starting a run takes you to it, so each pass comes back to the
+            # template list before picking the next workflow.
+            editor.get_by_role("button", name="Workflows", exact=True).click()
             editor.locator(f'[data-template="{workflow}"]').click()
             editor.get_by_label("Run brief").fill("Try this workflow offline")
             editor.get_by_role("button", name="Start run", exact=True).click()
