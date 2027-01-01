@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#0c0e12" />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20width%3D%2232%22%20height%3D%2232%22%20rx%3D%227%22%20fill%3D%22%230c0e12%22%2F%3E%3Cg%20fill%3D%22none%22%20stroke%3D%22%23e9e5dc%22%20stroke-width%3D%222.4%22%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%226.2%22%2F%3E%3C%2Fg%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%222.2%22%20fill%3D%22%23e9e5dc%22%2F%3E%3Cg%20stroke%3D%22%23e9e5dc%22%20stroke-width%3D%222.6%22%20stroke-linecap%3D%22round%22%3E%3Cpath%20d%3D%22M16%203.4v4M16%2024.6v4M3.4%2016h4M24.6%2016h4%22%2F%3E%3Cpath%20d%3D%22M7.1%207.1l2.8%202.8M22.1%2022.1l2.8%202.8M24.9%207.1l-2.8%202.8M9.9%2022.1l-2.8%202.8%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E" />
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <script>
       (function () {
         var root = document.documentElement;
@@ -37,53 +37,94 @@
         });
       })();
     </script>
-    <title>Workflow library | Flywheel</title>
+    <title>Runs | Flywheel</title>
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
+    <svg class="mark-defs" aria-hidden="true" width="0" height="0">
+      <symbol id="flywheel-mark" viewBox="0 0 64 64">
+  <g class="fw-l" fill="none" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round">
+  <path class="fw-p" d="M56.12 30.90L58.76 31.43L58.76 32.57L56.12 33.10L56.03 34.34L58.57 35.24L58.40 36.38L55.72 36.52L55.45 37.74L57.84 38.99L57.51 40.09L54.83 39.85L54.40 41.02L56.58 42.59L56.10 43.64L53.48 43.02L52.89 44.11L54.82 45.98L54.20 46.95L51.69 45.97L50.95 46.96L52.60 49.09L51.85 49.96L49.51 48.63L48.63 49.51L49.96 51.85L49.09 52.60L46.96 50.95L45.97 51.69L46.95 54.20L45.98 54.82L44.11 52.89L43.02 53.48L43.64 56.10L42.59 56.58L41.02 54.40L39.85 54.83L40.09 57.51L38.99 57.84L37.74 55.45L36.52 55.72L36.38 58.40L35.24 58.57L34.34 56.03L33.10 56.12L32.57 58.76L31.43 58.76L30.90 56.12L29.66 56.03L28.76 58.57L27.62 58.40L27.48 55.72L26.26 55.45L25.01 57.84L23.91 57.51L24.15 54.83L22.98 54.40L21.41 56.58L20.36 56.10L20.98 53.48L19.89 52.89L18.02 54.82L17.05 54.20L18.03 51.69L17.04 50.95L14.91 52.60L14.04 51.85L15.37 49.51L14.49 48.63L12.15 49.96L11.40 49.09L13.05 46.96L12.31 45.97L9.80 46.95L9.18 45.98L11.11 44.11L10.52 43.02L7.90 43.64L7.42 42.59L9.60 41.02L9.17 39.85L6.49 40.09L6.16 38.99L8.55 37.74L8.28 36.52L5.60 36.38L5.43 35.24L7.97 34.34L7.88 33.10L5.24 32.57L5.24 31.43L7.88 30.90L7.97 29.66L5.43 28.76L5.60 27.62L8.28 27.48L8.55 26.26L6.16 25.01L6.49 23.91L9.17 24.15L9.60 22.98L7.42 21.41L7.90 20.36L10.52 20.98L11.11 19.89L9.18 18.02L9.80 17.05L12.31 18.03L13.05 17.04L11.40 14.91L12.15 14.04L14.49 15.37L15.37 14.49L14.04 12.15L14.91 11.40L17.04 13.05L18.03 12.31L17.05 9.80L18.02 9.18L19.89 11.11L20.98 10.52L20.36 7.90L21.41 7.42L22.98 9.60L24.15 9.17L23.91 6.49L25.01 6.16L26.26 8.55L27.48 8.28L27.62 5.60L28.76 5.43L29.66 7.97L30.90 7.88L31.43 5.24L32.57 5.24L33.10 7.88L34.34 7.97L35.24 5.43L36.38 5.60L36.52 8.28L37.74 8.55L38.99 6.16L40.09 6.49L39.85 9.17L41.02 9.60L42.59 7.42L43.64 7.90L43.02 10.52L44.11 11.11L45.98 9.18L46.95 9.80L45.97 12.31L46.96 13.05L49.09 11.40L49.96 12.15L48.63 14.49L49.51 15.37L51.85 14.04L52.60 14.91L50.95 17.04L51.69 18.03L54.20 17.05L54.82 18.02L52.89 19.89L53.48 20.98L56.10 20.36L56.58 21.41L54.40 22.98L54.83 24.15L57.51 23.91L57.84 25.01L55.45 26.26L55.72 27.48L58.40 27.62L58.57 28.76L56.03 29.66Z"/>
+  <circle cx="32.00" cy="32.00" r="20.60"/>
+  <line x1="42.14" y1="12.93" x2="42.80" y2="11.69" stroke-width="0.7"/>
+  <line x1="45.18" y1="14.89" x2="46.03" y2="13.78" stroke-width="0.7"/>
+  <line x1="47.85" y1="17.32" x2="48.88" y2="16.37" stroke-width="0.7"/>
+  <line x1="50.07" y1="20.17" x2="51.25" y2="19.41" stroke-width="0.7"/>
+  <line x1="51.79" y1="23.35" x2="53.08" y2="22.79" stroke-width="0.7"/>
+  <line x1="52.96" y1="26.77" x2="54.32" y2="26.44" stroke-width="0.7"/>
+  <line x1="53.54" y1="30.34" x2="54.93" y2="30.24" stroke-width="0.7"/>
+  <line x1="53.51" y1="33.96" x2="54.91" y2="34.08" stroke-width="0.7"/>
+  <line x1="52.88" y1="37.52" x2="54.24" y2="37.88" stroke-width="0.7"/>
+  <line x1="51.67" y1="40.92" x2="52.95" y2="41.50" stroke-width="0.7"/>
+  <line x1="49.91" y1="44.08" x2="51.07" y2="44.86" stroke-width="0.7"/>
+  <line x1="47.64" y1="46.90" x2="48.66" y2="47.86" stroke-width="0.7"/>
+  <line x1="44.94" y1="49.30" x2="45.78" y2="50.42" stroke-width="0.7"/>
+  <line x1="41.87" y1="51.21" x2="42.51" y2="52.46" stroke-width="0.7"/>
+  </g>
+  <circle cx="36.58" cy="16.04" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="40.50" cy="17.74" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="43.86" cy="20.39" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="46.43" cy="23.80" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="48.05" cy="27.76" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="48.60" cy="32.00" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="48.05" cy="36.24" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="46.43" cy="40.20" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="43.86" cy="43.61" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="40.50" cy="46.26" r="1.50" class="fw-t" opacity="0.85"/>
+  <circle cx="36.58" cy="47.96" r="1.50" class="fw-t" opacity="0.85"/>
+  <path class="fw-p fw-l" stroke-width="1.05" stroke-linejoin="round" d="M38.69 25.81L38.54 27.49L37.54 27.49L37.39 25.81L36.76 25.58L35.56 26.77L34.80 26.13L35.77 24.75L35.43 24.16L33.75 24.31L33.58 23.33L35.20 22.89L35.32 22.23L33.94 21.26L34.44 20.39L35.97 21.10L36.48 20.67L36.05 19.04L36.99 18.70L37.70 20.23L38.38 20.23L39.09 18.70L40.03 19.04L39.59 20.67L40.11 21.10L41.64 20.39L42.14 21.26L40.76 22.23L40.87 22.89L42.50 23.33L42.33 24.31L40.65 24.16L40.31 24.75L41.28 26.13L40.51 26.77L39.32 25.58Z"/>
+  <circle cx="38.04" cy="23.05" r="1.15" class="fw-t"/>
+  <path class="fw-p fw-l" stroke-width="1.05" stroke-linejoin="round" d="M42.44 35.57L41.72 37.10L40.79 36.76L41.22 35.13L40.70 34.70L39.17 35.41L38.68 34.54L40.06 33.57L39.94 32.91L38.31 32.47L38.48 31.49L40.16 31.64L40.50 31.05L39.54 29.67L40.30 29.03L41.49 30.22L42.13 29.99L42.28 28.31L43.27 28.31L43.42 29.99L44.05 30.22L45.25 29.03L46.01 29.67L45.05 31.05L45.38 31.64L47.06 31.49L47.24 32.47L45.61 32.91L45.49 33.57L46.87 34.54L46.37 35.41L44.84 34.70L44.33 35.13L44.76 36.76L43.83 37.10L43.11 35.57Z"/>
+  <circle cx="42.77" cy="32.75" r="1.15" class="fw-t"/>
+  <path class="fw-p fw-l" stroke-width="1.05" stroke-linejoin="round" d="M35.45 44.24L34.26 45.43L33.50 44.79L34.46 43.41L34.13 42.83L32.44 42.97L32.27 41.99L33.90 41.55L34.02 40.89L32.64 39.92L33.13 39.05L34.66 39.76L35.18 39.33L34.75 37.70L35.68 37.36L36.40 38.89L37.07 38.89L37.79 37.36L38.72 37.70L38.29 39.33L38.80 39.76L40.33 39.05L40.83 39.92L39.45 40.89L39.57 41.55L41.20 41.99L41.02 42.97L39.34 42.83L39.01 43.41L39.97 44.79L39.21 45.43L38.01 44.24L37.38 44.47L37.23 46.15L36.24 46.15L36.09 44.47Z"/>
+  <circle cx="36.73" cy="41.71" r="1.15" class="fw-t"/>
+  <g class="fw-l" fill="none" stroke-width="1.15">
+  <circle cx="32.00" cy="32.00" r="6.40"/>
+  <circle cx="32.00" cy="32.00" r="2.94" stroke-width="1.0"/>
+  </g>
+  <circle cx="32.00" cy="32.00" r="1.50" class="fw-t"/>
+</symbol>
+    </svg>
     <a class="skip" href="#view">Skip to workspace</a>
-    <header class="shell-bar">
-      <div class="bar-inner">
-        <div class="brand">
-          <svg aria-hidden="true" viewBox="0 0 36 36" fill="none">
-            <g
-              transform="rotate(-33 18 18)"
-              stroke="currentColor"
-              stroke-width="2.4"
-            >
-              <ellipse cx="18" cy="18" rx="15.3" ry="9" />
-              <ellipse cx="18" cy="18" rx="9.2" ry="15.3" />
-            </g>
-            <circle cx="18" cy="18" r="3.2" fill="currentColor" /></svg
-          >Flywheel
-        </div>
-        <nav aria-label="Workspace sections"></nav>
-        <div class="session">
-          <span id="mode" class="environment">Connecting</span
-          ><button
-            type="button"
-            id="theme-toggle"
-            class="icon-button"
-            aria-label="Switch to light theme"
-            title="Switch to light theme"
-          >
+    <header class="topbar">
+      <div class="topbar-in">
+        <a class="brand" href="#/runs" aria-label="Flywheel, go to Runs">
+          <span class="brand-mark" aria-hidden="true"><svg><use href="#flywheel-mark" /></svg></span>
+          <span class="wordmark">Flywheel</span>
+        </a>
+        <button type="button" class="wsbtn" id="workspace-switch" aria-label="Workspace and account">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+            <path d="m12 3 9 5-9 5-9-5z" /><path d="m3 13 9 5 9-5" />
+          </svg>
+          <span id="mode">Connecting</span>
+          <span class="wsdot" aria-hidden="true"></span>
+          <span class="wsuser" id="ws-user"></span>
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+        <nav class="topnav" id="nav" aria-label="Primary"></nav>
+        <div class="topbar-end">
+          <button type="button" class="navlink" data-page="Setup" id="settings">Settings</button>
+          <button type="button" class="btn btn-ghost btn-icon bell" id="bell" aria-label="Notifications" aria-expanded="false" aria-controls="notes" hidden>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
+              <path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z" /><path d="M10 20.5a2 2 0 0 0 4 0" />
+            </svg>
+            <span class="badge" id="bell-count" hidden></span>
+          </button>
+          <button type="button" id="theme-toggle" class="btn btn-ghost btn-icon" aria-label="Switch to light theme" title="Switch to light theme">
             <svg class="theme-icon-sun" viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="12" r="4" />
-              <path
-                d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
-              />
+              <path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" />
             </svg>
             <svg class="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M20.5 14.2A8.5 8.5 0 0 1 9.8 3.5a8.5 8.5 0 1 0 10.7 10.7z" />
-            </svg></button
-          ><button
-            type="button"
-            id="account"
-            aria-label="Workspace account"
-            hidden
-          ></button>
+            </svg>
+          </button>
+          <button type="button" id="account" aria-label="Workspace account" hidden></button>
         </div>
       </div>
+      <div id="notes" class="npanel" role="dialog" aria-label="Needs attention" hidden></div>
     </header>
     <div id="notice" role="status" hidden></div>
     <div id="nudge" role="status" hidden></div>
@@ -94,14 +135,8 @@
     <dialog id="modal" aria-labelledby="modal-title">
       <div class="dialog-head">
         <h2 id="modal-title"></h2>
-        <button
-          type="button"
-          class="close icon-button"
-          aria-label="Close dialog"
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m6 6 12 12M18 6 6 18" />
-          </svg>
+        <button type="button" class="close icon-button" aria-label="Close dialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
         </button>
       </div>
       <div id="modal-body"></div>
@@ -110,26 +145,16 @@
     <template id="login">
       <section class="signin">
         <div class="signin-copy">
+          <span class="signin-mark" aria-hidden="true"><svg><use href="#flywheel-mark" /></svg></span>
           <h1>Open your workspace</h1>
           <p>Sign in to launch a workflow or review an outcome.</p>
           <form id="signin">
-            <label
-              >User token<input
-                name="token"
-                type="password"
-                required
-                autocomplete="off"
-                placeholder="Paste your workspace token" /></label
-            ><button class="primary">Open workspace</button>
+            <label>User token<input name="token" type="password" required autocomplete="off" placeholder="Paste your workspace token" /></label>
+            <button class="primary">Open workspace</button>
           </form>
-          <p class="hint">
-            For a development workspace, use the sign-in link printed by the
-            launcher.
-          </p>
+          <p class="hint">For a development workspace, use the sign-in link printed by the launcher.</p>
         </div>
-        <div class="signin-art" aria-hidden="true">
-          <div data-figure="hub"></div>
-        </div>
+        <div class="signin-art" aria-hidden="true"><div data-figure="hub"></div></div>
       </section>
     </template>
     <script type="module" src="/app.js"></script>

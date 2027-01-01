@@ -43,6 +43,7 @@ def build(output):
     program = "const PREVIEW_TEMPLATES = " + json.dumps(templates) + ";\n" + fixture + "\n" + app
     html = (UI / "index.html").read_text(encoding="utf-8")
     html = html.replace('<link rel="stylesheet" href="/style.css" />', "<style>" + css + "</style>")
+    html = html.replace('href="/assets/favicon.svg"', 'href="' + data_url(UI / "assets" / "favicon.svg", "image/svg+xml") + '"')
     banner = ('<footer class="preview-note">Offline preview. Runs and decisions are simulated. '
               '<a href="#/outcomes?kind=all">Browse sample outcomes</a></footer>')
     html = html.replace('<script type="module" src="/app.js"></script>',
