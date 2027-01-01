@@ -1,0 +1,16 @@
+{
+  "type": "evolve",
+  "mode": "performance",
+  "program": "src/codecontext/generator.py",
+  "function": "window",
+  "mark_body": true,
+  "tests_file": "checks.py",
+  "benchmark_file": "term_load.py",
+  "proposals": ["one-shot.txt", "bounded-search.txt"],
+  "budget": {"candidates": 2},
+  "train_sizes": [100, 220],
+  "confirm_sizes": [180, 350],
+  "metric": "allocations",
+  "repeats": 3,
+  "seed": 7943
+}

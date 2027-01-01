@@ -1,0 +1,14 @@
+"""A readable slice of one very long line, centred on the first match."""
+if len(line) <= span:
+    return line
+folded = line.casefold()
+centre = None
+for term in terms:
+    position = folded.find(term.casefold())
+    if position >= 0 and (centre is None or position < centre):
+        centre = position
+if centre is None:
+    centre = 0
+start = max(0, centre - span // 3)
+end = min(len(line), start + span)
+return ("…" if start else "") + line[start:end] + ("…" if end < len(line) else "")

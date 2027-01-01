@@ -113,6 +113,7 @@ class Intake:
         return c
 
     def create(self, owner, s, preview):
+        resource = s.get("resource_revision")
         review_recipe = s.get("kind") == "pr_review"
         issue_recipe = s.get("kind") == "issue_to_pr" or review_recipe
         if issue_recipe:
@@ -144,6 +145,10 @@ class Intake:
             s.setdefault(k,"")
         if issue_recipe:
             s["recipe"] = "pr-review" if review_recipe else "issue-to-pr"
+            if resource is not None:
+                if not isinstance(resource, str) or not resource.strip():
+                    raise ValueError("Choose a resource revision")
+                s["resource_revision"] = resource
             if not review_recipe:
                 s["max_in_flight"] = limit
         s["family"] = s["family"] or s["template"]
@@ -167,6 +172,11 @@ class Intake:
         with db(self.path) as c:
             if not c.execute("SELECT 1 FROM templates WHERE id=?",(s["template"],)).fetchone():
                 raise ValueError("Workflow unavailable")
+            if issue_recipe and resource is not None and not c.execute(
+                "SELECT 1 FROM resources WHERE revision=? AND kind=? AND NOT archived",
+                (resource, "prompt" if review_recipe else "skill"),
+            ).fetchone():
+                raise ValueError("Expected a published resource of the correct kind")
             for old, in c.execute("SELECT spec FROM intake_sources WHERE owner=?",(owner,)):
                 old = json.loads(old)
                 if old["family"] != s["family"]:
@@ -274,6 +284,8 @@ class Intake:
                         continue
                     body = {k:d[k] for k in ("reviewer","brief")}
                     body.update(template_id=d["template"],target=s["target"])
+                    if "resource_revision" in s:
+                        body["resource_revision"] = s["resource_revision"]
                     token = u["token"]
                     if "FLYWHEEL_IDENTITY_PROFILE" in os.environ:
                         # Operator-provisioned, rotating issuer token for this service subject.

@@ -102,7 +102,10 @@ class EvaluatorTests(unittest.TestCase):
                 'cases': [{'id': os.environ.get('SEAT_TOKEN', ''), 'found': 0, 'tokens': 1}],
                 'env': sorted(os.environ),
             }))
-            assert sorted(os.environ) == ['HOME', 'LANG', 'PATH', 'TMPDIR']
+            # Apple's Python launcher can insert this entry after exec.
+            import sys
+            extra = {'__CF_USER_TEXT_ENCODING'} if sys.platform == 'darwin' else set()
+            assert sorted(set(os.environ) - extra) == ['HOME', 'LANG', 'PATH', 'TMPDIR']
         """)
         with patch.dict(os.environ, {"SEAT_TOKEN": "secret", "GITHUB_TOKEN": "secret"}):
             result = evaluate(spec, self.program, workdir=self.root)
@@ -186,7 +189,7 @@ class EvaluatorTests(unittest.TestCase):
         def runner(command, *, cwd, env, timeout):
             self.assertEqual(command[:-4], spec.evaluator.command)
             self.assertEqual(command[-4:-1], ["--program", str(self.program), "--out"])
-            self.assertEqual(cwd, self.root)
+            self.assertEqual(cwd, self.root.resolve())
             self.assertEqual(timeout, 5)
             self.assertEqual(set(env), {"PATH", "HOME", "TMPDIR", "LANG"})
             score = next(scores)

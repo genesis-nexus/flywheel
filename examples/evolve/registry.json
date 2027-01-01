@@ -1,0 +1,9 @@
+{
+  "evolve": {
+    "type": "hermes_coding",
+    "endpoint": "http://127.0.0.1:7411/evolve",
+    "key_env": "FLYWHEEL_SHIM_TOKEN",
+    "timeout_seconds": 46800,
+    "charge_cents": 10
+  }
+}

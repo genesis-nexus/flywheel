@@ -114,6 +114,13 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 except CodingError as error:
                     return self.reply(422, {"error": str(error)})
+            elif route == "evolve":
+                from runner.hermes_coding import CodingError
+                try:
+                    artifact = self.server.evolve_jobs.execute(
+                        self.headers.get("Idempotency-Key"), job, lambda: self.server.evolution.artifact(job))
+                except CodingError as error:
+                    return self.reply(422, {"error": str(error)})
             elif route == "browser":
                 artifact = browser_artifact(job)
             else:
@@ -133,9 +140,14 @@ if __name__ == "__main__":
     parser.add_argument("--subscription-profile", nargs=3, metavar=("PROVIDER","OWNER","MODEL"),
                         help="Personal model selection pinned by the local launcher")
     parser.add_argument("--coding-profile", type=Path, help="Operator-owned Hermes coding configuration")
+    parser.add_argument("--evolve-step", type=Path, help="Trusted, fixed evolution step JSON")
+    parser.add_argument("--evolve-repo", type=Path, default=Path.cwd())
+    parser.add_argument("--evolve-revision", default="HEAD")
+    parser.add_argument("--evolve-image", help="Pinned, locally available evaluation image")
+    parser.add_argument("--evolve-profile", type=Path, help="Enable metered evolution calls using this worker")
     parser.add_argument("--port", type=int, default=7410)
     parser.add_argument(
-        "--enable", choices=["browser", "hermes-coding", "hermes-pr-review", *CLI_COMMANDS], action="append", required=True
+        "--enable", choices=["browser", "evolve", "hermes-coding", "hermes-pr-review", *CLI_COMMANDS], action="append", required=True
     )
     args = parser.parse_args()
     token = os.environ.get("FLYWHEEL_SHIM_TOKEN", "")
@@ -157,6 +169,22 @@ if __name__ == "__main__":
         server.coding_profile = load_profile(args.coding_profile, args.subscription_profile)
         server.coding_jobs = CodingJobs(args.receipt_db or state / "hermes-coding.sqlite",
                                         unresolved_after=adapter_timeout(server.coding_profile))
+    if "evolve" in args.enable:
+        if not args.evolve_step:
+            parser.error("--enable evolve requires --evolve-step")
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root))
+        from evolve.adapter import Binding, REQUEST_SECONDS
+        from runner.hermes_coding import CodingJobs
+        state = root / ".flywheel"
+        state.mkdir(mode=0o700, exist_ok=True)
+        try:
+            server.evolution = Binding(args.evolve_step, args.evolve_repo, args.evolve_revision,
+                                       args.evolve_image, args.evolve_profile, state, args.session_db)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        server.evolve_jobs = CodingJobs(args.receipt_db or state / "evolve-receipts.sqlite",
+                                        unresolved_after=REQUEST_SECONDS)
     server.hermes_model = args.hermes_model
     server.token = token
     server.routes = set(args.enable)
