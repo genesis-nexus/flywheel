@@ -53,10 +53,14 @@ const headline = (value, limit = 96) => {
   const stop = base.search(/[.!?](\s|$)/);
   const kept = stop > 30 && stop + 1 <= limit ? base.slice(0, stop + 1) : base;
   if (kept.length <= limit) return kept;
-  const cut = kept.slice(0, limit);
+  /* A trailing bracket group is often the only thing telling two attempts of
+     the same brief apart, so it survives the cut and the body gives way. */
+  const tail = (kept.match(/\s(\([^()]{1,40}\)|\[[^\[\]]{1,40}\])$/) || [""])[0];
+  const room = limit - (tail ? tail.length + 1 : 0);
+  const cut = kept.slice(0, room);
   const space = cut.lastIndexOf(" ");
-  const trimmed = space > limit * 0.6 ? cut.slice(0, space) : cut;
-  return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026`;
+  const trimmed = space > room * 0.6 ? cut.slice(0, space) : cut;
+  return `${trimmed.replace(/[\s,;:.\u2013\u2014-]+$/, "")}\u2026${tail}`;
 };
 
 /* The full brief is the original request, so the panel renders a small subset
