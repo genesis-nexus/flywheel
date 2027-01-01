@@ -159,6 +159,19 @@ class LibraryTests(unittest.TestCase):
                 self.library().add(adopted(change=change))
             self.assertIn(marker, str(caught.exception))
 
+    def test_the_grader_summary_marker_is_refused_on_its_own(self):
+        # The marker the mutation run could drop without any test noticing.
+        with self.assertRaises(ValueError) as caught:
+            self.library().add(adopted(change={"notes.md": "deterministic_eval_summary: 0.9\n"}))
+        self.assertIn("deterministic_eval_summary", str(caught.exception))
+
+    def test_a_low_confidence_lesson_is_admitted_and_recorded(self):
+        # Every other admitting test uses "high", so "low" was never exercised.
+        library = self.library()
+        directory = library.add(adopted(confidence="low"))
+        body = (directory / lessons.EXPERIENCE).read_text(encoding="utf-8")
+        self.assertIn("`low`", body)
+
     def test_an_answer_key_path_is_refused(self):
         with self.assertRaises(ValueError) as caught:
             lessons.assert_no_leak_paths({"tests/expected.json": "{}"}, ["expected.json"])
@@ -381,6 +394,26 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("Edits the check instead.", body)
         for anon in ids:
             self.assertIn(f"Candidate {anon}:", body)
+
+    def test_benchmark_alone_is_refused_in_a_choice_prompt(self):
+        # One vocabulary word, and no second one to hide behind: dropping "benchmark" from the
+        # list used to leave this prompt accepted, because the only test sentence that carried it
+        # also carried "score".
+        with self.assertRaises(ValueError) as caught:
+            lessons.choice_prompt([dict(label="a", description="Wins the benchmark.")], seed="x")
+        self.assertIn("benchmark", str(caught.exception))
+
+    def test_a_hostile_task_name_becomes_one_safe_directory_name(self):
+        # slug() is the only thing between a task title and a directory name, and the tests only
+        # ever passed it a name that was already safe.
+        for task in ("../../etc/passwd", "a/b", "..", "   ", "x" * 300):
+            with self.subTest(task=task):
+                name = lessons.slug(task)
+                self.assertNotIn("/", name)
+                self.assertNotIn("..", name)
+                self.assertTrue(name)
+        self.assertEqual(lessons.slug("../../etc/passwd"), "etc__passwd")
+        self.assertEqual(lessons.slug(".."), "task")
 
     def test_a_description_with_grader_words_is_refused(self):
         with self.assertRaises(ValueError) as caught:
