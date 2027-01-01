@@ -1,8 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 28">
-  <rect width="28" height="28" rx="6" fill="#0b1724"/>
-  <g fill="none" stroke="#46e3c9" stroke-width="1.4" stroke-linecap="round">
-    <circle cx="14" cy="14" r="8.1"/>
-    <path d="M22.30 14.00L25.30 14.00M21.19 18.15L23.79 19.65M18.15 21.19L19.65 23.79M14.00 22.30L14.00 25.30M9.85 21.19L8.35 23.79M6.81 18.15L4.21 19.65M5.70 14.00L2.70 14.00M6.81 9.85L4.21 8.35M9.85 6.81L8.35 4.21M14.00 5.70L14.00 2.70M18.15 6.81L19.65 4.21M21.19 9.85L23.79 8.35"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>.fw-l{stroke:#9fb0bf}.fw-p{fill:#16202b}.fw-t{fill:#46e3c9}</style>
+  <rect width="32" height="32" rx="7" fill="#0b1724"/>
+  <g transform="translate(1.6 1.6) scale(0.45)">
+    <g class="fw-l" fill="none" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round">
+  <path class="fw-p" d="M53.43 29.29L60.75 30.30L60.75 33.70L53.43 34.71L52.83 37.70L59.21 41.44L57.91 44.57L50.76 42.70L49.07 45.24L53.53 51.13L51.13 53.53L45.24 49.07L42.70 50.76L44.57 57.91L41.44 59.21L37.70 52.83L34.71 53.43L33.70 60.75L30.30 60.75L29.29 53.43L26.30 52.83L22.56 59.21L19.43 57.91L21.30 50.76L18.76 49.07L12.87 53.53L10.47 51.13L14.93 45.24L13.24 42.70L6.09 44.57L4.79 41.44L11.17 37.70L10.57 34.71L3.25 33.70L3.25 30.30L10.57 29.29L11.17 26.30L4.79 22.56L6.09 19.43L13.24 21.30L14.93 18.76L10.47 12.87L12.87 10.47L18.76 14.93L21.30 13.24L19.43 6.09L22.56 4.79L26.30 11.17L29.29 10.57L30.30 3.25L33.70 3.25L34.71 10.57L37.70 11.17L41.44 4.79L44.57 6.09L42.70 13.24L45.24 14.93L51.13 10.47L53.53 12.87L49.07 18.76L50.76 21.30L57.91 19.43L59.21 22.56L52.83 26.30Z"/>
+  <circle cx="32.00" cy="32.00" r="19.40"/>
   </g>
-  <circle cx="14" cy="14" r="2.4" fill="#46e3c9"/>
+  <circle cx="35.86" cy="18.54" r="1.90" class="fw-t" opacity="0.85"/>
+  <circle cx="43.18" cy="23.57" r="1.90" class="fw-t" opacity="0.85"/>
+  <circle cx="46.00" cy="32.00" r="1.90" class="fw-t" opacity="0.85"/>
+  <circle cx="43.18" cy="40.43" r="1.90" class="fw-t" opacity="0.85"/>
+  <circle cx="35.86" cy="45.46" r="1.90" class="fw-t" opacity="0.85"/>
+  <g class="fw-l" fill="none" stroke-width="2.6">
+  <circle cx="32.00" cy="32.00" r="6.40"/>
+  <circle cx="32.00" cy="32.00" r="2.94" stroke-width="1.0"/>
+  </g>
+  <circle cx="32.00" cy="32.00" r="1.50" class="fw-t"/>
+  </g>
 </svg>

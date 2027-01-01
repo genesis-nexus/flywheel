@@ -499,50 +499,72 @@ button:not(.choice),
   font-weight: 620;
   letter-spacing: -0.04em;
 }
+/* The Flywheel mark is the repo's mechanical wheel (site hero illustration),
+   drawn in its own two colours: steel for the plate, teal for the bearings.
+   Colour lives in custom properties so the same symbol serves both themes. */
+:root {
+  --mk-ink: #b9c5d3;
+  --mk-plate: rgba(255, 255, 255, 0.13);
+  --mk-teal: #46e3c9;
+}
+:root[data-theme="light"] {
+  --mk-ink: #5e6e86;
+  --mk-plate: #dbe2ec;
+  --mk-teal: #0d9488;
+}
+.mark-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+.fw-l {
+  stroke: var(--mk-ink);
+}
+.fw-p {
+  fill: var(--mk-plate);
+}
+.fw-t {
+  fill: var(--mk-teal);
+}
+.fw-sec {
+  fill: var(--mk-ink);
+  opacity: 0.22;
+  stroke: none;
+}
+.fw-ta {
+  fill: none;
+  stroke: var(--mk-teal);
+  stroke-linecap: round;
+}
 .brand-mark {
   width: 32px;
   height: 32px;
   flex: none;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  color: var(--accent);
-  background: linear-gradient(150deg, rgba(196, 208, 255, 0.16), transparent);
-  transition: transform 320ms cubic-bezier(0.32, 0.72, 0, 1), border-color 320ms ease;
-}
-:root[data-theme="light"] .brand-mark {
-  color: var(--accent);
-  background: linear-gradient(150deg, rgba(35, 60, 152, 0.1), transparent);
+  display: block;
+  transition: transform 480ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 .brand-mark svg {
-  width: 20px;
-  height: 20px;
+  width: 100%;
+  height: 100%;
   display: block;
+  overflow: visible;
 }
 .brand:hover .brand-mark,
 .brand:focus-visible .brand-mark {
-  transform: rotate(-8deg) scale(1.06);
-  border-color: var(--blue);
+  transform: rotate(28deg);
 }
 .signin-mark {
-  width: 44px;
-  height: 44px;
-  display: grid;
-  place-items: center;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  color: var(--accent);
-  background: linear-gradient(150deg, rgba(196, 208, 255, 0.16), transparent);
+  width: 64px;
+  height: 64px;
+  display: block;
   margin-bottom: 18px;
 }
-:root[data-theme="light"] .signin-mark {
-  background: linear-gradient(150deg, rgba(35, 60, 152, 0.1), transparent);
-}
 .signin-mark svg {
-  width: 26px;
-  height: 26px;
+  width: 100%;
+  height: 100%;
   display: block;
+  overflow: visible;
 }
 @media (prefers-reduced-motion: reduce) {
   .brand-mark {
@@ -1536,8 +1558,9 @@ summary .ic {
   .brand {
     height: 55px;
   }
-  .brand svg {
+  .brand .brand-mark {
     width: 26px;
+    height: 26px;
   }
   .session {
     order: 1;
