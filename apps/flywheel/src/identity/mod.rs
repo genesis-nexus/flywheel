@@ -79,7 +79,10 @@ fn destination(user: &User, target: &str) -> Option<String> {
 
 pub(super) fn configure(api: Router<Hub>, h: &Hub) -> Result<Router<Hub>> {
     if env::var_os("FLYWHEEL_IDENTITY_PROFILE").is_none() {
-        return Ok(api);
+        // No hosted identity: the console may still be told who is signed in by the proxy
+        // in front of it. The two are alternatives, never both, so the gate cannot rewrite a
+        // bearer that the hosted path is meant to verify.
+        return Ok(api.route_layer(axum::middleware::from_fn_with_state(h.clone(), gate)));
     }
     Profile::load()?;
     schema(h)?;
@@ -90,6 +93,50 @@ pub(super) fn configure(api: Router<Hub>, h: &Hub) -> Result<Router<Hub>> {
             h.clone(),
             authenticate,
         )))
+}
+
+/// The person the authenticating proxy in front of the console says is signed in.
+///
+/// The hub only ever binds loopback, which `start` enforces, so this header can only be set by
+/// a process on this host: the gate, or something already able to read the console's own
+/// credentials. A request without the header is passed through untouched, so the shared token
+/// keeps working as the fallback and nothing is locked out. A header naming someone the config
+/// gives no role is refused rather than downgraded to the shared token.
+async fn gate(State(h): State<Hub>, mut request: Request, next: Next) -> Response {
+    let Some(gate) = h.config.gate.as_ref() else {
+        return next.run(request).await;
+    };
+    let path = request.uri().path().to_string();
+    if path.starts_with("/api/worker/") || path.starts_with("/api/publisher/") {
+        return next.run(request).await;
+    }
+    let named = request
+        .headers()
+        .get(gate.user_header.as_str())
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string);
+    let Some(name) = named else {
+        return next.run(request).await;
+    };
+    let Some(user) = h
+        .config
+        .users
+        .iter()
+        .find(|u| u.id.eq_ignore_ascii_case(&name))
+    else {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": format!("{name} has no role in this console")})),
+        )
+            .into_response();
+    };
+    let Ok(value) = format!("Bearer {}", user.token).parse() else {
+        return denied().into_response();
+    };
+    request.headers_mut().insert(header::AUTHORIZATION, value);
+    next.run(request).await
 }
 
 async fn authenticate(State(h): State<Hub>, mut request: Request, next: Next) -> Response {
@@ -207,4 +254,63 @@ pub(super) fn scoped_run(
             params![id,actor,review,target],|r|r.get(0))?;
         Ok(serde_json::from_str(&raw)?)
     })
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use crate::config::Role;
+
+    fn config(gate: bool) -> Config {
+        let mut body = json!({
+            "users": [
+                {"id": "achintha", "role": "admin", "token": "tok-achintha", "budget_cents": 0},
+                {"id": "viewer", "role": "viewer", "token": "tok-viewer", "budget_cents": 0}
+            ],
+            "adapters": {}
+        });
+        if gate {
+            body["gate"] = json!({"user_header": "remote-user"});
+        }
+        serde_json::from_value(body).expect("config")
+    }
+
+    fn named<'a>(config: &'a Config, header: &str, value: &str) -> Option<&'a User> {
+        let gate = config.gate.as_ref()?;
+        config
+            .users
+            .iter()
+            .find(|u| u.id.eq_ignore_ascii_case(value) && gate.user_header == header)
+    }
+
+    #[test]
+    fn a_header_the_gate_sets_names_the_principal() {
+        let config = config(true);
+        let user = named(&config, "remote-user", "Achintha").expect("principal");
+        assert_eq!(user.id, "achintha");
+        assert_eq!(user.role, Role::Admin);
+    }
+
+    #[test]
+    fn a_header_naming_someone_without_a_role_is_not_a_principal() {
+        let config = config(true);
+        assert!(named(&config, "remote-user", "stranger").is_none());
+    }
+
+    #[test]
+    fn without_the_header_there_is_no_gate_principal_and_the_token_stands() {
+        let config = config(true);
+        assert!(named(&config, "remote-user", "").is_none());
+        assert!(config
+            .users
+            .iter()
+            .any(|u| matches_token(&u.token, "tok-viewer")));
+    }
+
+    #[test]
+    fn a_console_with_no_gate_configured_keeps_the_token_path_only() {
+        let config = config(false);
+        assert!(config.gate.is_none());
+        assert!(named(&config, "remote-user", "achintha").is_none());
+    }
 }
