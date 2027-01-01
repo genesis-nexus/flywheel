@@ -153,6 +153,10 @@ def _propose(ctx, history, population):
     })
 
 
+MIN_DECIDED = 6  # decided tasks needed before a sign test can reach 0.05
+SIGN_LEVEL = .05
+
+
 def _confirm(ctx, bank, heldout, control, candidate, repeats):
     from .rollout import rollout
 
@@ -177,18 +181,21 @@ def _confirm(ctx, bank, heldout, control, candidate, repeats):
     wins = sum(row["evolved"]["passed"] and not row["tuned"]["passed"] for row in pairs)
     losses = sum(row["tuned"]["passed"] and not row["evolved"]["passed"] for row in pairs)
     saved = sum(row["tuned"]["tokens"] - row["evolved"]["tokens"] for row in pairs)
-    # A shorter run that solves nothing is never evidence of better retrieval.
-    passed = wins > losses or (wins == losses and saved > 0 and any(p["evolved"]["passed"] for p in pairs))
     # Repeats on one task are correlated. Collapse each task before the exact paired sign test.
     deltas = Counter()
     for row in pairs:
         deltas[row["task"]] += row["evolved"]["passed"] - row["tuned"]["passed"]
     up, down = sum(v > 0 for v in deltas.values()), sum(v < 0 for v in deltas.values())
     tail = sum(math.comb(up + down, k) for k in range(min(up, down) + 1))
+    # A shorter run that solves nothing is never evidence of better retrieval, and a
+    # handful of tasks is not either: six decided tasks is the fewest that can reach 0.05.
+    decided, exact_p = up + down, min(1.0, 2 * tail / 2 ** (up + down))
+    significant = decided >= MIN_DECIDED and exact_p <= SIGN_LEVEL
+    passed = significant and (wins > losses or (wins == losses and saved > 0 and any(p["evolved"]["passed"] for p in pairs)))
     return dict(passed=passed, wins=wins, losses=losses, tokens_saved=saved, pairs=pairs,
                 tuned_pass_rate=mean(row["tuned"]["passed"] for row in pairs),
                 evolved_pass_rate=mean(row["evolved"]["passed"] for row in pairs),
-                tasks=len(deltas), exact_sign_p=min(1.0, 2 * tail / 2 ** (up + down)))
+                tasks=len(deltas), decided=decided, exact_sign_p=exact_p, significant=significant)
 
 
 def run(config, ctx):

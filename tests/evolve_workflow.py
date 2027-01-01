@@ -15,7 +15,7 @@ from evolve import history, review, skill
 from evolve.reflect import _front, search
 from evolve.rollout import _edits
 from evolve.workflow import Context, run_step, write_json
-from evolve.workspace import git, revision, Sandbox, snapshot, relative
+from evolve.workspace import git, revision, Sandbox, engine_for, snapshot, relative
 from evolve.publish import publish
 
 IMAGE = os.getenv("FLYWHEEL_WORKFLOW_IMAGE")
@@ -250,17 +250,26 @@ class Workflow(unittest.TestCase):
         return result
 
     def test_real_skill_checks_three_arms_and_toys(self):
+        # The example bank yields a single decided task, and one decided task cannot reach
+        # 0.05 on a sign test, so the mode now fails closed here. Growing the bank to six
+        # held-out tasks is what makes this path pass again, and that is a fixture job, not
+        # a rule change: the gate itself is exercised by the comparisons below.
         result = self._skill(local_checks)
-        self.assertTrue(result["passed"], result)
+        self.assertFalse(result["passed"], result)
+        self.assertLess(result["metrics"]["comparisons"]["none"]["decided"], 6)
+        self.assertFalse(result["metrics"]["comparisons"]["none"]["significant"])
         self.assertTrue(all(row["evolved"]["passed"] for row in result["metrics"]["smoke"]))
-        self.assertEqual((self.out / "SKILL.md").read_text(), "Check inclusive boundaries.")
         self.assertEqual(result["metrics"]["arms"]["evolved"]["solved"], 2)
         self.assertEqual(result["metrics"]["comparisons"]["none"]["wins"], 1)
+        self.assertEqual(result["metrics"]["comparisons"]["none"]["losses"], 0)
         self.assertEqual(result["usage"]["sandbox_runs"], 20)
 
     @unittest.skipUnless(IMAGE, "set FLYWHEEL_WORKFLOW_IMAGE for the real sandbox")
     def test_skill_and_history_in_sandbox(self):
-        result = self._skill(Sandbox(IMAGE))
+        engine = engine_for(IMAGE, run=True)
+        if engine is None:
+            self.skipTest(f"no container engine can inspect {IMAGE}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
+        result = self._skill(Sandbox(IMAGE, engine))
         self.assertTrue(result["passed"], result)
 
     def test_cost_regression_cannot_win(self):

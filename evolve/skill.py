@@ -62,6 +62,10 @@ def _metrics(rows, key):
                 tokens_per_solved=tokens/solved if solved else None)
 
 
+MIN_DECIDED = 6  # decided pairs needed before a sign test can reach 0.05
+SIGN_LEVEL = .05
+
+
 def _comparison(rows, summary, control):
     # Aggregate repeats by task before computing the exact paired sign test.
     differences = {}
@@ -76,8 +80,13 @@ def _comparison(rows, summary, control):
     gain = current["rate"] - base["rate"]
     cost, reference = current["tokens_per_solved"], base["tokens_per_solved"]
     cost_ok = cost is not None and (reference is None or cost <= 1.2 * reference)
-    return dict(gain=gain, wins=wins, losses=losses, paired_sign_p=min(1., 2*tail / (2**n)),
-                cost_ok=cost_ok, passed=gain + 1e-12 >= .10 and cost_ok)
+    # A sign test on six decided tasks is the fewest that can reach 0.05 at all
+    # (2 * 2**-6 = 0.031). Fewer than that cannot clear the level, so it fails closed.
+    decided, p = wins + losses, min(1., 2*tail / (2**n))
+    significant = decided >= MIN_DECIDED and p <= SIGN_LEVEL
+    return dict(gain=gain, wins=wins, losses=losses, decided=decided, paired_sign_p=p,
+                significant=significant, cost_ok=cost_ok,
+                passed=gain + 1e-12 >= .10 and cost_ok and significant)
 
 
 def run(config, ctx):

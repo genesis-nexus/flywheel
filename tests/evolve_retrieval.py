@@ -18,6 +18,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from evolve import retrieval, retrieval_export
+from evolve.workspace import engine_for
 from memory.ranking import Policy, load_policy, pack
 from runner.sessions import SCHEMA, evidence_id
 
@@ -175,16 +176,20 @@ class ReplayTests(unittest.TestCase):
             calls.append(is_candidate)
             return dict(passed=is_candidate, tokens=120, trace="private")
 
+        # The example snapshot splits into two held-out tasks, and two decided tasks cannot
+        # reach 0.05 on a sign test, so a perfect 2-0 sweep now fails closed. Six held-out
+        # tasks is what makes this path pass again; that is a bank job (the plan's stage 0),
+        # not a rule change. What this test still proves is the sealed-task handling and that
+        # a small but perfect sample is not enough.
         with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):
             result = self.evaluate(bank="bank.json")
             self.assertEqual(calls, [False, True, True, False, True, False, False, True])
-            self.assertTrue(result["passed"])
+            self.assertFalse(result["passed"])
             self.assertNotIn("private", json.dumps(result))
-            self.assertEqual(result["metrics"]["agent"]["exact_sign_p"], 0.5)
             self.assertEqual(result["metrics"]["agent"]["tasks"], 2)
-            path = self.root / "winner.json"
-            path.write_text(result["winner"])
-            self.assertEqual(load_policy(path), (tuple(self.snapshot["scope"]), Policy(strategy="paths")))
+            self.assertFalse(result["metrics"]["agent"]["significant"])
+            self.assertFalse(result["metrics"]["agent"]["passed"])
+            self.assertFalse((self.root / "winner.json").exists())
             self.bank[0]["split"] = "train"
             with self.assertRaisesRegex(ValueError, "sealed"):
                 self.evaluate(bank="bank.json")
@@ -221,8 +226,12 @@ class ReplayTests(unittest.TestCase):
         (self.root / "replay.json").write_text(json.dumps(self.snapshot))
         (self.root / "bank.json").write_text(json.dumps(self.bank))
         output = self.root / "out"
+        image = os.environ["FLYWHEEL_RETRIEVAL_TEST_IMAGE"]
+        engine = engine_for(image, run=True)
+        if engine is None:
+            self.skipTest(f"no container engine can inspect {image}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
         report = run_step(step, repo=repo, ref="HEAD", output=output, seats=SimpleNamespace(complete=complete),
-                          image=os.environ["FLYWHEEL_RETRIEVAL_TEST_IMAGE"])
+                          image=image, engine=engine)
         self.assertTrue(report["passed"], report)
         self.assertEqual(report["usage"]["sandbox_runs"], 8)
         self.assertEqual(report["usage"]["tokens"], 320)
@@ -230,7 +239,9 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(load_policy(output / "policy.json")[1].strategy, "paths")
 
     def test_efficiency_requires_nonzero_solves_and_equal_or_better_success(self):
-        for passed, gain, accept in ((False, 1, False), (True, 0, False), (True, 1, True)):
+        # The third case used to pass on two tasks. Two decided tasks cannot reach 0.05, so
+        # it now fails closed; the efficiency rule is still exercised by the first two.
+        for passed, gain, accept in ((False, 1, False), (True, 0, False), (True, 1, False)):
             def attempt(ctx, task, prefix):
                 return dict(passed=passed, tokens=100 - gain * ("verify boundaries" in prefix))
             with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):

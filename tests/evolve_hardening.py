@@ -13,7 +13,7 @@ from unittest.mock import Mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from evolve import hardening as h
-from evolve.workspace import Sandbox, revision, snapshot
+from evolve.workspace import Sandbox, engine_for, revision, snapshot
 
 
 SOURCE = """def fare(n):
@@ -197,7 +197,11 @@ class HardeningTests(unittest.TestCase):
         with snapshot(repo, revision(repo, "HEAD")) as root:
             self.ctx.root = root
             self.ctx.resolve = lambda name: demo / name
-            self.ctx.execute = Sandbox(os.environ["FLYWHEEL_HARDENING_IMAGE"])
+            image = os.environ["FLYWHEEL_HARDENING_IMAGE"]
+            engine = engine_for(image, run=True)
+            if engine is None:
+                self.skipTest(f"no container engine can inspect {image}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
+            self.ctx.execute = Sandbox(image, engine)
             result = h.run(json.loads((demo / "step.json").read_text()), self.ctx)
         self.assertTrue(result["passed"], result)
         self.assertEqual(result["metrics"]["new_regressions"], ["345e44b6471bdbbf1f5a1b24946ba531e18fd06b"])

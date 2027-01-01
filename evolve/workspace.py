@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -70,6 +71,34 @@ def _drain(stream, data):
     with stream:
         while chunk := stream.read(65536):
             data.extend(chunk[:max(0, 1048577 - len(data))])
+
+
+def engine_for(image, prefer=None, run=False):
+    """The container engine that can use this image, or None when none can.
+
+    The tests ask for this rather than assuming docker: a podman-only host should run the
+    container-backed cases on podman, and a host that can neither inspect nor start a
+    container with the image should skip with a reason instead of failing on an engine it
+    never had. `run=True` also starts one throwaway container, because an engine can see an
+    image and still refuse to run it (a rootless runtime without the cpuset controller, for
+    example).
+    """
+    for engine in (prefer or os.environ.get("FLYWHEEL_EVOLVE_ENGINE"), "docker", "podman"):
+        if not engine or shutil.which(engine) is None:
+            continue
+        probe = [[engine, "image", "inspect", image]]
+        if run:
+            probe.append([engine, "run", "--rm", "--pull=never", "--network=none",
+                          "--cpuset-cpus=0", image, "true"])
+        try:
+            done = all(subprocess.run(command, timeout=120, stdin=subprocess.DEVNULL,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+                       for command in probe)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if done:
+            return engine
+    return None
 
 
 class Sandbox:
