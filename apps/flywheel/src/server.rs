@@ -665,14 +665,22 @@ mod tests {
     /// be in the match above, or the page asks for a file the server answers 404.
     #[tokio::test]
     async fn the_console_mark_is_served() {
-        for name in ["favicon.svg", "flywheel-mark.svg", "flywheel-mark-compact.svg"] {
+        for name in [
+            "favicon.svg",
+            "flywheel-mark.svg",
+            "flywheel-mark-compact.svg",
+        ] {
             let res = serve(name).await;
             assert_eq!(res.status(), StatusCode::OK, "/assets/{name} is not served");
             let kind = res
                 .headers()
                 .get(header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok());
-            assert_eq!(kind, Some("image/svg+xml"), "/assets/{name} has the wrong type");
+            assert_eq!(
+                kind,
+                Some("image/svg+xml"),
+                "/assets/{name} has the wrong type"
+            );
         }
     }
 
