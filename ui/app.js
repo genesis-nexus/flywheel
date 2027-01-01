@@ -289,6 +289,8 @@ let state = null,
   formBusy = false,
   repositories = null;
 const token = () => sessionStorage.getItem("fw-token") || "";
+/* Set when the console is told who we are without a token, by the gate in front of it. */
+let gateUser = null;
 const canStart = () => ["admin", "editor"].includes(state.user.role);
 const hasIntake = () => Boolean(document.querySelector('meta[name="flywheel-extensions"]'));
 async function loadRepositoryChoices() {
@@ -1848,6 +1850,11 @@ document.addEventListener("click", async (e) => {
   if (action === "newer" || action === "older") changeHistory(action === "older");
   if (action === "import" || action === "edit") edit(id);
   if (action === "signout") {
+    /* With no token there is nothing here to sign out of: the gate owns the session. */
+    if (!token() && gateUser) {
+      location.reload();
+      return;
+    }
     sessionStorage.removeItem("fw-token");
     state = null;
     page = "Runs";
@@ -1967,11 +1974,25 @@ document.addEventListener("submit", async (e) => {
     });
   }
 });
+/* The person the gate in front of the console says is signed in, or null when it does not say. */
+async function gateIdentity() {
+  try {
+    const response = await fetch("/api/state", {headers: {Accept: "application/json"}});
+    if (!response.ok) return null;
+    const fresh = await response.json();
+    return fresh?.user?.id || null;
+  } catch {
+    return null;
+  }
+}
 async function refresh() {
   if (!token()) {
-    state = null;
-    login();
-    return;
+    if (!gateUser) gateUser = await gateIdentity();
+    if (!gateUser) {
+      state = null;
+      login();
+      return;
+    }
   }
   if (busy || formBusy) return;
   busy = true;
@@ -2014,7 +2035,7 @@ async function start() {
     history.replaceState(null, "", location.pathname + location.hash);
   }
   setInterval(() => {
-    if (token() && !document.hidden) refresh();
+    if ((token() || gateUser) && !document.hidden) refresh();
   }, 2200);
 }
 start();
