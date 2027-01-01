@@ -284,6 +284,7 @@ let state = null,
   edFile = 0,
   insRange = 30,
   insChart = "chart",
+  insWorkflow = "",
   busy = false,
   formBusy = false,
   repositories = null;
@@ -1240,7 +1241,7 @@ function insightsView() {
   if (tab === "evaluation") return `<div class="page">${evaluationsView()}</div>`;
   if (tab === "intake") return `<div class="page"><div id="metrics-view"></div></div>`;
   const since = now() - insRange * 86400;
-  const runs = (state.runs || []).filter((r) => r.created_at >= since);
+  const runs = (state.runs || []).filter((r) => r.created_at >= since && (!insWorkflow || r.workflow.name === insWorkflow));
   const finished = runs.filter((r) => ["completed", "failed", "rejected"].includes(r.status));
   const first = finished.filter((r) => r.status === "completed" && r.attempt === 1);
   const reworked = finished.filter((r) => r.attempt > 1);
@@ -1261,33 +1262,83 @@ function insightsView() {
       x: day.filter((r) => ["failed", "rejected"].includes(r.status)).length,
     });
   }
+  /* Previous period of the same length, so each KPI can say what changed. */
+  const prevFrom = since - insRange * 86400;
+  const prev = (state.runs || []).filter((r) => r.created_at >= prevFrom && r.created_at < since && (!insWorkflow || r.workflow.name === insWorkflow));
+  const prevFinished = prev.filter((r) => ["completed", "failed", "rejected"].includes(r.status));
+  const prevFirst = prevFinished.filter((r) => r.status === "completed" && r.attempt === 1);
+  const prevSpend = prev.reduce((n, r) => n + (r.spent_cents || 0), 0);
+  const pctOf = (list) => (list.length ? Math.round((list.filter((r) => r.status === "completed" && r.attempt === 1).length / list.length) * 100) : 0);
+  /* A sparkline is the shape of the range in twelve buckets; the card still
+     reads as one number first, so it stays quiet: one hairline, no fill. */
+  const spark = (values) => {
+    const max = Math.max(1, ...values);
+    const step = 100 / Math.max(1, values.length - 1);
+    const points = values.map((v, i) => `${(i * step).toFixed(1)},${(30 - (v / max) * 26).toFixed(1)}`).join(" ");
+    return `<svg class="kpi-spark" viewBox="0 0 100 32" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}" fill="none" stroke="var(--chart-first)" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`;
+  };
+  const buckets = (pick) => {
+    const size = Math.max(1, Math.ceil(days.length / 12));
+    const out = [];
+    for (let i = 0; i < days.length; i += size) out.push(days.slice(i, i + size).reduce((n, d) => n + pick(d), 0));
+    return out.length > 1 ? out : [0, ...out];
+  };
+  const delta = (current, previous, suffix) => {
+    if (!previous) return `<span class="kpi-trend flat">${current ? "First in this range" : "Nothing yet"}</span>`;
+    const change = Math.round(((current - previous) / previous) * 100);
+    const dir = change > 0 ? "up" : change < 0 ? "down" : "flat";
+    const arrow = change > 0 ? "↑" : change < 0 ? "↓" : "→";
+    return `<span class="kpi-trend ${dir}">${arrow} ${Math.abs(change)}%${suffix}</span>`;
+  };
   const peak = Math.max(1, ...days.map((d) => d.f + d.r + d.x));
   const barW = 720 / days.length;
-  const svg = `<svg class="chart" viewBox="0 0 720 220" role="img" aria-label="Run outcomes per day">
-    <g stroke="var(--border)" stroke-width="1">
-      ${[0, 1, 2, 3].map((n) => `<line x1="0" x2="720" y1="${20 + n * 50}" y2="${20 + n * 50}"/>`).join("")}
+  const axisTop = 20;
+  const axisH = 150;
+  /* Whole-number gridlines: a small peak would otherwise print 2, 2, 1, 1, 0. */
+  const tickStep = Math.max(1, Math.ceil(peak / 4));
+  const axisMax = tickStep * Math.ceil(peak / tickStep);
+  const tickValues = [];
+  for (let v = axisMax; v >= 0; v -= tickStep) tickValues.push(v);
+  const svg = `<svg class="chart" viewBox="0 0 760 220" role="img" aria-label="Run outcomes per day">
+    <g class="chart-grid" stroke="var(--border)" stroke-width="1">
+      ${tickValues.map((v, n) => `<line x1="34" x2="760" y1="${(axisTop + (n * axisH) / (tickValues.length - 1)).toFixed(1)}" y2="${(axisTop + (n * axisH) / (tickValues.length - 1)).toFixed(1)}"/>`).join("")}
+    </g>
+    <g class="chart-axis" fill="var(--muted)" font-size="10" text-anchor="end">
+      ${tickValues.map((v, n) => `<text x="26" y="${(axisTop + (n * axisH) / (tickValues.length - 1) + 3).toFixed(1)}">${v}</text>`).join("")}
     </g>
     ${days.map((d, i) => {
-      const total = d.f + d.r + d.x;
-      const h = (n) => (n / peak) * 150;
-      const x = i * barW + barW * 0.18;
-      const w = Math.max(2, barW * 0.64);
-      let y = 170;
+      const h = (n) => (n / axisMax) * axisH;
+      const w = Math.min(18, Math.max(2, barW * 0.64));
+      const x = 34 + i * barW + (barW - w) / 2;
+      let y = axisTop + axisH;
       const seg = (n, fill) => {
         if (!n) return "";
         y -= h(n);
         return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h(n).toFixed(1)}" fill="${fill}" rx="1"/>`;
       };
-      return `<g><title>${esc(d.date)}: first attempt ${d.f}, after rework ${d.r}, failed ${d.x}</title>
+      return `<g class="chart-col"><title>${esc(d.date)}: ${d.f} first attempt, ${d.r} after rework, ${d.x} failed</title>
+        <rect x="${(34 + i * barW).toFixed(1)}" y="${axisTop}" width="${barW.toFixed(1)}" height="${axisH}" fill="transparent"/>
         ${seg(d.f, "var(--chart-first)")}${seg(d.r, "var(--chart-rework)")}${seg(d.x, "var(--chart-failed)")}
-        ${total === 0 ? `<rect x="${x.toFixed(1)}" y="168" width="${w.toFixed(1)}" height="2" fill="var(--border)"/>` : ""}</g>`;
+        ${d.f + d.r + d.x === 0 ? `<rect x="${x.toFixed(1)}" y="${axisTop + axisH - 2}" width="${w.toFixed(1)}" height="2" fill="var(--border)"/>` : ""}</g>`;
     }).join("")}
-    <line x1="0" x2="720" y1="170" y2="170" stroke="var(--border)" stroke-width="1"/>
-    ${days.map((d, i) => (i % Math.ceil(days.length / 7) === 0 ? `<text x="${(i * barW + barW / 2).toFixed(1)}" y="188" fill="var(--muted)" font-size="10" text-anchor="middle">${esc(d.date)}</text>` : "")).join("")}
+    <line x1="34" x2="760" y1="${axisTop + axisH}" y2="${axisTop + axisH}" stroke="var(--border)" stroke-width="1"/>
+    ${days.map((d, i) => (i % Math.ceil(days.length / 7) === 0 ? `<text x="${(34 + i * barW + barW / 2).toFixed(1)}" y="188" fill="var(--muted)" font-size="10" text-anchor="middle">${esc(d.date)}</text>` : "")).join("")}
   </svg>`;
   const misses = new Map();
   for (const r of runs) for (const g of r.grades || []) for (const m of g.misses || []) misses.set(m, (misses.get(m) || 0) + 1);
+  const checks = new Map();
+  for (const r of runs) for (const g of r.grades || []) for (const c of g.checks || []) {
+    const row = checks.get(c.name) || { passed: 0, total: 0 };
+    row.total += 1;
+    if (c.passed) row.passed += 1;
+    checks.set(c.name, row);
+  }
   const reworkRows = [...misses.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const reworkTotal = [...misses.values()].reduce((n, v) => n + v, 0);
+  const checkRows = [...checks.entries()]
+    .map(([name, row]) => ({ name, rate: row.total ? Math.round((row.passed / row.total) * 100) : 0, total: row.total }))
+    .sort((a, b) => a.rate - b.rate)
+    .slice(0, 6);
   const byWorkflow = [...new Set((state.runs || []).map((r) => r.workflow.name))].map((name) => {
     const list = runs.filter((r) => r.workflow.name === name);
     const done = list.filter((r) => ["completed", "failed", "rejected"].includes(r.status));
@@ -1301,8 +1352,17 @@ function insightsView() {
       median,
       cost: list.length ? Math.round(list.reduce((n, r) => n + (r.spent_cents || 0), 0) / list.length) : 0,
     };
-  }).filter((row) => row.runs);
+  }).filter((row) => row.runs).sort((a, b) => b.runs - a.runs);
   const mins = (s) => (s >= 60 ? `${Math.round(s / 60)} min` : `${s} s`);
+  const money$ = (cents) => money(cents);
+  const budget = state.user.budget_cents || 0;
+  const pace = days.length ? Math.round((spend / Math.max(1, days.filter((d) => d.f + d.r + d.x || true).length)) * insRange) : 0;
+  const models = Object.entries(state.adapters || {}).map(([key, cents]) => ({
+    key,
+    cents,
+    steps: state.templates.reduce((n, t) => n + t.workflow.steps.filter((s) => s.adapter === key).length, 0),
+  }));
+  const modelPeak = Math.max(1, ...models.map((m) => m.steps));
   return `<div class="page">
     <header class="page-head" style="align-items:center">
       <h1>Insights</h1>
@@ -1312,53 +1372,59 @@ function insightsView() {
         ${hasIntake() ? '<button type="button" class="seg" role="tab" aria-selected="false" data-page="Metrics">Intake</button>' : ""}
       </div>
       <div class="actions">
+        <label class="ins-filter">Workflow
+          <select class="ctl" data-ins-workflow aria-label="Filter insights by workflow">
+            <option value="">All workflows</option>
+            ${[...new Set((state.runs || []).map((r) => r.workflow.name))].map((name) => `<option value="${esc(name)}" ${insWorkflow === name ? "selected" : ""}>${esc(name)}</option>`).join("")}
+          </select>
+        </label>
         <div class="tabs" role="tablist" aria-label="Range">${[7, 30, 90].map((d) => `<button type="button" class="seg ${insRange === d ? "seg-on" : ""}" role="tab" aria-selected="${insRange === d}" data-ins-range="${d}">${d} days</button>`).join("")}</div>
         <button type="button" class="btn" data-action="export-csv">${glyph("doc", 15)}Export CSV</button>
       </div>
     </header>
     <dl class="kpis">
-      <div class="kpi"><dt>Runs finished</dt><dd>${finished.length}</dd><small>${runs.length} started in ${insRange} days</small></div>
-      <div class="kpi"><dt>Approved on the first attempt</dt><dd>${pct}%</dd><small>${reworked.length} runs needed rework</small></div>
+      <div class="kpi"><dt>Runs finished</dt><dd>${finished.length}</dd>${spark(buckets((d) => d.f + d.r + d.x))}<small>${delta(finished.length, prevFinished.length, " than the previous " + insRange + " days")}</small></div>
+      <div class="kpi"><dt>Approved on the first attempt</dt><dd>${pct}%</dd>${spark(buckets((d) => d.f))}<small>${delta(pct, pctOf(prevFinished), " points")}${reworked.length ? ` · ${reworked.length} needed rework` : ""}</small></div>
       <div class="kpi"><dt>Waiting for sign-off</dt><dd>${waiting}</dd><small>${waiting ? "Decide these from Runs" : "Nothing is waiting"}</small></div>
-      <div class="kpi"><dt>Spend in range</dt><dd>${money(spend)}</dd><small>of ${money(state.user.budget_cents)} user ceiling</small></div>
+      <div class="kpi"><dt>Spend in range</dt><dd>${money(spend)}</dd><small>of ${money(budget)} ceiling${budget ? `<span class="kpi-bar"><i style="width:${Math.min(100, Math.round((spend / budget) * 100))}%"></i></span>` : ""}</small></div>
     </dl>
     <div class="ins-grid">
       <section class="card" aria-labelledby="h-out">
-        <div style="display:flex;align-items:center;gap:12px;padding:16px 18px 0">
-          <h2 id="h-out" class="card-h" style="font-size:16px">Run outcomes per day</h2>
+        <div class="ins-head">
+          <div><h2 id="h-out" class="card-h">Run outcomes per day</h2></div>
           <div class="tabs" role="tablist" aria-label="View as" style="margin-left:auto">
             <button type="button" class="seg ${insChart === "chart" ? "seg-on" : ""}" role="tab" aria-selected="${insChart === "chart"}" data-ins-chart="chart">Chart</button>
             <button type="button" class="seg ${insChart === "table" ? "seg-on" : ""}" role="tab" aria-selected="${insChart === "table"}" data-ins-chart="table">Table</button>
           </div>
         </div>
-        <ul class="legend"><li><i style="background:var(--chart-first)"></i>Approved first attempt ${first.length}</li><li><i style="background:var(--chart-rework)"></i>After rework ${reworked.length}</li><li><i style="background:var(--chart-failed)"></i>Failed ${failed.length}</li></ul>
+        <ul class="legend"><li><i style="background:var(--chart-first)"></i>Approved first attempt ${first.length}</li><li><i style="background:var(--chart-rework)"></i>Approved after rework ${reworked.length}</li><li><i style="background:var(--chart-failed)"></i>Failed ${failed.length}</li></ul>
         ${insChart === "chart"
           ? `<div class="chart-wrap">${svg}</div>`
           : `<div class="table-scroll" style="overflow-x:auto"><table class="chart-table"><thead><tr><th scope="col">Day</th><th scope="col">First attempt</th><th scope="col">After rework</th><th scope="col">Failed</th></tr></thead><tbody>${days.filter((d) => d.f + d.r + d.x).map((d) => `<tr><td>${esc(d.date)}</td><td class="num">${d.f}</td><td class="num">${d.r}</td><td class="num">${d.x}</td></tr>`).join("") || '<tr><td colspan="4" style="color:var(--muted)">No finished runs in this range.</td></tr>'}</tbody></table></div>`}
       </section>
       <section class="card" aria-labelledby="h-rub">
-        <div style="padding:16px 18px 6px"><h2 id="h-rub" class="card-h" style="font-size:16px">Where rework comes from</h2></div>
-        <div class="table-scroll" style="overflow-x:auto">
-          <table class="chart-table"><thead><tr><th scope="col">Failed check</th><th scope="col">Runs</th></tr></thead>
-          <tbody>${reworkRows.length ? reworkRows.map(([m, n]) => `<tr><td>${esc(m)}</td><td class="num">${n}</td></tr>`).join("") : '<tr><td colspan="2" style="color:var(--muted)">No rubric failures recorded in this range.</td></tr>'}</tbody></table>
-        </div>
+        <div class="ins-head"><div><h2 id="h-rub" class="card-h">Where rework comes from</h2><p class="ins-sub">Pass rate for each evaluation check, weakest first</p></div></div>
+        ${checkRows.length
+          ? `<ul class="bars">${checkRows.map((c) => `<li><div class="bar-row"><span class="bar-label">${esc(c.name)}</span><span class="bar-value">${c.rate}%</span></div><span class="hb"><i style="width:${c.rate}%;background:${c.rate < 80 ? "var(--chart-failed)" : "var(--chart-first)"}"></i></span></li>`).join("")}</ul>
+             ${reworkRows.length ? `<p class="ins-note">${esc(reworkRows[0][0])} caused ${reworkRows[0][1]} of ${reworkTotal} recorded misses.</p>` : ""}`
+          : `<div class="table-scroll" style="overflow-x:auto"><table class="chart-table"><thead><tr><th scope="col">Failed check</th><th scope="col">Runs</th></tr></thead>
+             <tbody>${reworkRows.length ? reworkRows.map(([m, n]) => `<tr><td>${esc(m)}</td><td class="num">${n}</td></tr>`).join("") : '<tr><td colspan="2" style="color:var(--muted)">No rubric failures recorded in this range.</td></tr>'}</tbody></table></div>`}
       </section>
-      <section class="card" aria-labelledby="h-wf" style="grid-column:1/-1">
-        <div style="padding:16px 18px 6px"><h2 id="h-wf" class="card-h" style="font-size:16px">By workflow</h2></div>
+      <section class="card" aria-labelledby="h-wf">
+        <div class="ins-head"><div><h2 id="h-wf" class="card-h">By workflow</h2><p class="ins-sub">Sorted by runs</p></div></div>
         <div class="table-scroll" style="overflow-x:auto">
           <table class="chart-table"><thead><tr><th scope="col">Workflow</th><th scope="col">Runs</th><th scope="col">Approved first attempt</th><th scope="col">Reworked</th><th scope="col">Median run time</th><th scope="col">Average cost</th></tr></thead>
-          <tbody>${byWorkflow.length ? byWorkflow.map((w) => `<tr><td>${esc(w.name)}</td><td class="num">${w.runs}</td><td class="num">${w.first}</td><td class="num">${w.rework}</td><td class="num">${mins(w.median)}</td><td class="num">${money(w.cost)}</td></tr>`).join("") : '<tr><td colspan="6" style="color:var(--muted)">No runs in this range.</td></tr>'}</tbody></table>
+          <tbody>${byWorkflow.length ? byWorkflow.map((w) => {
+            const rate = w.runs ? Math.round((w.first / w.runs) * 100) : 0;
+            return `<tr><td>${esc(w.name)}</td><td class="num">${w.runs}</td><td><span class="cell-bar"><span class="hb"><i style="width:${rate}%"></i></span><span class="num">${rate}%</span></span></td><td class="num">${w.rework}</td><td class="num">${mins(w.median)}</td><td class="num">${money(w.cost)}</td></tr>`;
+          }).join("") : '<tr><td colspan="6" style="color:var(--muted)">No runs in this range.</td></tr>'}</tbody></table>
         </div>
       </section>
-      <section class="card" aria-labelledby="h-rt" style="grid-column:1/-1">
-        <div style="padding:16px 18px 6px"><h2 id="h-rt" class="card-h" style="font-size:16px">Runtimes</h2></div>
-        <div class="table-scroll" style="overflow-x:auto">
-          <table class="chart-table"><thead><tr><th scope="col">Runtime</th><th scope="col">Charge per step</th><th scope="col">Used by</th></tr></thead>
-          <tbody>${Object.entries(state.adapters).map(([key, cents]) => {
-            const users = state.templates.filter((t) => t.workflow.steps.some((s) => s.adapter === key)).map((t) => t.workflow.name);
-            return `<tr><td class="mono" style="font-size:12.5px">${esc(key)}</td><td class="num">${money(cents)}</td><td>${users.length ? esc(users.join(", ")) : '<span style="color:var(--muted)">Not used by a workflow</span>'}</td></tr>`;
-          }).join("") || '<tr><td colspan="3" style="color:var(--muted)">No runtime is registered.</td></tr>'}</tbody></table>
-        </div>
+      <section class="card" aria-labelledby="h-models">
+        <div class="ins-head"><div><h2 id="h-models" class="card-h">Models and tools</h2><p class="ins-sub">Charge per step and where each runtime is used</p></div></div>
+        ${models.length
+          ? `<ul class="bars">${models.map((m) => `<li><div class="bar-row"><span class="bar-label mono">${esc(m.key)}</span><span class="bar-value">${money$(m.cents)}</span></div><span class="hb"><i style="width:${Math.round((m.steps / modelPeak) * 100)}%"></i></span><small class="ins-note">${m.steps} step${m.steps === 1 ? "" : "s"} in the library</small></li>`).join("")}</ul>`
+          : `<p class="ins-note">No runtime is registered.</p>`}
       </section>
     </div>
   </div>`;
@@ -1790,6 +1856,10 @@ document.addEventListener("click", async (e) => {
   }
 });
 document.addEventListener("change", (e) => {
+  if (e.target.dataset.insWorkflow != null) {
+    insWorkflow = e.target.value;
+    render();
+  }
   if (e.target.id === "ed-run") {
     edRun = e.target.value;
     edFile = 0;

@@ -4,13 +4,30 @@
   font-weight: 100 900;
   font-display: swap;
 }
+/* The design file ships JetBrains Mono for times, costs, paths and code. The
+   console named it in --mono without shipping it, so it fell back to whatever
+   mono the platform had. */
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/jetbrains-mono-400.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/assets/jetbrains-mono-500.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
   color-scheme: dark;
   --canvas: #0c0e12;
   --surface: #12151b;
   --raised: #1a1e26;
   --border: #30353f;
-  --rule: #262b34;
+  --rule: #22262e;
   --text: #f0f2f7;
   --muted: #a8b0bf;
   --soft: #909bab;
@@ -33,7 +50,8 @@
   --accent-hover: #dae2ff;
   --link-hover: #dce4ff;
   --hover: #1a1e25;
-  --row-hover: #13171e;
+  --row-hover: #151920;
+  --bar-track: #242833;
   --icon-hover: #fff;
   --danger-hover: #301e23;
   /* Disabled */
@@ -122,7 +140,7 @@
   --type-body: 0.9375rem;
   --type-control: 0.875rem;
   --type-meta: 0.8125rem;
-  --mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
   font-family:
     Inter,
     -apple-system,
@@ -1091,7 +1109,7 @@ table {
 }
 th,
 td {
-  padding: 12px 13px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--rule);
 }
 th:first-child,
@@ -2544,7 +2562,7 @@ dialog[data-kind="worker"] .dialog-head { position: sticky; top: 0; z-index: 2; 
   color: var(--muted);
   background: transparent;
   border: 0;
-  padding: 8px 10px;
+  padding: 8px 11px;
   border-radius: 5px;
   cursor: pointer;
   display: inline-flex;
@@ -4504,7 +4522,7 @@ button.tpl {
   border: 1px solid var(--border);
   border-radius: 12px;
   background: var(--surface);
-  padding: 16px 18px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4515,10 +4533,10 @@ button.tpl {
 }
 .kpi dd {
   margin: 0;
-  font-size: 26px;
+  font-size: 30px;
   font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
 }
 .kpi small {
   font-size: 12.5px;
@@ -4775,5 +4793,136 @@ button.tpl {
 @media (max-width: 860px) {
   .signin {
     padding-inline: 18px;
+  }
+}
+
+/* ---------------------------------------------------------------- insights */
+/* The design's insights screen: a sparkline and a change line on each KPI, a
+   pass-rate bar per evaluation check, bars in the workflow table, and a card
+   for the runtimes. Values are the design's own (.kpi/.kv/.hb/.t). */
+.ins-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 18px 6px;
+}
+.ins-sub {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+.ins-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--type-meta);
+}
+.ins-filter .ctl {
+  min-height: 32px;
+}
+.kpi-spark {
+  position: absolute;
+  top: 20px;
+  right: 18px;
+  width: 72px;
+  height: 26px;
+  opacity: 0.9;
+}
+.kpi {
+  position: relative;
+}
+.kpi-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.kpi-trend.up {
+  color: var(--green);
+}
+.kpi-trend.down {
+  color: var(--amber);
+}
+.kpi-trend.flat {
+  color: var(--muted);
+}
+.kpi-bar {
+  display: block;
+  height: 6px;
+  margin-top: 6px;
+  border-radius: 3px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+.kpi-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--chart-first);
+}
+.bars {
+  list-style: none;
+  margin: 0;
+  padding: 4px 18px 18px;
+  display: grid;
+  gap: 12px;
+}
+.bar-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-bottom: 5px;
+}
+.bar-label {
+  color: var(--text-list);
+  font-size: 13px;
+}
+.bar-value {
+  margin-left: auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.hb {
+  display: block;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--bar-track);
+  overflow: hidden;
+}
+.hb > i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: var(--chart-first);
+}
+.cell-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 140px;
+}
+.cell-bar .hb {
+  flex: 1;
+  min-width: 48px;
+}
+.ins-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+.bars .ins-note {
+  margin-top: 4px;
+}
+.chart-col:hover rect:first-of-type {
+  fill: rgba(166, 186, 255, 0.06);
+}
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
   }
 }

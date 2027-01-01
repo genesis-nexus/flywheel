@@ -162,6 +162,14 @@ async fn ui_asset(Path(name): Path<String>) -> Response {
             "font/woff2",
             include_bytes!("../../../ui/assets/interface.woff2"),
         ),
+        "jetbrains-mono-400.woff2" => (
+            "font/woff2",
+            include_bytes!("../../../ui/assets/jetbrains-mono-400.woff2"),
+        ),
+        "jetbrains-mono-500.woff2" => (
+            "font/woff2",
+            include_bytes!("../../../ui/assets/jetbrains-mono-500.woff2"),
+        ),
         "favicon.svg" => (
             "image/svg+xml",
             include_bytes!("../../../ui/assets/favicon.svg"),
