@@ -89,6 +89,29 @@ class CpuFallback(unittest.TestCase):
                      "--memory=1g", "--user=65532:65532"):
             self.assertIn(flag, args)
 
+    def test_the_probe_runs_the_same_isolation_and_tar_step_as_a_real_launch(self):
+        run, _ = self.engine(["--cpuset-cpus=0"], ["--cpus=1"])
+        seen = []
+
+        def recording(command, **kw):
+            if len(command) > 1 and command[1] == "run":
+                seen.append((command, kw.get("input")))
+            return run(command, **kw)
+
+        with patch("evolve.workspace.subprocess.run", side_effect=recording):
+            sandbox = Sandbox(self.IMAGE, "docker")
+        probe, stream = seen[-1]  # the probe that was accepted, so the same CPU control
+        launch = sandbox.args("trial", ["true"])
+        self.assertEqual(stream, b"\0" * 1024)
+        self.assertIn('tar -xf - || exit 125; exec "$@"', probe)
+        self.assertIn('tar -xf - || exit 125; exec "$@"', launch)
+        # Every flag is the same, in the same order; only the container name and the command differ.
+        self.assertEqual([a for a in probe if a.startswith("--")], [a for a in launch if a.startswith("--")])
+        for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--pids-limit=128",
+                     "--memory=1g", "--user=65532:65532", "--tmpfs=/tmp:rw,size=256m,mode=1777",
+                     "--tmpfs=/work:rw,size=512m,mode=1777", "--entrypoint=/bin/sh"):
+            self.assertIn(flag, probe)
+
     def test_an_engine_that_cannot_run_at_all_reports_no_control(self):
         run, _ = self.engine(["--cpuset-cpus=0", "--cpus=1"], [], bare=False)
         with patch("evolve.workspace.subprocess.run", side_effect=run):

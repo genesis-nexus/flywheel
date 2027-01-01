@@ -74,6 +74,7 @@ def _drain(stream, data):
 
 
 CPU_CONTROLS = ("cpuset", "cpus", "none")
+EMPTY_TAR = b"\0" * 1024  # two zero blocks: a valid archive with no members
 
 
 def _cpu_args(control):
@@ -108,9 +109,11 @@ def cpu_control(engine, image):
     """
     for control in CPU_CONTROLS:
         command = _container_args(engine, image, "flywheel-probe-" + uuid.uuid4().hex,
-                                  ["true"], control, stream=False)
+                                  ["true"], control, stream=True)
         try:
-            done = subprocess.run(command, timeout=120, stdin=subprocess.DEVNULL,
+            # Feed the same tar step a real, empty archive: a probe that skips it passes on an
+            # image without tar and then fails every trial with exit 125.
+            done = subprocess.run(command, input=EMPTY_TAR, timeout=120,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             return None

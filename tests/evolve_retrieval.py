@@ -265,17 +265,38 @@ class ReplayTests(unittest.TestCase):
         # two, which cannot reach 0.05 and is covered by the fail-closed cases above.
         self.bigger()
         for solved, accept in ((True, True), (False, False)):
-            arms = []
-            # Six held-out tasks, two repeats: four calls per task, and _confirm reverses the
-            # arm order on every other task, so the arm of each call follows from its position.
+            arms, control = [], []
+            # The control arm's prompt is the first one _confirm issues (row 0, repeat 0 is
+            # the control), and the two arms carry distinct prompts. Classifying by prompt
+            # means a reordered loop shows up as a wrong count instead of passing silently.
             def attempt(ctx, task, prefix, solved=solved):
-                row, position = divmod(len(arms), 4)
-                tuned = position in ((0, 3) if row % 2 == 0 else (1, 2))
+                if not control:
+                    control.append(prefix)
+                tuned = prefix == control[0]
                 arms.append(tuned)
-                return dict(passed=solved and not tuned, tokens=100)
+                return dict(passed=solved and not tuned, tokens=100 if tuned else 90)
             with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):
                 self.assertEqual(self.evaluate(bank="bank.json")["passed"], accept)
             self.assertEqual((arms.count(True), arms.count(False)), (12, 12))
+
+    def test_an_even_split_cannot_confirm_however_many_tokens_it_saves(self):
+        # The token branch only matters once a comparison is significant. An even split cannot
+        # reach 0.05, so a cheaper candidate still fails closed.
+        self.bigger()
+
+        control = []
+
+        def attempt(ctx, task, prefix):
+            if not control:
+                control.append(prefix)
+            tuned = prefix == control[0]
+            # Half the tasks to each arm: three decided each way, which cannot reach 0.05.
+            return dict(passed=int(task["id"].split("-")[1]) % 2 == 0 == tuned,
+                        tokens=100 if tuned else 1)
+        with patch.dict(sys.modules, {"evolve.rollout": SimpleNamespace(rollout=attempt)}):
+            report = self.evaluate(bank="bank.json")
+        self.assertFalse(report["passed"])
+        self.assertIn("sign test was not met", report["reason"])
 
 
 class AgentGate(unittest.TestCase):
