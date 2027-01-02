@@ -46,7 +46,8 @@ the version each reported. Set `FLYWHEEL_PYTHON` to choose an interpreter yourse
 | `Container engine [docker/podman]` | `--engine` | `docker`; only asked when both are installed |
 
 The token is read without echoing it, and it is handed to the script in the environment rather
-than on its command line, so it does not show up in the process list. Questions go to stdout and
+than on its command line, where other users on the machine can read it from the process list.
+Questions go to stdout and
 answers are read from stdin, so they can be piped in. Any option at all skips the questions and
 goes straight to the script, and a token typed there as `--github-token` is the caller's choice.
 

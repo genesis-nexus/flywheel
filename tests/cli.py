@@ -62,6 +62,10 @@ class CommandTests(unittest.TestCase):
 
     def run_command(self, *arguments, path=None, cwd=None, answers=None):
         environment = dict(os.environ, HOME=str(self.home), PYTHONPATH=str(self.install))
+        # The caller's own token must not leak into the install under test, or a test that
+        # asserts nothing was set would pass or fail on whatever this shell happens to hold.
+        for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+            environment.pop(name, None)
         if path is not None:
             environment["PATH"] = str(path)
         return subprocess.run([sys.executable, "-m", "cli", *arguments], cwd=str(cwd or self.install),
@@ -172,6 +176,8 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("setup")
         self.assertEqual(result.returncode, 1)
         self.assertIn("Extract the archive again", result.stdout)
+        # The questions are not asked when there is nothing to hand the answers to.
+        self.assertNotIn("Repository (owner/repository)", result.stdout)
 
     def test_status_describes_a_fresh_install(self):
         result = self.run_command("status", "--json", "--local-port", "7491", "--hub-port", "7492")
