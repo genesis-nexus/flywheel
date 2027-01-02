@@ -22,8 +22,10 @@ MODULES = ("__init__.py", "__main__.py", "main.py", "commands.py", "context.py",
 ECHO = """import json, sys
 print(json.dumps(sys.argv[1:]))
 """
-RECORD = """import json, pathlib, sys
-pathlib.Path(__file__).with_name("argv.json").write_text(json.dumps(sys.argv[1:]))
+RECORD = """import json, os, pathlib, sys
+here = pathlib.Path(__file__)
+here.with_name("argv.json").write_text(json.dumps(sys.argv[1:]))
+here.with_name("env.json").write_text(json.dumps(os.environ.get("GITHUB_TOKEN")))
 """
 ENGINE = """#!/bin/sh
 exit 0
@@ -127,6 +129,9 @@ class CommandTests(unittest.TestCase):
     def recorded_setup(self):
         return json.loads((self.install / "scripts" / "argv.json").read_text(encoding="utf-8"))
 
+    def recorded_token(self):
+        return json.loads((self.install / "scripts" / "env.json").read_text(encoding="utf-8"))
+
     def test_setup_without_options_asks_for_a_first_run(self):
         write_executable(self.install / "scripts" / "setup.py", RECORD)
         binaries = self.folder / "bin"
@@ -137,8 +142,11 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("setup", path=binaries,
                                   answers=f"owner/repository\n{token}\nchatgpt\ndocker\n")
         self.assertEqual(result.returncode, 0, result.stdout)
-        self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository", "--github-token", token,
+        self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository",
                                                  "--model", "chatgpt", "--engine", "docker"])
+        # The token is handed over in the environment, so it is in neither argv nor the process list.
+        self.assertNotIn(token, self.recorded_setup())
+        self.assertEqual(self.recorded_token(), token)
         self.assertIn("Repository (owner/repository)", result.stdout)
         self.assertIn("Container engine [docker/podman]", result.stdout)
         self.assertNotIn(token, result.stdout)
@@ -151,6 +159,7 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("setup", path=binaries, answers="owner/repository\n\n\n")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository", "--model", "chatgpt"])
+        self.assertIsNone(self.recorded_token())
         self.assertNotIn("Container engine", result.stdout)
 
     def test_start_hands_every_option_to_the_launcher(self):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import getpass
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -17,23 +18,25 @@ ENGINES = ("docker", "podman")
 
 def setup(args):
     """Connect a repository, model, publisher and work source, then start the console."""
-    argv = args.rest
+    argv, env = args.rest, None
     if not argv and (ROOT / "scripts" / "setup.py").is_file():
-        argv = ask_setup()
-    return run_script("setup.py", argv)
+        argv, token = ask_setup()
+        # A command line is visible in the process list for as long as setup runs, so the
+        # token goes over in the environment instead.
+        if token:
+            env = dict(os.environ, GITHUB_TOKEN=token)
+    return run_script("setup.py", argv, env=env)
 
 
 def ask_setup():
-    """Ask for what a first run needs and return it as setup.py options, exactly as typed."""
+    """Ask for what a first run needs: setup.py options, plus the token to pass by environment."""
     print("No options given, so setup will ask for what a first run needs.")
     argv = ["--repo", ask("Repository (owner/repository): ")]
     token = ask_secret("GitHub token (empty uses GITHUB_TOKEN from the environment): ")
-    if token:
-        argv += ["--github-token", token]
     argv += ["--model", ask("Model connection [chatgpt/copilot/endpoint] (default chatgpt): ", "chatgpt", MODELS)]
     if all(shutil.which(engine) for engine in ENGINES):
         argv += ["--engine", ask("Container engine [docker/podman] (default docker): ", "docker", ENGINES)]
-    return argv
+    return argv, token
 
 
 def ask(prompt, default=None, choices=None):
