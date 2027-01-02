@@ -218,6 +218,13 @@ def _ratio(candidate):
 
 def run(config: dict, ctx) -> dict:
     """Search against fresh training cases, then evaluate the leader once on new cases."""
+    # Timings are the measurement here, so a sandbox with no CPU bound cannot produce one. The
+    # control is recorded on every row, and a run without one is refused rather than reported
+    # as a result.
+    instrument = getattr(ctx, "instrument", None)
+    if (isinstance(instrument, dict) and instrument.get("cpu_control") == "none"
+            and instrument.get("engine") in ("docker", "podman")):
+        raise ValueError("Performance runs need a CPU bound; this engine accepted no CPU control")
     target_path = relative(ctx.root, config["program"])
     if target_path.suffix != ".py" or not target_path.is_file():
         raise ValueError("program must be a regular Python file inside the checkout")
@@ -291,7 +298,7 @@ def run(config: dict, ctx) -> dict:
                 body = response.get("body")
             else:
                 break
-            row = {"ordinal": i + 1}
+            row = {"ordinal": i + 1, "cpu_control": (getattr(ctx, "instrument", None) or {}).get("cpu_control", "none")}
             journal.append(row)
             try:
                 candidate, block = target.replace(body, parent)

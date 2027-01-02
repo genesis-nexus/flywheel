@@ -167,7 +167,10 @@ def run_step(spec, *, repo, ref, output, image=None, engine="docker", profile=No
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     with snapshot(repo, sha) as root:
         ctx = Context(config, spec.parent, output, repo, root, sandbox, paused, seats)
-        report = dict(mode=mode, base_revision=sha, image=image, spec_sha256=sha256(raw).hexdigest(),
+        chosen = getattr(sandbox, "instrument", None) if sandbox is not None else None
+        ctx.instrument = dict(chosen) if isinstance(chosen, dict) else dict(engine=None, cpu_control="none")
+        report = dict(mode=mode, base_revision=sha, image=image, instrument=ctx.instrument,
+                      spec_sha256=sha256(raw).hexdigest(),
                       inputs=ctx.inputs, budget=ctx.budget, usage=ctx.usage, passed=False,
                       model=getattr(seats, "model", None))
         try:

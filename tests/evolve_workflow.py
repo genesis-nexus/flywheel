@@ -42,6 +42,111 @@ def corpus():
                 ("heldout", "seeded"), ("heldout", "historical"), ("heldout", "clean")), 1)]
 
 
+class CpuFallback(unittest.TestCase):
+    """A host that refuses the cpuset flag still runs the work, on a weaker CPU control."""
+
+    IMAGE = "sha256:" + "0" * 64
+
+    def engine(self, refused, accepted, bare=True):
+        calls = []
+
+        def run(command, **kw):
+            calls.append(command)
+            if command[1] == "image":
+                return SimpleNamespace(returncode=0)
+            for flag in refused:
+                if flag in command:
+                    return SimpleNamespace(returncode=125)
+            for flag in accepted:
+                if flag in command:
+                    return SimpleNamespace(returncode=0)
+            # A probe with no CPU flag at all succeeds on an engine that runs containers.
+            if not any(flag in command for flag in ("--cpuset-cpus=0", "--cpus=1")):
+                return SimpleNamespace(returncode=0 if bare else 125)
+            return SimpleNamespace(returncode=125)
+        return run, calls
+
+    def test_a_refused_cpuset_falls_back_to_a_one_cpu_quota(self):
+        run, calls = self.engine(["--cpuset-cpus=0"], ["--cpus=1"])
+        with patch("evolve.workspace.subprocess.run", side_effect=run):
+            sandbox = Sandbox(self.IMAGE, "docker")
+        self.assertEqual(sandbox.instrument, dict(engine="docker", cpu_control="cpus"))
+        args = sandbox.args("trial", ["true"])
+        self.assertIn("--cpus=1", args)
+        self.assertNotIn("--cpuset-cpus=0", args)
+        self.assertEqual([c[1] for c in calls], ["image", "run", "run"])
+
+    def test_no_cpu_control_is_used_only_when_both_are_refused(self):
+        run, _ = self.engine(["--cpuset-cpus=0", "--cpus=1"], [])
+        with patch("evolve.workspace.subprocess.run", side_effect=run):
+            sandbox = Sandbox(self.IMAGE, "docker")
+        self.assertEqual(sandbox.instrument["cpu_control"], "none")
+        args = sandbox.args("trial", ["true"])
+        self.assertNotIn("--cpuset-cpus=0", args)
+        self.assertNotIn("--cpus=1", args)
+        # nothing else about the isolation changes
+        for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--pids-limit=128",
+                     "--memory=1g", "--user=65532:65532"):
+            self.assertIn(flag, args)
+
+    def test_the_probe_runs_the_same_isolation_and_tar_step_as_a_real_launch(self):
+        run, _ = self.engine(["--cpuset-cpus=0"], ["--cpus=1"])
+        seen = []
+
+        def recording(command, **kw):
+            if len(command) > 1 and command[1] == "run":
+                seen.append((command, kw.get("input")))
+            return run(command, **kw)
+
+        with patch("evolve.workspace.subprocess.run", side_effect=recording):
+            sandbox = Sandbox(self.IMAGE, "docker")
+        probe, stream = seen[-1]  # the probe that was accepted, so the same CPU control
+        launch = sandbox.args("trial", ["true"])
+        self.assertEqual(stream, b"\0" * 1024)
+        self.assertIn('tar -xf - || exit 125; exec "$@"', probe)
+        self.assertIn('tar -xf - || exit 125; exec "$@"', launch)
+        # Every flag is the same, in the same order; only the container name and the command differ.
+        self.assertEqual([a for a in probe if a.startswith("--")], [a for a in launch if a.startswith("--")])
+        for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--pids-limit=128",
+                     "--memory=1g", "--user=65532:65532", "--tmpfs=/tmp:rw,size=256m,mode=1777",
+                     "--tmpfs=/work:rw,size=512m,mode=1777", "--entrypoint=/bin/sh"):
+            self.assertIn(flag, probe)
+
+    def test_an_engine_that_cannot_run_at_all_reports_no_control(self):
+        run, _ = self.engine(["--cpuset-cpus=0", "--cpus=1"], [], bare=False)
+        with patch("evolve.workspace.shutil.which", return_value="/usr/bin/docker"), \
+                patch("evolve.workspace.subprocess.run", side_effect=run):
+            self.assertIsNone(engine_for(self.IMAGE, run=True))
+            with self.assertRaisesRegex(ValueError, "cannot start a container"):
+                Sandbox(self.IMAGE, "docker")
+
+
+
+class SkillGate(unittest.TestCase):
+    """The confirmation rule itself: six decided tasks is the first sample that can pass."""
+
+    def comparison(self, decided, wins=None):
+        wins = decided if wins is None else wins
+        pairs = [dict(task=f"t{index}", repeat=1, none=dict(passed=index >= wins, tokens=30),
+                      evolved=dict(passed=True, tokens=30)) for index in range(decided)]
+        summary = {key: skill._metrics(pairs, key) for key in ("none", "evolved")}
+        return skill._comparison(pairs, summary, "none")
+
+    def test_six_decided_tasks_can_pass(self):
+        row = self.comparison(6)
+        self.assertEqual(row["decided"], 6)
+        self.assertAlmostEqual(row["paired_sign_p"], 2 / 64)
+        self.assertTrue(row["significant"])
+        self.assertTrue(row["passed"])
+
+    def test_five_decided_tasks_fail_closed_at_the_boundary(self):
+        row = self.comparison(5)
+        self.assertEqual(row["decided"], 5)
+        self.assertGreater(row["paired_sign_p"], skill.SIGN_LEVEL)
+        self.assertFalse(row["significant"])
+        self.assertFalse(row["passed"])
+
+
 class Workflow(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -57,8 +162,8 @@ class Workflow(unittest.TestCase):
         self.spec = self.base / "step.json"
         self.out = self.base / "out"
 
-    def fixture(self):
-        for i in range(2):
+    def fixture(self, rules=2):
+        for i in range(rules):
             source = self.repo / f"rule{i}.py"
             source.write_text("def valid(n): return n > 0\n")
             commit(self.repo, "Add rule")
@@ -212,9 +317,9 @@ class Workflow(unittest.TestCase):
         self.assertFalse(self._review(True)["passed"])
         self.assertFalse((self.out / "resource.json").exists())
 
-    def _skill(self, sandbox, *, expensive=False, smoke_regression=False):
-        bank = self.fixture()
-        history.mine(self.repo, sandbox, bank)
+    def _skill(self, sandbox, *, expensive=False, smoke_regression=False, rules=2, fraction=.25):
+        bank = self.fixture(rules)
+        history.mine(self.repo, sandbox, bank, fraction=fraction)
         (self.base / "hand.md").write_text("Use the existing code style.")
         write_json(self.spec, dict(type="evolve", mode="skill", bank=bank.name, skill="hand.md",
                                    budget=dict(candidates=1), repeats=2))
@@ -249,6 +354,15 @@ class Workflow(unittest.TestCase):
         self.assertEqual(count, 0 if smoke_regression else 6)
         return result
 
+    def test_the_report_records_the_cpu_control(self):
+        write_json(self.spec, dict(type="evolve", mode="skill", bank="missing.json", skill="missing.md",
+                                   budget=dict(candidates=1)))
+        stub = SimpleNamespace(instrument=dict(engine="docker", cpu_control="cpus"))
+        with patch("evolve.workflow.Sandbox", return_value=stub), self.assertRaises(Exception):
+            run_step(self.spec, repo=self.repo, ref="HEAD", output=self.out, image="sha256:" + "0" * 64)
+        report = json.loads((self.out / "report.json").read_text())
+        self.assertEqual(report["instrument"], dict(engine="docker", cpu_control="cpus"))
+
     def test_real_skill_checks_three_arms_and_toys(self):
         # The example bank yields a single decided task, and one decided task cannot reach
         # 0.05 on a sign test, so the mode now fails closed here. Growing the bank to six
@@ -266,18 +380,36 @@ class Workflow(unittest.TestCase):
 
     @unittest.skipUnless(IMAGE, "set FLYWHEEL_WORKFLOW_IMAGE for the real sandbox")
     def test_skill_and_history_in_sandbox(self):
+        """The real sandbox path. The example bank decides one task, so the sign test fails
+        closed here; the container plumbing is what this test proves, and the gate is proven
+        by the comparisons it records."""
         engine = engine_for(IMAGE, run=True)
         if engine is None:
             self.skipTest(f"no container engine can inspect {IMAGE}; set FLYWHEEL_EVOLVE_ENGINE or make the image visible to docker or podman")
         result = self._skill(Sandbox(IMAGE, engine))
         # One held-out task, two repeats: at most two decided pairs, and two decided tasks
-        # cannot reach 0.05 on the sign test, so this run now fails closed at the
-        # confirmation. What the test still proves is the real sandbox path: the replays ran
-        # in the container and the report says so.
+        # cannot reach 0.05 on the sign test, so this run fails closed at the confirmation.
+        # What the test still proves is the real sandbox path: the replays ran in the
+        # container, and the report records the instrument that ran them.
         self.assertFalse(result["passed"], result)
         self.assertFalse(result["metrics"]["comparisons"]["human"]["significant"])
         self.assertLessEqual(result["metrics"]["comparisons"]["human"]["decided"], 2)
         self.assertGreaterEqual(result["usage"]["sandbox_runs"], 1)
+        self.assertEqual(result["instrument"]["engine"], os.environ.get("FLYWHEEL_EVOLVE_ENGINE") or "docker")
+        self.assertIn(result["instrument"]["cpu_control"], ("cpuset", "cpus", "none"))
+        self.assertFalse(result["metrics"]["comparisons"]["none"]["significant"])
+
+    def test_skill_mode_passes_end_to_end_on_a_bank_that_can_decide(self):
+        # Eight mined tasks with three quarters sealed: six held-out tasks, which is the first
+        # sample the sign test can confirm. This is the success path through run_step, not just
+        # through the comparison helper.
+        result = self._skill(local_checks, rules=8, fraction=.75)
+        self.assertEqual(result["metrics"]["heldout_tasks"], 6)
+        human = result["metrics"]["comparisons"]["human"]
+        self.assertEqual(human["decided"], 6)
+        self.assertAlmostEqual(human["paired_sign_p"], 2 / 64)
+        self.assertTrue(human["significant"])
+        self.assertTrue(result["passed"], result)
 
     def test_cost_regression_cannot_win(self):
         result = self._skill(local_checks, expensive=True)

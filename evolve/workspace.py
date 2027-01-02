@@ -73,6 +73,55 @@ def _drain(stream, data):
             data.extend(chunk[:max(0, 1048577 - len(data))])
 
 
+CPU_CONTROLS = ("cpuset", "cpus", "none")
+EMPTY_TAR = b"\0" * 1024  # two zero blocks: a valid archive with no members
+
+
+def _cpu_args(control):
+    """The container arguments for one CPU control, cheapest guarantee first."""
+    return {"cpuset": ["--cpuset-cpus=0"], "cpus": ["--cpus=1"], "none": []}[control]
+
+
+def _container_args(engine, image, name, argv, control, *, stream):
+    """The container command for one run, with the same isolation whether or not input streams.
+
+    The probe that picks the CPU control runs this same argv with `stream=False`, so it starts
+    a container with the flags the real launch uses. A probe with a weaker flag set can pass
+    where the real launch refuses, which is worse than no probe at all.
+    """
+    entry = ('tar -xf - || exit 125; exec "$@"', "run") if stream else ('exec "$@"', "run")
+    return [engine, "run", "--rm", "--pull=never", "--init", "--name", name, "-i",
+            "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--pids-limit=128", "--memory=1g", *_cpu_args(control), "--user=65532:65532",
+            "--tmpfs=/tmp:rw,size=256m,mode=1777", "--tmpfs=/work:rw,size=512m,mode=1777",
+            "--env=HOME=/tmp", "--env=PYTHONDONTWRITEBYTECODE=1", "--workdir=/work",
+            "--entrypoint=/bin/sh", image, "-c", *entry, *argv]
+
+
+def cpu_control(engine, image):
+    """Which CPU control this engine actually accepts, or None when it cannot run at all.
+
+    Rootless podman refuses --cpuset-cpus when the cpuset controller is not delegated to the
+    user, and a container that cannot pin a core is still a usable container. Probe once, in
+    order, and keep the first control the engine accepts: pinning a core, then a one-CPU quota,
+    then no CPU control. The chosen control is recorded with every result, so a run states the
+    instrument it ran on rather than assuming one.
+    """
+    for control in CPU_CONTROLS:
+        command = _container_args(engine, image, "flywheel-probe-" + uuid.uuid4().hex,
+                                  ["true"], control, stream=True)
+        try:
+            # Feed the same tar step a real, empty archive: a probe that skips it passes on an
+            # image without tar and then fails every trial with exit 125.
+            done = subprocess.run(command, input=EMPTY_TAR, timeout=120,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if done.returncode == 0:
+            return control
+    return None
+
+
 def engine_for(image, prefer=None, run=False):
     """The container engine that can use this image, or None when none can.
 
@@ -86,17 +135,17 @@ def engine_for(image, prefer=None, run=False):
     for engine in (prefer or os.environ.get("FLYWHEEL_EVOLVE_ENGINE"), "docker", "podman"):
         if not engine or shutil.which(engine) is None:
             continue
-        probe = [[engine, "image", "inspect", image]]
-        if run:
-            probe.append([engine, "run", "--rm", "--pull=never", "--network=none",
-                          "--cpuset-cpus=0", image, "true"])
         try:
-            done = all(subprocess.run(command, timeout=120, stdin=subprocess.DEVNULL,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-                       for command in probe)
+            inspected = subprocess.run([engine, "image", "inspect", image], timeout=120,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             continue
-        if done:
+        if not inspected:
+            continue
+        # A container the engine can start is what makes it usable, and the CPU control is
+        # whatever the engine accepts: cpuset, then a quota, then none.
+        if not run or cpu_control(engine, image) is not None:
             return engine
     return None
 
@@ -109,17 +158,20 @@ class Sandbox:
         self.engine, self.image = engine, image
         subprocess.run([engine, "image", "inspect", image], check=True, timeout=30,
                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        self.cpu = cpu_control(engine, image)
+        if self.cpu is None:
+            raise ValueError(f"{engine} cannot start a container with {image}")
+        self.instrument = dict(engine=engine, cpu_control=self.cpu)
+
+    def args(self, name, argv):
+        """The container command for one run, with the CPU control this engine accepted."""
+        return _container_args(self.engine, self.image, name, argv, self.cpu, stream=True)
 
     def __call__(self, root, argv, timeout):
         if not argv or not isinstance(argv, list) or not all(isinstance(a, str) and "\0" not in a for a in argv):
             raise ValueError("Invalid container command")
         name = "flywheel-trial-" + uuid.uuid4().hex
-        args = [self.engine, "run", "--rm", "--pull=never", "--init", "--name", name, "-i",
-                "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--pids-limit=128", "--memory=1g", "--cpuset-cpus=0", "--user=65532:65532",
-                "--tmpfs=/tmp:rw,size=256m,mode=1777", "--tmpfs=/work:rw,size=512m,mode=1777",
-                "--env=HOME=/tmp", "--env=PYTHONDONTWRITEBYTECODE=1", "--workdir=/work",
-                "--entrypoint=/bin/sh", self.image, "-c", 'tar -xf - || exit 125; exec "$@"', "run", *argv]
+        args = self.args(name, argv)
         # Stream a copy into tmpfs. There is no host volume for a candidate to modify.
         with tempfile.TemporaryFile() as data:
             def regular(member):

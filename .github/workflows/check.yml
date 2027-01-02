@@ -51,11 +51,33 @@ jobs:
         run: |
           docker pull python:3.12-slim
           image="$(docker image inspect python:3.12-slim --format '{{.Id}}')"
-          FLYWHEEL_HARDENING_IMAGE="$image" python tests/evolve_hardening.py
-          python tests/evolve_performance.py
-          FLYWHEEL_WORKFLOW_IMAGE="$image" python tests/evolve_workflow.py
-          FLYWHEEL_RETRIEVAL_TEST_IMAGE="$image" python tests/evolve_retrieval.py
-          python tests/evolve_hub.py
+          # A suite that skips a case is not a pass. The container cases skip when the engine
+          # probe finds nothing, and that must fail the step instead of looking green.
+          suite() {
+            name="$1"; allowed="$2"; shift 2
+            out="$("$@" 2>&1)" || { printf '%s\n' "$out"; return 1; }
+            printf '%s\n' "$out"
+            # Count skips from unittest's own summary line only: a skipped= inside a test name
+            # must not be read as a skip, and a run that printed no summary proves nothing.
+            summary="$(printf '%s\n' "$out" | grep -E '^(OK|FAILED)' | tail -1)"
+            if [ -z "$summary" ]; then
+              echo "::error::$name printed no summary line, so its skips cannot be counted"
+              return 1
+            fi
+            count="$(printf '%s\n' "$summary" | sed -nE 's/.*skipped=([0-9]+).*/\1/p')"
+            count="${count:-0}"
+            if [ "$count" -gt "$allowed" ]; then
+              echo "::error::$name skipped $count case(s), allowed $allowed"
+              return 1
+            fi
+          }
+          suite hardening 0 env FLYWHEEL_HARDENING_IMAGE="$image" python tests/evolve_hardening.py
+          suite performance 0 python tests/evolve_performance.py
+          suite workflow 0 env FLYWHEEL_WORKFLOW_IMAGE="$image" python tests/evolve_workflow.py
+          # Two allowed here: the pgvector round trip needs a disposable database, and the
+          # OpenEvolve population test needs an extra this job does not install.
+          suite retrieval 2 env FLYWHEEL_RETRIEVAL_TEST_IMAGE="$image" python tests/evolve_retrieval.py
+          suite hub 0 python tests/evolve_hub.py
       - name: Exercise repository build contracts, fixtures and the offline pilot
         if: runner.os == 'Linux'
         env:

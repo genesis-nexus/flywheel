@@ -191,6 +191,9 @@ def _confirm(ctx, bank, heldout, control, candidate, repeats):
     # handful of tasks is not either: six decided tasks is the fewest that can reach 0.05.
     decided, exact_p = up + down, min(1.0, 2 * tail / 2 ** (up + down))
     significant = decided >= MIN_DECIDED and exact_p <= SIGN_LEVEL
+    # The token clause is unreachable while MIN_DECIDED and SIGN_LEVEL stand: an even split of
+    # decided tasks gives p = 1.0, so a run that only saves tokens is never significant. It stays
+    # as recorded debt, deliberately, so the rule still reads as it was decided.
     passed = significant and (wins > losses or (wins == losses and saved > 0 and any(p["evolved"]["passed"] for p in pairs)))
     return dict(passed=passed, wins=wins, losses=losses, tokens_saved=saved, pairs=pairs,
                 tuned_pass_rate=mean(row["tuned"]["passed"] for row in pairs),
