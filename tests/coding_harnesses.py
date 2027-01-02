@@ -1349,6 +1349,13 @@ class ClaudeHarnessTests(unittest.TestCase):
             validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
                               "token_file": str(path)}, root)
 
+    def test_a_token_file_with_an_empty_value_is_refused(self):
+        root = self.root()
+        path = self.token_file(root, value="")
+        with self.assertRaisesRegex(CodingError, "empty CLAUDE_CODE_OAUTH_TOKEN= value"):
+            validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                              "token_file": str(path)}, root)
+
     def test_a_token_file_without_the_named_line_is_refused(self):
         root = self.root()
         path = self.token_file(root, name="SOME_OTHER_TOKEN")

@@ -153,8 +153,8 @@ def _claude(profile):
     network that can reach Anthropic. Auth is the plan token in the environment variable the
     profile names in `token_env`; the runner forwards that variable by name only, so the value never
     reaches the image, the run record or the telemetry log. `bypassPermissions` is deliberate: the
-    agent has to run the repository's own tests to be comparable with the other harnesses, so it
-    gets shell inside the container, which keeps its unprivileged user, its read-only root, its
+    agent has to run the repository's Python and Node tests to be comparable with the other
+    harnesses, so it gets shell inside the container, which keeps its unprivileged user, its read-only root, its
     dropped capabilities and its lack of host mounts. `--model` carries the profile's model, so the run
     record names the model the harness was actually asked to use; `reasoning_effort` is refused in
     `validate` because it is applied by rewriting shim requests, which this harness never makes.

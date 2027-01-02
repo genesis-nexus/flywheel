@@ -247,8 +247,12 @@ def validate_profile(value, base_dir, personal=None):
             raise CodingError(f"token_file {source} is not a regular file")
         if mode & 0o077:
             raise CodingError("token_file must not be readable by group or other (chmod 600)")
-        if p.get("token_env") and p["token_env"] not in token_values(source):
-            raise CodingError(f"token_file {source} has no {p['token_env']}= line")
+        if p.get("token_env"):
+            value = token_values(source).get(p["token_env"])
+            if value is None:
+                raise CodingError(f"token_file {source} has no {p['token_env']}= line")
+            if not value.strip():
+                raise CodingError(f"token_file {source} has an empty {p['token_env']}= value")
         p["token_file"] = str(source.resolve())
     harnesses.validate(p)
     if p.get("agent") == harnesses.CLAUDE:

@@ -100,8 +100,24 @@ that file, writes the one line into a private `0600` env-file, and passes the pa
 token is never in the runner's environment or in the container's argv, and it is redacted from captured
 output like every other credential.
 
-The agent runs with `--permission-mode bypassPermissions`, so it can run the repository's own tests and
-compare with the other harnesses rather than only editing files. That permission is bounded by the
+Wiring the token, once, on the host: the only credential is the `CLAUDE_CODE_OAUTH_TOKEN` that
+`claude setup-token` produces (`sk-ant-oat01-...`), which the operator's shell already exports. Write it
+to the profile's `token_file` as one line, owner-readable only:
+
+```sh
+( umask 077; grep '^CLAUDE_CODE_OAUTH_TOKEN=' ~/.bashrc > ~/.config/flywheel/claude.env )
+```
+
+Set no `ANTHROPIC_API_KEY` in that file or in the container, and never pass the seat bearer: the
+64-character file a seat adapter keeps (for example `~/claude-seat/token`) is that adapter's own HTTP
+bearer, not an Anthropic credential, and sending it to `api.anthropic.com` returns `401 invalid bearer
+token`. With the env-file above, `claude` inside the image authenticates exactly as it does on the host.
+
+The agent runs with `--permission-mode bypassPermissions`, so it can run tests and compare with the other
+harnesses rather than only editing files. What that means in this image: `python3`, `node`, `git` and
+`rg` are installed, so the Python and Node suites and repository tooling run; `cargo`, `rustc` and `make`
+are not, so the Rust core's tests cannot run here and a run cannot check that half of the repository.
+Add the toolchain to `runner/images/claude/Dockerfile` if that changes. The permission is bounded by the
 container, which is unchanged for every harness: an unprivileged user, a read-only root filesystem, all
 capabilities dropped, no new privileges, and no host mounts beyond the run's own workspace and inputs.
 
