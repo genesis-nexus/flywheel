@@ -294,6 +294,12 @@ class AdapterTests(unittest.TestCase):
 
     def test_the_spec_carries_a_named_effort_and_stays_quiet_without_one(self):
         for name in harnesses.NAMES:
+            if name == harnesses.CLAUDE:
+                # Effort is applied by rewriting shim requests, which Claude Code never makes, so the
+                # profile refuses the field instead of recording one it cannot apply.
+                with self.assertRaisesRegex(CodingError, "reasoning_effort"):
+                    self.profile(name, reasoning_effort="medium")
+                continue
             entry, args = harnesses.command(self.profile(name, reasoning_effort="medium"))
             self.assertEqual(json.loads(args[-1])["reasoning_effort"], "medium", name)
             entry, args = harnesses.command(self.profile(name))
@@ -303,12 +309,14 @@ class AdapterTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
         for name in harnesses.NAMES:
-            if name == harnesses.CLAUDE:
-                # A subscription profile frames a model provider; the Claude harness authenticates with
-                # its own plan token, so that combination is refused rather than silently framed.
-                continue
             raw = {k: v for k, v in base_profile(root).items() if k not in ("network", "base_url")}
             raw.update(agent=name, subscription={"provider": "chatgpt", "owner": "me"})
+            if name == harnesses.CLAUDE:
+                # A subscription profile frames a model provider; the Claude harness authenticates with
+                # its own plan token, so the combination is refused rather than silently framed.
+                with self.assertRaisesRegex(CodingError, "own plan token"):
+                    validate_profile(raw, root)
+                continue
             p = validate_profile(raw, root)
             entry, args = harnesses.command(p)
             self.assertEqual(args[-2], "subscription", name)
@@ -1281,6 +1289,22 @@ class ClaudeHarnessTests(unittest.TestCase):
         self.assertIn("--permission-mode", spec["argv"])
         self.assertEqual(spec["stdin"], "task")
         self.assertIs(spec["meter"], False)  # it reaches its provider directly, so there is no shim meter
+
+    def test_a_claude_profile_needs_a_network_that_can_reach_its_provider(self):
+        with self.assertRaisesRegex(CodingError, "container network"):
+            validate_profile({**base_profile(self.root()), "agent": "claude", "network": "none",
+                              "token_env": "CLAUDE_CODE_OAUTH_TOKEN"}, self.root())
+
+    def test_effort_is_refused_because_the_shim_never_sees_the_request(self):
+        with self.assertRaisesRegex(CodingError, "reasoning_effort"):
+            validate_profile({**base_profile(self.root()), "agent": "claude", "reasoning_effort": "high",
+                              "token_env": "CLAUDE_CODE_OAUTH_TOKEN"}, self.root())
+
+    def test_the_model_reaches_the_argv(self):
+        from runner import harnesses
+        spec = harnesses.ADAPTERS["claude"](self.profile(self.root(), model="claude-sonnet-4-5"))
+        self.assertEqual(spec["argv"][spec["argv"].index("--model") + 1], "{model}")
+        self.assertEqual(harnesses.guest_mode(self.profile(self.root())), "native")
 
     def test_a_claude_profile_must_name_the_token_variable(self):
         with self.assertRaisesRegex(CodingError, "token_env"):

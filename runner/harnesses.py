@@ -149,13 +149,17 @@ def _claude(profile):
     """Claude Code on the operator's own Claude plan.
 
     It reaches its provider directly instead of through the loopback shim, so it reports no token
-    meter rather than a meter of zeros. Auth is the plan token in the environment variable the
+    meter rather than a meter of zeros, `guest_mode` calls it native, and the profile has to name a
+    network that can reach Anthropic. Auth is the plan token in the environment variable the
     profile names in `token_env`; the runner forwards that variable by name only, so the value never
     reaches the image, the run record or the telemetry log. `acceptEdits` lets it change the
     checkout without a prompt; a task that needs shell commands would need a wider mode, which is
-    the operator's decision, not this adapter's.
+    the operator's decision, not this adapter's. `--model` carries the profile's model, so the run
+    record names the model the harness was actually asked to use; `reasoning_effort` is refused in
+    `validate` because it is applied by rewriting shim requests, which this harness never makes.
     """
-    return dict(argv=["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits"],
+    return dict(argv=["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
+                      "--model", "{model}"],
                 stdin="task", meter=False)
 
 
@@ -203,9 +207,14 @@ def native_copilot(profile):
     return settings if settings["provider"] == COPILOT_PROVIDER else None
 
 
+def native_claude(profile):
+    """True when the harness is Claude Code, which calls its own provider and never uses the shim."""
+    return profile.get("agent", DEFAULT_AGENT) == CLAUDE
+
+
 def guest_mode(profile):
     """How the harness reaches the model: the desktop transport, a direct endpoint, or its own provider."""
-    if native_copilot(profile):
+    if native_copilot(profile) or native_claude(profile):
         return "native"
     return "subscription" if "subscription" in profile else "direct"
 
@@ -227,6 +236,15 @@ def validate(profile):
         raise CodingError("driver must be native or acp")
     if profile["driver"] == "acp" and profile["agent"] not in ACP_COMMANDS:
         raise CodingError("No ACP command is known for " + profile["agent"] + ". ACP harnesses: " + ", ".join(ACP_COMMANDS))
+    if profile["agent"] == CLAUDE:
+        # Claude Code calls api.anthropic.com itself, so a profile with no egress validates and then
+        # fails inside the container as a generic agent failure. Refuse it here instead.
+        if "subscription" in profile:
+            raise CodingError("Claude Code authenticates with its own plan token (token_env), not a desktop subscription")
+        if profile.get("network") in (None, "none"):
+            raise CodingError("Claude Code calls its own provider, so it needs a container network that can reach it")
+        if profile.get("reasoning_effort"):
+            raise CodingError("reasoning_effort is applied by the loopback shim, which Claude Code never calls; leave it unset")
     _validate_opencode(profile, CodingError)
     timeout = profile.setdefault("harness_timeout_seconds", DEFAULT_TIMEOUT)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not 30 <= timeout <= STAGE_SECONDS - 15:
