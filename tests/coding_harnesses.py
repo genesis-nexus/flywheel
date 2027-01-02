@@ -269,10 +269,20 @@ class AdapterTests(unittest.TestCase):
     def profile(self, agent, **extra):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
-        return validate_profile(base_profile(root, **{**extra}) | {"agent": agent}, root)
+        fields = base_profile(root, **{**extra})
+        if agent == harnesses.CLAUDE:
+            fields.setdefault("token_env", "CLAUDE_CODE_OAUTH_TOKEN")
+        return validate_profile(fields | {"agent": agent}, root)
 
     def test_every_harness_has_a_loopback_only_chat_completions_adapter(self):
         for name in harnesses.NAMES:
+            if name == harnesses.CLAUDE:
+                # Claude Code calls Anthropic itself on the owner's plan, so it is not framed by the
+                # loopback shim and its spec carries no {base_url}. It reports no meter for the same reason.
+                spec = json.loads(harnesses.command(self.profile(name, metered=True))[1][-1])
+                self.assertNotIn("{base_url}", json.dumps(spec), name)
+                self.assertFalse(spec["meter"], name)
+                continue
             p = self.profile(name, metered=True)
             entry, args = harnesses.command(p)
             spec = json.loads(args[-1])
@@ -293,6 +303,10 @@ class AdapterTests(unittest.TestCase):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
         for name in harnesses.NAMES:
+            if name == harnesses.CLAUDE:
+                # A subscription profile frames a model provider; the Claude harness authenticates with
+                # its own plan token, so that combination is refused rather than silently framed.
+                continue
             raw = {k: v for k, v in base_profile(root).items() if k not in ("network", "base_url")}
             raw.update(agent=name, subscription={"provider": "chatgpt", "owner": "me"})
             p = validate_profile(raw, root)
@@ -315,7 +329,10 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(validate_profile({**base, "reasoning_effort": good}, root)["reasoning_effort"], good)
         self.assertNotIn("reasoning_effort", validate_profile(base, root))
         for name in harnesses.NAMES:
-            self.assertEqual(validate_profile({**base, "agent": name}, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
+            fields = {**base, "agent": name}
+            if name == harnesses.CLAUDE:
+                fields["token_env"] = "CLAUDE_CODE_OAUTH_TOKEN"
+            self.assertEqual(validate_profile(fields, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
 
     def test_reported_usage_and_outcomes(self):
         tail = '{"type":"session"}\n{"type":"result","status":"ok","usage":{"input":5,"output":2,"cost_usd":0.01}}'
