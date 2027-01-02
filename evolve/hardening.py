@@ -149,6 +149,8 @@ def _mutant(path, source, edit, allowed_lines, method):
     if before[:len(before) - len(before.lstrip())] != after[:len(after) - len(after.lstrip())]:
         raise ValueError("do not move a mutation out of its block")
     changed = _replace(source, line, after)
+    if changed == source:
+        raise ValueError("mutation does not change the source")
     tree = ast.parse(changed)
     if method == "model":
         # Do not let a replacement introduce new imports, execution hooks,
@@ -171,8 +173,15 @@ def _mutant(path, source, edit, allowed_lines, method):
 # This driver runs in the pinned image, not on the host. Repeats use new Python
 # processes. An infrastructure error or a collection failure is never a kill.
 _TEST = """
-import importlib.util, json, sys, time, unittest
+import importlib.util, json, os, sys, time, unittest
 start = time.monotonic()
+# A test file in tests/ often imports a sibling module from tests/. The repository root is the
+# working directory, so without this every such file errors and is counted invalid.
+here = os.path.dirname(os.path.abspath(sys.argv[1]))
+if here not in sys.path:
+    # Appended, not prepended: a sibling import works, and a file in tests/ cannot shadow the
+    # standard library or the module under test.
+    sys.path.append(here)
 spec = importlib.util.spec_from_file_location("flywheel_target_tests", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
@@ -221,6 +230,7 @@ print(json.dumps(rows))
 
 
 def _repeat(ctx, root, count, timeout, *argv):
+    """The rows the runner printed, and why there are none when there are none."""
     ctx.checkpoint()
     try:
         result = ctx.execute(root, ["python3", "-B", "-c", _REPEAT, str(count), *argv],
@@ -228,10 +238,13 @@ def _repeat(ctx, root, count, timeout, *argv):
         if result.returncode == 0:
             rows = json.loads(result.stdout)
             if isinstance(rows, list) and len(rows) == count:
-                return rows
-    except (subprocess.TimeoutExpired, json.JSONDecodeError):
-        pass
-    return []
+                return rows, ""
+            return [], "the runner printed an unexpected result"
+        return [], f"the runner exited {result.returncode}"
+    except subprocess.TimeoutExpired:
+        return [], "the runner timed out"
+    except json.JSONDecodeError:
+        return [], "the runner printed unreadable output"
 
 
 def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
@@ -245,9 +258,9 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
         raise ValueError("behavioural probes exceed the command size limit")
     path = config["module"]
     target = root / path
-    baseline = _repeat(ctx, root, 2, timeout, probe)
+    baseline, note = _repeat(ctx, root, 2, timeout, probe)
     if not baseline or baseline[0] != baseline[1]:
-        raise ValueError("behavioural probes failed or are nondeterministic")
+        raise ValueError(f"behavioural probes failed or are nondeterministic: {note or 'they disagree'}")
     observed = [baseline[0]]
     seen = {sha256(ast.dump(ast.parse(source)).encode()).hexdigest()}
     requested = _bounded_int(config.get("mutant_count", 50), "mutant_count", 500)
@@ -288,39 +301,73 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
             seen.add(mutation["id"])
             attempts += 1
             target.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
-            rows = _repeat(ctx, root, 2, timeout, probe)
+            rows, _ = _repeat(ctx, root, 2, timeout, probe)
             if not rows or rows[0] != rows[1] or rows[0] in observed:
                 continue
             observed.append(rows[0])
             corpus.append(dict(mutation, split=split))
             count -= 1
         target.write_text(source, encoding="utf-8")
-    # A small module may exhaust all AST edits before filling the requested
-    # half. Reserve a fresh random subset before any search scores are read.
-    if method == "ast" and len(corpus) >= 2 and len(corpus) < requested:
+    # The incumbent suite defines the corpus. A mutant it already kills says nothing about an
+    # added test, and a corpus full of them sits at a ceiling: every arm scores the same and the
+    # gain is always zero. Drop the killed and the invalid, and split what survives.
+    survivors, rejected = [], []
+    for mutation in corpus:
+        target.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
+        status, _, reason = _outcome(ctx, root, config["program"], 3, timeout, mutant=True)
+        if status == "clean":
+            survivors.append(mutation)
+        else:
+            reason = "the incumbent suite already kills it" if status == "killed" else reason
+            rejected.append(dict(mutation, status=status, reason=reason))
+    target.write_text(source, encoding="utf-8")
+    corpus = survivors
+    if method == "ast":
+        # The AST corpus is one pool of edits, so it needs a split. A model corpus already
+        # carries the split it was asked for: control flow for train, constants for held out.
         random.Random(f"reserve/{seed}").shuffle(corpus)
         for index, mutation in enumerate(corpus):
             mutation["split"] = "train" if index % 2 == 0 else "heldout"
+    # Written before the corpus check below, so a run that stops for too few survivors still
+    # says which mutants were dropped and why.
+    (ctx.output / "rejected.json").write_text(json.dumps(rejected, indent=2) + "\n", encoding="utf-8")
     if {m["split"] for m in corpus} != {"train", "heldout"}:
-        raise ValueError("need at least two distinguishable mutants. Add probes or choose more functions")
+        raise ValueError("need at least two distinguishable mutants that survive the incumbent suite. "
+                         "Add probes or choose more functions")
     (ctx.output / "mutants.json").write_text(json.dumps(corpus, indent=2) + "\n", encoding="utf-8")
-    return corpus, attempts
+    return corpus, attempts, rejected
 
 
-def _outcome(ctx, root, program, count, timeout):
-    rows = _repeat(ctx, root, count, timeout, _TEST, program)
-    if not rows or any(
-        not isinstance(r, dict) or type(r.get("runtime")) not in (int, float)
-        or not 0 <= r["runtime"] <= timeout
-        or any(type(r.get(k)) is not int or r[k] < 0 for k in ("count", "skipped", "errors", "failures"))
-        or r["errors"] or r["skipped"] >= r["count"]
-        for r in rows
-    ):
-        return "invalid", None
-    times = [r["runtime"] for r in rows]
-    if not any(r["failures"] for r in rows):
-        return "clean", median(times)
-    return ("killed" if sum(bool(r["failures"]) for r in rows) > count // 2 else "survived"), median(times)
+def _outcome(ctx, root, program, count, timeout, *, mutant=False):
+    """The suite's verdict on one tree, with the reason when it could not run at all.
+
+    `mutant` says the tree carries a mutation and the same suite already ran clean on the
+    source, so an exception raised inside it was caused by the mutation: that is a detection,
+    not an invalid result. A run that never finishes stays invalid either way, because it
+    cannot be told apart from an infrastructure failure, and says so.
+    """
+    rows, note = _repeat(ctx, root, count, timeout, _TEST, program)
+    if not rows:
+        return "invalid", None, f"{note} on this tree; dropped rather than counted"
+    for row in rows:
+        if not isinstance(row, dict):
+            return "invalid", None, "the suite printed no result"
+        if type(row.get("runtime")) not in (int, float) or not 0 <= row["runtime"] <= timeout:
+            return "invalid", None, "the suite reported an impossible runtime"
+        if any(type(row.get(k)) is not int or row[k] < 0 for k in ("count", "skipped", "errors", "failures")):
+            return "invalid", None, "the suite reported an impossible count"
+        if row["errors"] and not mutant:
+            return "invalid", None, "the suite raised instead of asserting"
+        if row["skipped"] >= row["count"]:
+            return "invalid", None, "every test was skipped"
+    times = [row["runtime"] for row in rows]
+    # A raise is the suite detecting the mutant, but only when most runs agree: one crash out
+    # of three says nothing about the mutant.
+    if sum(bool(row["failures"] or row["errors"]) for row in rows) > count // 2:
+        return "killed", median(times), ""
+    if not any(row["failures"] or row["errors"] for row in rows):
+        return "clean", median(times), ""
+    return "survived", median(times), "the suite failed in some runs and not others"
 
 
 def _score(ctx, root, config, corpus, source, timeout):
@@ -329,7 +376,7 @@ def _score(ctx, root, config, corpus, source, timeout):
     try:
         for mutation in corpus:
             module.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
-            status, _ = _outcome(ctx, root, config["program"], 3, timeout)
+            status, _, _ = _outcome(ctx, root, config["program"], 3, timeout, mutant=True)
             observations[mutation["id"]] = status
             if status == "killed":
                 kills.append(mutation["id"])
@@ -395,7 +442,7 @@ def run(config: dict, ctx) -> dict:
         shutil.copytree(ctx.root, root, symlinks=True)
         if _outcome(ctx, root, program, 5, timeout)[0] != "clean":
             raise ValueError("original test suite failed its five-run clean gate")
-        corpus, attempted = _corpus(config, ctx, root, source, module, allowed, lines, timeout)
+        corpus, attempted, rejected = _corpus(config, ctx, root, source, module, allowed, lines, timeout)
         train, heldout = ([m for m in corpus if m["split"] == split] for split in ("train", "heldout"))
         initial, observations = _score(ctx, root, config, train, source, timeout)
         parent, best_kills, runtime = seed, initial, float("inf")
@@ -432,7 +479,7 @@ def run(config: dict, ctx) -> dict:
                 row["error"] = str(error)
             else:
                 (root / program).write_text(candidate, encoding="utf-8")
-                gate, seconds = _outcome(ctx, root, program, 5, timeout)
+                gate, seconds, _ = _outcome(ctx, root, program, 5, timeout)
                 if gate != "clean":
                     row["error"] = "failed clean gate"
                 else:
@@ -458,12 +505,17 @@ def run(config: dict, ctx) -> dict:
             if r["outcomes"][0] == "clean" and (r["outcomes"][1] != "clean"
                 or (r["outcomes"][2] == "killed" and r["outcomes"][3] != "killed"))
         ]
+        # The original suite kills none of the survivors by construction, so comparing against
+        # it says nothing. Coverage that can be lost is what the blind proposal already caught.
         passed = bool(found and not broken_history and delta >= 0.10
-                      and set(scores["original"]) <= set(scores["leader"]))
+                      and set(scores["one_shot"]) <= set(scores["leader"]))
         return {
             "passed": passed, "winner": parent if passed else None,
             "metrics": {
-                "attempted_mutants": attempted, "train_count": len(train), "heldout_count": len(heldout),
+                "attempted_mutants": attempted, "rejected_mutants": len(rejected),
+                "rejected_reasons": sorted({r["reason"] for r in rejected if r["reason"]}),
+                "corpus": "survivors of the incumbent suite",
+                "train_count": len(train), "heldout_count": len(heldout),
                 "original_train_kills": initial, "leader_train_kills": best_kills, "heldout_kills": scores,
                 "heldout_outcomes": outcomes, "heldout_gain": delta, "new_regressions": found,
                 "regressions": checked,
