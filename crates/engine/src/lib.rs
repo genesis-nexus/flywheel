@@ -143,6 +143,9 @@ pub struct Artifact {
     pub verification_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tests_passed: Option<bool>,
+    /// A patch-only run never ran the project tests; this records that its check passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub patch_verified: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repository: Option<String>,
     pub label: String,
@@ -518,7 +521,10 @@ impl Run {
                 );
                 self.spent_cents += out.cost_cents;
                 self.lease = None;
-                let checks_failed = out.artifact.tests_passed == Some(false);
+                // A patch-only run reports tests_passed false because the tests never ran, so
+                // its own check is what decides whether it failed.
+                let checks_failed = out.artifact.tests_passed == Some(false)
+                    && out.artifact.patch_verified != Some(true);
                 self.artifacts.push(Evidence {
                     attempt: self.attempt,
                     step: self.cursor,

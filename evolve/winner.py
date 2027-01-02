@@ -126,7 +126,7 @@ def _verify(tree, profile, inputs):
     name = f"flywheel-winner-{uuid4().hex}"
     command = [engine, "run", "--rm", "--name", name, "--network", "none", "--read-only",
                "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128",
-               "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+               "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,exec,size=512m,mode=1777",
                "--user", "65532:65532", "--env", "HOME=/tmp", "--log-driver=none",
                "--pull=never", "--volume", f"{inputs}:/inputs:ro", "--entrypoint", "sh",
                image, *args]

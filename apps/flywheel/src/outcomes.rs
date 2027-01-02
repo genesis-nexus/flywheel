@@ -172,6 +172,7 @@ mod tests {
             artifact: Artifact {
                 verification_id: None,
                 tests_passed: None,
+                patch_verified: None,
                 repository: None,
                 label: "PR".into(),
                 body: "Evidence".into(),

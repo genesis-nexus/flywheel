@@ -59,9 +59,11 @@ class DraftBody(unittest.TestCase):
 
     def test_absent_metrics_and_issue_are_omitted(self):
         body = draft_pr_body(dict(self.record, issue=None, wall_seconds=None, usage={},
-                                  verification="patch", tests_passed=False))
+                                  verification="patch", tests_passed=True))
         self.assertTrue(body.startswith("## What changed"))
-        self.assertIn("`tests_passed`: `false`", body)
+        # A patch-only pass must not read as a test pass.
+        self.assertIn("`tests_passed`: `not run`", body)
+        self.assertNotIn("`true`", body)
         self.assertIn("Check: Independent patch check", body)
         self.assertNotIn("acceptance", body)
         self.assertNotIn("Wall seconds", body)
@@ -233,6 +235,21 @@ class PhaseTwo(unittest.TestCase):
         with self.assertRaises(sessions.Conflict):
             self.publish()
         self.assertEqual(self.remote.branch_writes,0)
+
+    def test_a_patch_only_candidate_cannot_publish_as_tested(self):
+        self.prepare()
+        artifact = self.run["artifacts"][0]["artifact"]
+        # A patch-only run: the patch applied, the project tests never ran.
+        artifact["tests_passed"] = False
+        self.write()
+        with self.assertRaises(sessions.Conflict):
+            self.publish()
+        self.assertEqual(self.remote.branch_writes, 0)
+        # With the patch check recorded it may publish, still not as a tested run.
+        artifact["patch_verified"] = True
+        self.write()
+        self.publish()
+        self.assertEqual(self.remote.branch_writes, 1)
 
     def test_remote_base_move_blocks_first_write(self):
         self.prepare();self.remote.move_base=True

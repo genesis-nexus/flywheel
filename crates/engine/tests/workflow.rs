@@ -46,6 +46,7 @@ fn receipt(body: &str) -> Receipt {
         artifact: Artifact {
             verification_id: None,
             tests_passed: None,
+            patch_verified: None,
             repository: None,
             label: "Draft".into(),
             body: body.into(),

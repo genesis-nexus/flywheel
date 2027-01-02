@@ -42,7 +42,7 @@ Self-build publishes draft PRs only. A human reviews the draft in GitHub and dec
 
 ## Run the repository's tests in the verifier
 
-With `"verification": "patch"` the verifier only checks that the patch applies cleanly and has no whitespace errors or conflict markers. A patch that breaks the tests still passes. To run the repository's tests, build the self-build verifier image and point the self-build coding profile at it:
+With `"verification": "patch"` the verifier only checks that the patch applies cleanly and has no whitespace errors or conflict markers. A patch that breaks the tests still passes, so the run evidence says “Project tests were not run” and the draft PR body shows `tests_passed` as `not run`. To run the repository's tests, build the self-build verifier image and point the self-build coding profile at it:
 
 ```sh
 docker build -f runner/images/self-build-verifier.Dockerfile -t flywheel-self-build-verifier:<revision> .
@@ -58,11 +58,26 @@ Build it from the repository root at the revision whose tests you want to pin. U
 
 - `verification`: `custom` runs `check` instead of the built-in patch check. If you leave it out, the profile uses `custom`.
 - `verifier_image`: the image the runner uses to reconstruct the candidate (the base revision plus the submitted patch) and check it. It needs `git`.
-- `check`: an executable path under `/opt/` in `verifier_image`. The runner starts it with no arguments, with the reconstructed candidate as the current directory. Exit 0 means the tests passed. The first 2000 bytes of its output appear as **Independent check** in the run evidence and the PR body.
+- `check`: an executable path under `/opt/` in `verifier_image`. The runner starts it with no arguments, with the reconstructed candidate as the current directory. `/tmp` is the only writable path, up to 512 MB, and programs built there can run. The check has no network, 1 GB of memory, 2 CPUs and 180 seconds. Exit 0 means the tests passed. The first 2000 bytes of its output appear as **Independent check** in the run evidence and the PR body.
 
-The image contains a pinned copy of `tests/` under `/opt/checks/tests/` and the check script, both taken from the revision you built. The check copies the candidate tree into a temporary directory and replaces its `tests/` with the pinned copy. It then runs a fixed set of unit test files there with `python3`. Those tests import the candidate's source, but a candidate can't change or skip them. The fixed set needs no network, Rust hub, built Flywheel binary, container engine or browser. `SUITE` in [`runner/images/self-build-check.py`](../runner/images/self-build-check.py) lists the files. The check also runs `docs_refs` and `scope_diff` (pinned copies under `/opt/checks/checks/`) on the candidate patch and the brief; a failure in either fails the check. The output starts with a one-line result, then the names of any failing test cases, then each test file with its status, then a short failure detail.
+The image contains a pinned copy of `tests/` under `/opt/checks/tests/` and the check script, both taken from the revision you built. The check copies the candidate tree into a temporary directory and replaces its `tests/` with the pinned copy. It then runs a fixed set of unit test files there with `python3`. Those tests import the candidate's source, but a candidate can't change or skip them. The fixed set needs no network, Rust hub, built Flywheel binary, container engine or browser. `SUITE` in [`runner/images/self-build-check.py`](../runner/images/self-build-check.py) lists the files.
+
+The pinned copy can't prove new behavior, so test files the patch adds, and `SUITE` files it changes, run a second time from the candidate's own `tests/`. They appear on a separate **New tests** line and must pass too. A new file that runs no tests fails the check. A changed test file outside `SUITE` is listed as `not run here`, because it needs more than this image has.
+
+The check doesn't compile Rust or run browser tests. Those run only in CI, so see [Require CI before a merge](#require-ci-before-a-merge).
+
+The check also runs `docs_refs` and `scope_diff` (pinned copies under `/opt/checks/checks/`) on the candidate patch and the brief; a failure in either fails the check. The output starts with a one-line result, then the names of any failing test cases, then each test file with its status, then a short failure detail.
 
 Rebuild the image when the tests change, and keep the tag tied to the revision so the run evidence shows which tests were pinned.
+
+## Require CI before a merge
+
+Flywheel opens draft PRs and never merges them. If something else merges for you, such as an orchestrating agent or GitHub auto-merge, make GitHub enforce CI, so that a merge can't happen on a review alone:
+
+1. In the repository on GitHub, open **Settings → Rules → Rulesets** and create a branch ruleset for the publisher's `base_branch`.
+2. Turn on **Require a pull request before merging** and **Require status checks to pass**.
+3. Add the checks from [`check.yml`](../.github/workflows/check.yml): the three `workspace` checks, one for each operating system, and `workflow-memory`.
+4. Leave the bypass list empty. An agent that uses an administrator's account can otherwise skip the rule.
 
 ## Run self-build against a release branch
 

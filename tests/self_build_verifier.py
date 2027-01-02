@@ -85,7 +85,7 @@ class SelfBuildCheck(unittest.TestCase):
         (tree / "pkg").mkdir(parents=True)
         (tree / "pkg/__init__.py").write_text("")
         (tree / "pkg/value.py").write_text(f"VALUE = {value}\n")
-        # A candidate's own tests are never run: the pinned copy replaces them.
+        # A candidate's copy of a pinned test never stands in for the pinned one.
         (tree / "tests").mkdir()
         (tree / "tests/good_check.py").write_text("import sys\nprint('candidate test ran')\nsys.exit(0)\n")
         return tree
@@ -170,6 +170,44 @@ class SelfBuildCheck(unittest.TestCase):
         self.assertEqual(rc, 1, out)
         self.assertIn("docs_refs: docs/a.md: link text #5 does not match URL #6", out)
         self.assertIn("scope_diff ok", out)
+
+    def add_test(self, name, text, new=True):
+        (self.candidate / "tests" / name).write_text(text)
+        head = f"diff --git a/tests/{name} b/tests/{name}\n"
+        self.set_inputs(head + ("new file mode 100644\n--- /dev/null\n" if new else f"--- a/tests/{name}\n")
+                        + f"+++ b/tests/{name}\n@@ -0,0 +1 @@\n+x\n", BRIEF.replace("docs/a.md", f"tests/{name}"))
+
+    def test_new_tests_run_and_are_reported_apart_from_the_pinned_ones(self):
+        self.add_test("fresh_check.py", GOOD)
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out.startswith("Self-build check passed: 1 of 1 test files passed, 2 tests\n"), out)
+        self.assertIn("Ran: good_check.py ok (2)\nNew tests: fresh_check.py ok (2)\n", out)
+        self.assertNotIn("candidate test ran", out)
+
+    def test_a_failing_new_test_fails_the_check_by_name(self):
+        self.add_test("fresh_check.py", BROKEN)
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("Self-build check FAILED: 1 of 1 test files passed", out)
+        self.assertIn("new tests: fresh_check.py: Broken.test_first_deliberately_broken", out.splitlines()[1])
+        self.assertIn("New tests: fresh_check.py FAILED (3)", out)
+        self.assertLessEqual(len(out.encode()), 2000)
+
+    def test_a_new_file_that_runs_no_tests_does_not_pass(self):
+        self.add_test("fresh_check.py", "print('all good')\n")
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("fresh_check.py (ran no tests)", out)
+
+    def test_a_weakened_pinned_test_cannot_hide_the_pinned_failure(self):
+        (self.candidate / "pkg/value.py").write_text("VALUE = 7\n")
+        self.add_test("good_check.py", GOOD.replace("VALUE, 2", "VALUE, 7"), new=False)
+        rc, out = self.check("good_check.py")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("good_check.py: Good.test_value", out)
+        # good_check.py is not in SUITE here, so the changed copy is named rather than run.
+        self.assertIn("New tests: good_check.py not run here", out)
 
     def test_missing_patch_is_an_error(self):
         (self.inputs / "candidate.patch").unlink()

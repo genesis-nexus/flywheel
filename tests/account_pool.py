@@ -360,7 +360,7 @@ class Production(unittest.TestCase):
     def test_a_success_between_errors_resets_the_count(self):
         self.transport_many("a1", [502, 502, 200, 502, 502])
         self.assertEqual(account_pool.for_profile(self.profile).get("a1")["until"], 0)
-        self.transport_many("a2", [500, 502, 200, 503, 500, 502])  # the count is per run, so a1's errors do not carry over
+        self.transport_many("a2", [500, 502, 200, 504, 500, 502])  # the count is per run, so a1's errors do not carry over
         self.assertEqual(account_pool.for_profile(self.profile).get("a2")["reason"], "repeated 502")
 
     def test_the_subscription_event_names_the_account(self):
@@ -454,7 +454,7 @@ class Production(unittest.TestCase):
                 hermes_coding.coding_artifact(self.profile, dict(lease_id="l1"))
             self.assertEqual(seen, ["a1", "a2", "a3"])
             with self.assertRaisesRegex(CodingError, "No ChatGPT account is available.*resting"):
-                hermes_coding.coding_artifact(dict(self.profile, subscription=dict(SUB, max_wait_minutes=1)), dict(lease_id="l2"))
+                hermes_coding.coding_artifact(dict(self.profile, subscription=dict(SUB, max_wait_minutes=0.05)), dict(lease_id="l2"))
         self.assertEqual(seen, ["a1", "a2", "a3"])  # the second run never started a worker
 
     def envelope(self, **fields):

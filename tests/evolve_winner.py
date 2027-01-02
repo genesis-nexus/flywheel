@@ -76,7 +76,7 @@ class WinnerTests(unittest.TestCase):
         volume = command.index("--volume")
         self.assertEqual(command[5:volume], [
             "--network", "none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "--pids-limit=128", "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,size=512m,mode=1777",
+            "--pids-limit=128", "--memory=1g", "--cpus=2", "--tmpfs", "/tmp:rw,exec,size=512m,mode=1777",
             "--user", "65532:65532", "--env", "HOME=/tmp", "--log-driver=none", "--pull=never",
         ])
         mount, *args = command[volume + 1:]
