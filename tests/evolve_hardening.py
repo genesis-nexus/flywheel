@@ -278,6 +278,32 @@ class HardeningTests(unittest.TestCase):
                          [("survived", "the suite failed in some runs and not others")])
         self.assertIn("the suite failed in some runs and not others", result["metrics"]["rejected_reasons"])
 
+    def test_a_raise_counts_only_when_most_runs_agree(self):
+        def rows(source, count):
+            raised = "return 11" in source
+            bad = dict(count=1, runtime=.01, skipped=0, errors=1, failures=0)
+            clean = dict(count=1, runtime=.01, skipped=0, errors=0, failures=0)
+            if not raised:
+                return [clean] * count
+            # Two of three raise: a detection. One of three is flakiness, not a detection.
+            return [bad, bad, clean] if count == 3 else [bad] * count
+
+        result, rejected = self.mutant_run(rows)
+        self.assertEqual([(r["status"], r["reason"]) for r in rejected],
+                         [("killed", "the incumbent suite already kills it")])
+
+        def one_of_three(source, count):
+            raised = "return 11" in source
+            bad = dict(count=1, runtime=.01, skipped=0, errors=1, failures=0)
+            clean = dict(count=1, runtime=.01, skipped=0, errors=0, failures=0)
+            if not raised:
+                return [clean] * count
+            return [bad, clean, clean] if count == 3 else [clean] * count
+
+        result, rejected = self.mutant_run(one_of_three)
+        self.assertEqual([(r["status"], r["reason"]) for r in rejected],
+                         [("survived", "the suite failed in some runs and not others")])
+
     def test_a_tree_whose_runner_fails_says_which_failure_it_was(self):
         def rows(source, count):
             return None if "return 11" in source else [

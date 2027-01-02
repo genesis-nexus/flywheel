@@ -328,11 +328,13 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
         random.Random(f"reserve/{seed}").shuffle(corpus)
         for index, mutation in enumerate(corpus):
             mutation["split"] = "train" if index % 2 == 0 else "heldout"
+    # Written before the corpus check below, so a run that stops for too few survivors still
+    # says which mutants were dropped and why.
+    (ctx.output / "rejected.json").write_text(json.dumps(rejected, indent=2) + "\n", encoding="utf-8")
     if {m["split"] for m in corpus} != {"train", "heldout"}:
         raise ValueError("need at least two distinguishable mutants that survive the incumbent suite. "
                          "Add probes or choose more functions")
     (ctx.output / "mutants.json").write_text(json.dumps(corpus, indent=2) + "\n", encoding="utf-8")
-    (ctx.output / "rejected.json").write_text(json.dumps(rejected, indent=2) + "\n", encoding="utf-8")
     return corpus, attempts, rejected
 
 
