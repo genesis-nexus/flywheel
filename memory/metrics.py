@@ -96,7 +96,7 @@ def update(owner,backend,operation,started,values,*,requested=None,index=None):
         # increment must not be invisible either: silence is how a lost write looked like a pass.
         # Only a contended journal is worth a warning. A collector that is absent or unopenable is
         # an ordinary state, and it raises here too, so it stays at debug or every retrieval warns.
-        if getattr(exc,"sqlite_errorcode",0)&0xFF in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+        if getattr(exc,"sqlite_errorcode",0)&0xFF in (getattr(sqlite3,"SQLITE_BUSY",5),getattr(sqlite3,"SQLITE_LOCKED",6)):
             logging.warning("Context metrics write dropped (%s)",type(exc).__name__)
         else:
             logging.debug("Context metrics write unavailable",exc_info=False)
