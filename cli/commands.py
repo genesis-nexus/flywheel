@@ -2,16 +2,70 @@
 from __future__ import annotations
 
 from contextlib import closing
+import getpass
+import os
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
+import sys
 
 from .context import CommandError, ROOT, read_json, run_script, state, version as installed_version
+
+MODELS = ("chatgpt", "copilot", "endpoint")
+ENGINES = ("docker", "podman")
 
 
 def setup(args):
     """Connect a repository, model, publisher and work source, then start the console."""
-    return run_script("setup.py", args.rest)
+    argv, env = args.rest, None
+    if not argv and (ROOT / "scripts" / "setup.py").is_file():
+        argv, token = ask_setup()
+        # A command line is visible in the process list for as long as setup runs, so the
+        # token goes over in the environment instead.
+        if token:
+            env = dict(os.environ, GITHUB_TOKEN=token)
+    return run_script("setup.py", argv, env=env)
+
+
+def ask_setup():
+    """Ask for what a first run needs: setup.py options, plus the token to pass by environment."""
+    print("No options given, so setup will ask for what a first run needs.")
+    argv = ["--repo", ask("Repository (owner/repository): ")]
+    token = ask_secret("GitHub token (empty uses GITHUB_TOKEN from the environment): ")
+    argv += ["--model", ask("Model connection [chatgpt/copilot/endpoint] (default chatgpt): ", "chatgpt", MODELS)]
+    if all(shutil.which(engine) for engine in ENGINES):
+        argv += ["--engine", ask("Container engine [docker/podman] (default docker): ", "docker", ENGINES)]
+    return argv, token
+
+
+def ask(prompt, default=None, choices=None):
+    """Read one answer from stdin; ask again until it is one of the choices."""
+    while True:
+        answer = read_line(prompt, input).strip() or default
+        if answer and (choices is None or answer in choices):
+            return answer
+        print(f"Answer one of: {', '.join(choices)}." if choices else "An answer is needed.")
+
+
+def ask_secret(prompt):
+    """Read a token without echoing it. getpass needs a terminal; piped input is never echoed anyway."""
+    if sys.stdin.isatty():
+        return read_line(prompt, getpass.getpass).strip()
+    print(prompt, end="", flush=True)
+    line = sys.stdin.readline()
+    print()
+    if not line:
+        raise CommandError("setup stopped: no answer was given.")
+    return line.strip()
+
+
+def read_line(prompt, reader):
+    try:
+        return reader(prompt)
+    except EOFError:
+        print()
+        raise CommandError("setup stopped: no answer was given.") from None
 
 
 def start(args):

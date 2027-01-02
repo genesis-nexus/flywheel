@@ -22,6 +22,11 @@ MODULES = ("__init__.py", "__main__.py", "main.py", "commands.py", "context.py",
 ECHO = """import json, sys
 print(json.dumps(sys.argv[1:]))
 """
+RECORD = """import json, os, pathlib, sys
+here = pathlib.Path(__file__)
+here.with_name("argv.json").write_text(json.dumps(sys.argv[1:]))
+here.with_name("env.json").write_text(json.dumps(os.environ.get("GITHUB_TOKEN")))
+"""
 ENGINE = """#!/bin/sh
 exit 0
 """
@@ -55,12 +60,17 @@ class CommandTests(unittest.TestCase):
         self.home.mkdir()
         self.state = self.install / ".flywheel"
 
-    def run_command(self, *arguments, path=None, cwd=None):
+    def run_command(self, *arguments, path=None, cwd=None, answers=None):
         environment = dict(os.environ, HOME=str(self.home), PYTHONPATH=str(self.install))
+        # The caller's own token must not leak into the install under test, or a test that
+        # asserts nothing was set would pass or fail on whatever this shell happens to hold.
+        for name in ("GITHUB_TOKEN", "GH_TOKEN"):
+            environment.pop(name, None)
         if path is not None:
             environment["PATH"] = str(path)
         return subprocess.run([sys.executable, "-m", "cli", *arguments], cwd=str(cwd or self.install),
-                              env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                              env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              input=answers)
 
     def configure(self, **overrides):
         self.state.mkdir(mode=0o700, exist_ok=True)
@@ -120,6 +130,42 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertEqual(json.loads(result.stdout), ["--repo", "owner/repository", "--check", "--model", "endpoint"])
 
+    def recorded_setup(self):
+        return json.loads((self.install / "scripts" / "argv.json").read_text(encoding="utf-8"))
+
+    def recorded_token(self):
+        return json.loads((self.install / "scripts" / "env.json").read_text(encoding="utf-8"))
+
+    def test_setup_without_options_asks_for_a_first_run(self):
+        write_executable(self.install / "scripts" / "setup.py", RECORD)
+        binaries = self.folder / "bin"
+        binaries.mkdir()
+        write_executable(binaries / "docker", ENGINE)
+        write_executable(binaries / "podman", ENGINE)
+        token = "ghp_notechoed0123456789"
+        result = self.run_command("setup", path=binaries,
+                                  answers=f"owner/repository\n{token}\nchatgpt\ndocker\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository",
+                                                 "--model", "chatgpt", "--engine", "docker"])
+        # The token is handed over in the environment, so it is in neither argv nor the process list.
+        self.assertNotIn(token, self.recorded_setup())
+        self.assertEqual(self.recorded_token(), token)
+        self.assertIn("Repository (owner/repository)", result.stdout)
+        self.assertIn("Container engine [docker/podman]", result.stdout)
+        self.assertNotIn(token, result.stdout)
+
+    def test_setup_questions_fall_back_to_defaults(self):
+        write_executable(self.install / "scripts" / "setup.py", RECORD)
+        binaries = self.folder / "bin"
+        binaries.mkdir()
+        write_executable(binaries / "docker", ENGINE)
+        result = self.run_command("setup", path=binaries, answers="owner/repository\n\n\n")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(self.recorded_setup(), ["--repo", "owner/repository", "--model", "chatgpt"])
+        self.assertIsNone(self.recorded_token())
+        self.assertNotIn("Container engine", result.stdout)
+
     def test_start_hands_every_option_to_the_launcher(self):
         write_executable(self.install / "scripts" / "dev.py", ECHO)
         result = self.run_command("start", "--local-port", "7501", "--runtime", "hermes")
@@ -130,6 +176,8 @@ class CommandTests(unittest.TestCase):
         result = self.run_command("setup")
         self.assertEqual(result.returncode, 1)
         self.assertIn("Extract the archive again", result.stdout)
+        # The questions are not asked when there is nothing to hand the answers to.
+        self.assertNotIn("Repository (owner/repository)", result.stdout)
 
     def test_status_describes_a_fresh_install(self):
         result = self.run_command("status", "--json", "--local-port", "7491", "--hub-port", "7492")

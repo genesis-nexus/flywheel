@@ -94,10 +94,10 @@ def port_free(port) -> bool:
     return True
 
 
-def run_script(script, argv):
+def run_script(script, argv, env=None):
     """Hand the rest of the command line to the script that already owns it."""
     path = ROOT / "scripts" / script
     if not path.is_file():
         raise CommandError(f"{path} is missing. Extract the archive again, "
                            "or run this command from a Flywheel checkout.")
-    return subprocess.call([sys.executable, str(path), *argv], cwd=ROOT)
+    return subprocess.call([sys.executable, str(path), *argv], cwd=ROOT, env=env)
