@@ -415,6 +415,9 @@ async function api(path, body, onActivity) {
   }
   if (response.status === 401 && token() === current) {
     sessionStorage.removeItem("fw-token");
+    /* The gate stopped naming us, so stop assuming it does: without this the poll keeps
+       calling a rejected request and re-renders the login every couple of seconds. */
+    gateUser = null;
     state = null;
     login();
   }
