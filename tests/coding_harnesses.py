@@ -266,13 +266,30 @@ class GuestTests(GuestBase):
 
 
 class AdapterTests(unittest.TestCase):
+    def token_file(self, root):
+        path = root / "plan-token.env"
+        path.write_text("CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n", encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
     def profile(self, agent, **extra):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
-        return validate_profile(base_profile(root, **{**extra}) | {"agent": agent}, root)
+        fields = base_profile(root, **{**extra})
+        if agent == harnesses.CLAUDE:
+            fields.setdefault("token_env", "CLAUDE_CODE_OAUTH_TOKEN")
+            fields.setdefault("token_file", str(self.token_file(root)))
+        return validate_profile(fields | {"agent": agent}, root)
 
     def test_every_harness_has_a_loopback_only_chat_completions_adapter(self):
         for name in harnesses.NAMES:
+            if name == harnesses.CLAUDE:
+                # Claude Code calls Anthropic itself on the owner's plan, so it is not framed by the
+                # loopback shim and its spec carries no {base_url}. It reports no meter for the same reason.
+                spec = json.loads(harnesses.command(self.profile(name, metered=True))[1][-1])
+                self.assertNotIn("{base_url}", json.dumps(spec), name)
+                self.assertFalse(spec["meter"], name)
+                continue
             p = self.profile(name, metered=True)
             entry, args = harnesses.command(p)
             spec = json.loads(args[-1])
@@ -284,6 +301,12 @@ class AdapterTests(unittest.TestCase):
 
     def test_the_spec_carries_a_named_effort_and_stays_quiet_without_one(self):
         for name in harnesses.NAMES:
+            if name == harnesses.CLAUDE:
+                # Effort is applied by rewriting shim requests, which Claude Code never makes, so the
+                # profile refuses the field instead of recording one it cannot apply.
+                with self.assertRaisesRegex(CodingError, "reasoning_effort"):
+                    self.profile(name, reasoning_effort="medium")
+                continue
             entry, args = harnesses.command(self.profile(name, reasoning_effort="medium"))
             self.assertEqual(json.loads(args[-1])["reasoning_effort"], "medium", name)
             entry, args = harnesses.command(self.profile(name))
@@ -295,6 +318,12 @@ class AdapterTests(unittest.TestCase):
         for name in harnesses.NAMES:
             raw = {k: v for k, v in base_profile(root).items() if k not in ("network", "base_url")}
             raw.update(agent=name, subscription={"provider": "chatgpt", "owner": "me"})
+            if name == harnesses.CLAUDE:
+                # A subscription profile frames a model provider; the Claude harness authenticates with
+                # its own plan token, so the combination is refused rather than silently framed.
+                with self.assertRaisesRegex(CodingError, "own plan token"):
+                    validate_profile(raw, root)
+                continue
             p = validate_profile(raw, root)
             entry, args = harnesses.command(p)
             self.assertEqual(args[-2], "subscription", name)
@@ -315,7 +344,11 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(validate_profile({**base, "reasoning_effort": good}, root)["reasoning_effort"], good)
         self.assertNotIn("reasoning_effort", validate_profile(base, root))
         for name in harnesses.NAMES:
-            self.assertEqual(validate_profile({**base, "agent": name}, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
+            fields = {**base, "agent": name}
+            if name == harnesses.CLAUDE:
+                fields["token_env"] = "CLAUDE_CODE_OAUTH_TOKEN"
+                fields["token_file"] = str(self.token_file(root))
+            self.assertEqual(validate_profile(fields, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
 
     def test_reported_usage_and_outcomes(self):
         tail = '{"type":"session"}\n{"type":"result","status":"ok","usage":{"input":5,"output":2,"cost_usd":0.01}}'
@@ -1243,6 +1276,153 @@ if stage == 'rubric': print({RUBRIC!r})
         self.scripted_contexts(profile)
         self.assertEqual(sorted(path.name for path in buffer.iterdir()), ["MEMORY.md"])
         self.assertEqual(Archive(archive_home(profile)).read(0), "pytest is the runner")
+
+
+class ClaudeHarnessTests(unittest.TestCase):
+    """Claude Code on the operator's own plan: no shim meter, and a token that is only ever named."""
+
+    def root(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return root
+
+    def token_file(self, root, value="plan-secret-value", name="CLAUDE_CODE_OAUTH_TOKEN", mode=0o600):
+        path = root / "plan-token.env"
+        path.write_text(f"# plan token\n{name}={value}\n", encoding="utf-8")
+        path.chmod(mode)
+        return path
+
+    def profile(self, root, **extra):
+        fields = {**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                  "token_file": str(self.token_file(root))}
+        fields.update(extra)
+        return validate_profile(fields, root)
+
+    def test_claude_runs_headless_with_the_task_on_stdin(self):
+        from runner import harnesses
+        spec = harnesses.ADAPTERS["claude"](self.profile(self.root()))
+        self.assertEqual(spec["argv"][:2], ["claude", "-p"])
+        self.assertIn("--permission-mode", spec["argv"])
+        self.assertEqual(spec["stdin"], "task")
+        self.assertIs(spec["meter"], False)  # it reaches its provider directly, so there is no shim meter
+
+    def test_a_claude_profile_needs_a_network_that_can_reach_its_provider(self):
+        with self.assertRaisesRegex(CodingError, "container network"):
+            validate_profile({**base_profile(self.root()), "agent": "claude", "network": "none",
+                              "token_env": "CLAUDE_CODE_OAUTH_TOKEN"}, self.root())
+
+    def test_effort_is_refused_because_the_shim_never_sees_the_request(self):
+        with self.assertRaisesRegex(CodingError, "reasoning_effort"):
+            validate_profile({**base_profile(self.root()), "agent": "claude", "reasoning_effort": "high",
+                              "token_env": "CLAUDE_CODE_OAUTH_TOKEN"}, self.root())
+
+    def test_the_model_reaches_the_argv(self):
+        from runner import harnesses
+        spec = harnesses.ADAPTERS["claude"](self.profile(self.root(), model="claude-sonnet-4-5"))
+        self.assertEqual(spec["argv"][spec["argv"].index("--model") + 1], "{model}")
+        self.assertEqual(harnesses.guest_mode(self.profile(self.root())), "native")
+
+    def test_the_credential_name_is_pinned_to_the_plan_token(self):
+        """A profile naming another variable is a different credential, and reads as a dead token."""
+        root = self.root()
+        path = self.token_file(root)
+        profile = validate_profile({**base_profile(root), "agent": "claude", "token_file": str(path)}, root)
+        self.assertEqual(profile["token_env"], "CLAUDE_CODE_OAUTH_TOKEN")
+        for other in ("ANTHROPIC_API_KEY", "CLAUDE_TOKEN", "GH_TOKEN"):
+            with self.assertRaisesRegex(CodingError, "CLAUDE_CODE_OAUTH_TOKEN"):
+                validate_profile({**base_profile(root), "agent": "claude", "token_env": other,
+                                  "token_file": str(path)}, root)
+
+    def test_an_exported_line_reads_as_the_variable_it_names(self):
+        root = self.root()
+        path = root / "exported.env"
+        path.write_text("export CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n", encoding="utf-8")
+        path.chmod(0o600)
+        profile = validate_profile({**base_profile(root), "agent": "claude", "token_file": str(path)}, root)
+        self.assertEqual(profile["token_env"], "CLAUDE_CODE_OAUTH_TOKEN")
+        self.assertEqual(hermes_coding.token_values(path)["CLAUDE_CODE_OAUTH_TOKEN"], "plan-secret-value")
+
+    def test_the_token_is_kept_out_of_logs(self):
+        root = self.root()
+        profile = self.profile(root)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", hermes_coding._secret_names(profile))
+        self.assertNotIn("plan-secret-value", hermes_coding._redact("got plan-secret-value", profile))
+
+    def test_a_claude_profile_needs_a_token_file(self):
+        with self.assertRaisesRegex(CodingError, "token_file"):
+            validate_profile({**base_profile(self.root()), "agent": "claude",
+                              "token_env": "CLAUDE_CODE_OAUTH_TOKEN"}, self.root())
+
+    def test_a_group_readable_token_file_is_refused(self):
+        root = self.root()
+        path = self.token_file(root, mode=0o640)
+        with self.assertRaisesRegex(CodingError, "chmod 600"):
+            validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                              "token_file": str(path)}, root)
+
+    def test_a_token_file_with_an_empty_value_is_refused(self):
+        root = self.root()
+        path = self.token_file(root, value="")
+        with self.assertRaisesRegex(CodingError, "empty CLAUDE_CODE_OAUTH_TOKEN= value"):
+            validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                              "token_file": str(path)}, root)
+
+    def test_a_token_file_without_the_named_line_is_refused(self):
+        root = self.root()
+        path = self.token_file(root, name="SOME_OTHER_TOKEN")
+        with self.assertRaisesRegex(CodingError, "CLAUDE_CODE_OAUTH_TOKEN= line"):
+            validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                              "token_file": str(path)}, root)
+
+    def test_the_container_reads_the_token_from_a_private_env_file(self):
+        """The engine reads a 0600 file: the value is in neither the runner's environment nor the argv."""
+        root = self.root()
+        profile = self.profile(root)
+        argvs = root / "argv.jsonl"
+        envfile = root / "envfile.json"
+        engine = root / "engine"
+        engine.write_text("#!" + sys.executable + f"""
+import json, os, sys
+from pathlib import Path
+a = sys.argv[1:]
+if a[0] != 'run': sys.exit(0)
+if '--name' not in a:
+    print(json.dumps([False for _ in json.load(sys.stdin)]))
+    sys.exit(0)
+seen = dict(argv=a)
+if '--env-file' in a:
+    path = a[a.index('--env-file') + 1]
+    seen['envfile'] = dict(mode=oct(os.stat(path).st_mode & 0o777), content=Path(path).read_text())
+Path({str(argvs)!r}).open('a').write(json.dumps(seen)+"\\n")
+stage = a[a.index('--name')+1].rsplit('-',1)[1]
+if stage == 'agent':
+    sys.stdin.read()
+    Path({str(root/'workspace.patch')!r}).write_text({PATCH!r}, encoding='utf-8')
+    print('FLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(exit_code=0, timed_out=False, error='', wall_seconds=1,
+        meter=dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0))))
+if stage in ('diff','measure'): sys.stdout.buffer.write(Path({str(root/'workspace.patch')!r}).read_bytes())
+if stage == 'verify': Path({str(root/'verified')!r}).touch()
+if stage == 'rubric': print({RUBRIC!r})
+""")
+        engine.chmod(0o755)
+        job = dict(run_id="run", attempt=1, lease_id="claim", instruction="Do the thing", brief="b",
+                   feedback="", previous=None)
+        from unittest.mock import patch
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            coding_artifact(dict(profile, container_engine=str(engine)), job, None)
+        started = [json.loads(line) for line in argvs.read_text().splitlines()]
+        flat = " ".join(" ".join(seen["argv"]) for seen in started)
+        self.assertIn("--env-file", flat)
+        self.assertNotIn("plan-secret-value", flat)
+        self.assertNotIn("--env CLAUDE_CODE_OAUTH_TOKEN", flat)
+        carried = [seen["envfile"] for seen in started if "envfile" in seen]
+        self.assertTrue(carried, started)
+        self.assertEqual(carried[0]["mode"], "0o600")
+        # One line, and the name is the plan token's, not whatever the profile might have said.
+        self.assertEqual(carried[0]["content"], "CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n")
+        self.assertEqual([line.split("=")[0] for line in carried[0]["content"].splitlines()],
+                         ["CLAUDE_CODE_OAUTH_TOKEN"])
 
 
 class BenchTests(unittest.TestCase):

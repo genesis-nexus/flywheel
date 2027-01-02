@@ -13,7 +13,7 @@ In the tables, **runner** means [`runner/hermes_coding.py`](../runner/hermes_cod
 | `repository` | String | Required | Runner checks `owner/repository` (letters, digits, or hyphens for the owner; also underscores and periods for the repository). Invalid names are rejected at load. The publisher uses this same repository. |
 | `checkout` | String path | Required | Runner resolves it relative to the profile file's directory, unless absolute. A blank or nonexistent path fails load. An existing path that Git cannot use for the pinned commit fails at run time. |
 | `revision` | String | Required | Runner rejects anything other than 40 lowercase hex characters at load. At run time the SHA must resolve to that exact commit object in `checkout`; an unknown SHA or a non-commit object fails the run. See the additional publishing rule below. |
-| `agent` | String | `opencode` | Runner and harnesses reject names other than `hermes`, `mini-swe-agent`, `pi`, `opencode`, `freehand`, and `goose`. |
+| `agent` | String | `opencode` | Runner and harnesses reject names other than `hermes`, `mini-swe-agent`, `pi`, `opencode`, `freehand`, `goose`, and `claude`. |
 | `driver` | String | `native` | Harnesses reject values other than `native` or `acp`. Only `hermes`, `pi`, `opencode`, and `goose` support `acp`; other combinations are rejected at load. |
 | `model` | String | Required unless supplied by `--subscription` | Launcher can take it from the selected desktop connection. Runner requires a nonblank string; harnesses require 1–128 characters, starting with an ASCII letter or digit and using only ASCII letters, digits, `.`, `_`, `:`, `/`, `@`, or `-`. An ID that passes validation but is not served by the endpoint or connection can fail at run time. |
 | `container_engine` | String | `docker` | Runner accepts `docker` or `podman`. The launcher rejects an engine not found on `PATH`; engine or daemon failures can still stop a run. |
@@ -86,6 +86,47 @@ set. A profile with `opencode` settings is rejected if it also has `subscription
 egress to both. Nothing meters those runs: the run record carries no token meter, and the harness's own
 usage, if it prints any, is kept as `reported`.
 
+### Claude Code on the owner's plan
+
+`agent: claude` runs Claude Code headless inside the agent container. It is a native harness: it calls
+`api.anthropic.com` itself, so it is never framed by the loopback shim, it reports no token meter, and a
+profile whose `network` is `none` is refused at load rather than failing mid-run as a generic agent
+failure. `subscription` is refused for the same reason, and `reasoning_effort` is refused because the
+runner applies effort by rewriting shim requests, which this harness never makes. The profile's `model`
+is passed as `--model`, so the run record names the model the harness was asked to use.
+
+Authentication is the owner's plan token, named by `token_env` and held in `token_file`. The runner reads
+that file, writes the one line into a private `0600` env-file, and passes the path with `--env-file`; the
+token is never in the runner's environment or in the container's argv, and it is redacted from captured
+output like every other credential.
+
+Wiring the token, once, on the host: the only credential is the `CLAUDE_CODE_OAUTH_TOKEN` that
+`claude setup-token` produces (`sk-ant-oat01-...`), which the operator's shell already exports. Write it
+to the profile's `token_file` as one line, owner-readable only:
+
+```sh
+( umask 077; awk -F= '/^(export )?CLAUDE_CODE_OAUTH_TOKEN=/{sub(/^export /,""); print; exit}' ~/.bashrc \
+    > ~/.config/flywheel/claude.env )
+```
+
+The reader strips a leading `export ` too, so a line copied straight out of a shell profile still reads as
+the variable it names. The name itself is not configurable: `token_env` defaults to
+`CLAUDE_CODE_OAUTH_TOKEN` for this agent and any other name is refused, because a different name is a
+different credential and reproduces a 401 that reads as a dead token.
+
+Set no `ANTHROPIC_API_KEY` in that file or in the container, and never pass the seat bearer: the
+64-character file a seat adapter keeps (for example `~/claude-seat/token`) is that adapter's own HTTP
+bearer, not an Anthropic credential, and sending it to `api.anthropic.com` returns `401 invalid bearer
+token`. With the env-file above, `claude` inside the image authenticates exactly as it does on the host.
+
+The agent runs with `--permission-mode bypassPermissions`, so it can run tests and compare with the other
+harnesses rather than only editing files. What that means in this image: `python3`, `node`, `git` and
+`rg` are installed, so the Python and Node suites and repository tooling run; `cargo`, `rustc` and `make`
+are not, so the Rust core's tests cannot run here and a run cannot check that half of the repository.
+Add the toolchain to `runner/images/claude/Dockerfile` if that changes. The permission is bounded by the
+container, which is unchanged for every harness: an unprivileged user, a read-only root filesystem, all
+capabilities dropped, no new privileges, and no host mounts beyond the run's own workspace and inputs.
+
 ## Model connection
 
 Use either a direct endpoint or a desktop subscription. The `--subscription PROVIDER` flag replaces the file's `subscription` and `model` with the provider, local worker owner, and desktop-selected model; it discards any file-supplied `network`, `base_url`, and `key_env` before validation. To configure a named account or pool, use the JSON fields without that flag.
@@ -96,6 +137,8 @@ Use either a direct endpoint or a desktop subscription. The `--subscription PROV
 | `base_url` | String URL | Required for direct endpoints; generated as `subscription://<provider>` for subscriptions | Runner requires an HTTP(S) URL with a hostname and no username, password, query, or fragment for direct endpoints. Subscriptions reject the presence of this key and generate the internal URL themselves. A valid but unreachable endpoint can fail the run. |
 | `key_env` | String environment variable name | Unset | Runner checks nonempty names against `[A-Za-z_][A-Za-z_0-9]*`; an empty string is treated as unset. Launcher forwards the named credential to the worker, and the runner passes it as `OPENAI_API_KEY` to the agent. If the variable is missing or empty, startup or the run fails. Subscriptions reject the presence of this key. |
 | `api_key` | Not an operator setting | Unset | Runner removes it regardless of value. Only the launcher reads it from console-managed saved settings, to populate `key_env` for the isolated worker. Do not put credentials inline in an operator profile. |
+| `token_env` | String environment variable name | Unset | The variable the agent reads its own plan token from. Required with `agent: claude`, checked against `[A-Za-z_][A-Za-z_0-9]*`, and redacted from captured output. The runner never reads the value from its own environment. |
+| `token_file` | String file path | Unset | Required with `agent: claude`. A file holding `NAME=value` lines, readable only by its owner (mode `0600`; a group- or world-readable file is refused, as is one without a `<token_env>=` line). The runner writes the matching line into a private `0600` env-file for the agent container and passes it with `--env-file`, so the value sits in neither the runner's environment nor the container's argv. |
 
 ### `subscription` object
 
