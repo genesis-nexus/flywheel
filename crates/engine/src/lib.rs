@@ -3,6 +3,8 @@ use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+const WORKER_LOST: &str = "Worker lost before returning a result; queued one more attempt";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Workflow {
@@ -492,6 +494,29 @@ impl Run {
                 None
             };
             self.event(now, "runner", expiry.as_deref().unwrap_or(reason));
+        }
+    }
+    /// The worker stopped renewing its lease, so nobody knows how far the step got.
+    /// The two built-in Hermes steps only return an artifact, so one of them can run again.
+    pub fn lose_worker(&mut self, now: u64) {
+        let replay = self
+            .lease
+            .as_ref()
+            .is_some_and(|lease| lease.renew_until.is_none_or(|end| lease.expires_at < end))
+            && matches!(
+                self.workflow.steps.get(self.cursor),
+                Some(Step::Agent { adapter, .. }) if matches!(adapter.as_str(), "hermes-coding" | "hermes-pr-review")
+            )
+            && !self.events.iter().any(|e| e.message == WORKER_LOST)
+            && self.attempt < self.workflow.max_attempts;
+        self.fail_lease(
+            now,
+            "Worker lost; outcome unknown. Check for outside effects before starting another run",
+        );
+        if replay {
+            self.event(now, "engine", WORKER_LOST);
+            self.attempt += 1;
+            self.status = Status::Queued;
         }
     }
     pub fn complete(

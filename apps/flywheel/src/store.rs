@@ -392,10 +392,7 @@ impl Store {
             for row in rows {
                 let mut r = decode(row?)?;
                 if r.lease.as_ref().is_some_and(|l| l.expires_at <= now) {
-                    r.fail_lease(
-                        now,
-                        "Lease expired; reservation retained for reconciliation",
-                    );
+                    r.lose_worker(now);
                     crate::memory::transition(tx, &r, now)?;
                     write(tx, &r)?;
                 }

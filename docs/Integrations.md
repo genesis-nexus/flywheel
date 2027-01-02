@@ -266,7 +266,8 @@ and terminal failures in `.flywheel/hermes-coding.sqlite`, which contains
 patches and should follow the same access and retention policy as the hub
 database. Retrying the same lease returns its original outcome. An interrupted
 invocation remains unresolved and is never automatically sent to the model again. If the worker is lost, the normal
-lease expiry and reconciliation rules apply. A hard kill of the shim or Docker
+lease expiry and reconciliation rules apply, and the hub queues the coding or
+PR review step once more as a new attempt. A hard kill of the shim or Docker
 daemon may leave a volume labelled `io.flywheel.hermes-coding=true`; remove
 orphan volumes after confirming that no container is using them.
 
