@@ -573,6 +573,16 @@ esac
         self.assertIn("Project tests were not run.", artifact["body"])
         self.assertNotIn("- tests: pass", artifact["body"])
 
+    def test_a_patch_only_run_does_not_report_that_the_tests_passed(self):
+        # The body text is not what publishing reads: the artifact flag is.
+        artifact, metrics, _ = self.repair_run(passes_on=1, verification="patch")
+        self.assertFalse(artifact["tests_passed"], artifact)
+        self.assertTrue(artifact["patch_verified"], artifact)
+        self.assertFalse(metrics["tests_passed"], metrics)
+        tested, *_ = self.repair_run(passes_on=1)
+        self.assertTrue(tested["tests_passed"], tested)
+        self.assertFalse(tested.get("patch_verified"), tested)
+
     def export_summary(self, rows, db=True):
         """Run the exact collector the container runs, against a throwaway HERMES_HOME."""
         from runner.hermes_coding import _SESSION_SUMMARY, _drain_session_summary

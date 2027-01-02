@@ -478,7 +478,8 @@ class Publisher:
             evidence = run["artifacts"][approval["ordinal"]]
             artifact = evidence["artifact"]
             if (not approval["evidence_id"] or evidence_id(candidate)!=approval["evidence_id"]
-                    or artifact.get("verification_id")!=approval["evidence_id"] or evidence["attempt"]!=attempt or artifact.get("tests_passed") is not True or candidate["passed"] is not True
+                    or artifact.get("verification_id")!=approval["evidence_id"] or evidence["attempt"]!=attempt or not (artifact.get("tests_passed") is True or artifact.get("patch_verified") is True)
+                    or candidate["passed"] is not True
                     or candidate["repository"]!=self.cfg["repository"] or artifact["repository"]!=candidate["repository"]
                     or candidate.get("base_branch")!=self.cfg["base_branch"]
                     or digest!=candidate["digest"] or hashlib.sha256(artifact["body"].encode()).hexdigest()!=row["body_hash"]):

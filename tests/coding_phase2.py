@@ -236,6 +236,21 @@ class PhaseTwo(unittest.TestCase):
             self.publish()
         self.assertEqual(self.remote.branch_writes,0)
 
+    def test_a_patch_only_candidate_cannot_publish_as_tested(self):
+        self.prepare()
+        artifact = self.run["artifacts"][0]["artifact"]
+        # A patch-only run: the patch applied, the project tests never ran.
+        artifact["tests_passed"] = False
+        self.write()
+        with self.assertRaises(sessions.Conflict):
+            self.publish()
+        self.assertEqual(self.remote.branch_writes, 0)
+        # With the patch check recorded it may publish, still not as a tested run.
+        artifact["patch_verified"] = True
+        self.write()
+        self.publish()
+        self.assertEqual(self.remote.branch_writes, 1)
+
     def test_remote_base_move_blocks_first_write(self):
         self.prepare();self.remote.move_base=True
         with self.assertRaises(sessions.Conflict):

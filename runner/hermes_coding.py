@@ -1365,8 +1365,11 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                     raise
                 repair_error = " ".join(_redact(str(exc), profile).split())[:200]
             patch, patch_text, rc, output, rubric_rc, rubric, harness, incomplete = checked
-            tests_passed = rc == 0 and not incomplete
-            passed = tests_passed and rubric["passed"]
+            check_passed = rc == 0 and not incomplete
+            # A patch-only run never ran the project tests, so it must not report that they
+            # passed: publishing and autopublish read this field, not the body text.
+            tests_passed = check_passed and not checking_patch
+            passed = check_passed and rubric["passed"]
             metrics.update(patch_bytes=len(patch), verifier_exit=rc, patch_verified=rc == 0,
                            tests_passed=tests_passed, rubric=rubric, passed=passed, repairs=repairs)
             result = "passed" if rc == 0 else f"failed (exit {rc})"
@@ -1381,7 +1384,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                      for item in rubric["items"]}
             failures = [f"{name}: {item['reason']}" for name, item in items.items() if not item["passed"]]
             rubric_reason = rubric.get("error") or "; ".join(failures) or "All rubric items passed."
-            scores = dict(tests=dict(passed=tests_passed, reason=f"{check_name} {result}."
+            # The score row is the check itself, labelled patch check when that is what ran;
+            # the machine-readable tests_passed flag above is the one that says tests ran.
+            scores = dict(tests=dict(passed=check_passed, reason=f"{check_name} {result}."
                                      + (" Project tests were not run." if checking_patch else "")),
                           scope=items["scope"], size=items["size"],
                           rubric=dict(passed=rubric["passed"], reason=rubric_reason))
@@ -1433,7 +1438,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 failure = (rubric.get("error") or failures[0]).encode("utf-8")[:120].decode("utf-8", "ignore")
                 label = f"rubric failed ({failure})"
             return {"label": f"{agent_name} patch · {label}", "body": body, "url": None,
-                    "repository": profile["repository"], "tests_passed": passed, "verification_id": proof}
+                    "repository": profile["repository"], "tests_passed": tests_passed,
+                    "patch_verified": check_passed and checking_patch, "verification_id": proof}
         except EmptyDiff:
             raise  # keep the error and the persisted candidate body identical
         except CodingError as exc:
