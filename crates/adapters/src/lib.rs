@@ -38,6 +38,8 @@ pub enum Adapter {
         endpoint: String,
         key_env: Option<String>,
         charge_cents: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_seconds: Option<u64>,
     },
 }
 impl Adapter {
@@ -84,11 +86,15 @@ pub fn validate_adapter_timeout(adapter: &Adapter) -> Result<()> {
     if let Adapter::HermesCoding {
         timeout_seconds: Some(seconds),
         ..
+    }
+    | Adapter::Http {
+        timeout_seconds: Some(seconds),
+        ..
     } = adapter
     {
         ensure!(
             (CODING_TIMEOUT_BOUNDS.0..=CODING_TIMEOUT_BOUNDS.1).contains(seconds),
-            "Set the coding timeout between {} and {} seconds",
+            "Set the adapter timeout between {} and {} seconds",
             CODING_TIMEOUT_BOUNDS.0,
             CODING_TIMEOUT_BOUNDS.1
         );
@@ -96,7 +102,8 @@ pub fn validate_adapter_timeout(adapter: &Adapter) -> Result<()> {
     Ok(())
 }
 
-/// The request timeout for one adapter call. Only a coding adapter has one of its own: it waits on a
+/// The request timeout for one adapter call. An HTTP adapter has one only when the registry sets it;
+/// otherwise the client's own wall applies. A coding adapter always has one: it waits on a
 /// whole step (agent, then verifier) and the runner, not the HTTP client, owns the real budget.
 ///
 /// The ladder is `agent_seconds` < `job_seconds` < this wall: the lease renews while the worker
@@ -112,6 +119,9 @@ pub fn adapter_timeout(adapter: &Adapter) -> Option<u64> {
                 .unwrap_or(CODING_TIMEOUT_SECONDS)
                 .clamp(CODING_TIMEOUT_BOUNDS.0, CODING_TIMEOUT_BOUNDS.1),
         ),
+        Adapter::Http {
+            timeout_seconds, ..
+        } => timeout_seconds.map(|s| s.clamp(CODING_TIMEOUT_BOUNDS.0, CODING_TIMEOUT_BOUNDS.1)),
         _ => None,
     }
 }
@@ -490,6 +500,20 @@ mod repository_tests {
     #[test]
     fn an_unconfigured_coding_adapter_keeps_the_legacy_wall() {
         assert_eq!(adapter_timeout(&coding(None)), Some(1080));
+    }
+
+    #[test]
+    fn an_http_adapter_waits_only_as_long_as_it_is_told() {
+        let http = |timeout_seconds| Adapter::Http {
+            endpoint: "http://127.0.0.1:7410/hermes-pr-review".into(),
+            key_env: None,
+            charge_cents: 10,
+            timeout_seconds,
+        };
+        assert_eq!(adapter_timeout(&http(None)), None);
+        assert_eq!(adapter_timeout(&http(Some(320))), Some(320));
+        assert!(validate_adapter_timeout(&http(Some(320))).is_ok());
+        assert!(validate_adapter_timeout(&http(Some(59))).is_err());
     }
 
     #[test]

@@ -8,7 +8,7 @@ import threading
 import uuid
 from intake.store import db
 from .sessions import lease_matches
-from .hermes_coding import CodingError
+from .hermes_coding import CodingError, REVIEW_SECONDS
 
 
 def changed_lines(files, side="head"):
@@ -89,7 +89,7 @@ def infer(profile, evidence, feedback):
                 reader=threading.Thread(target=drain)
                 reader.start()
                 try:
-                    if process.wait(timeout=55):
+                    if process.wait(timeout=profile.get("review_seconds",REVIEW_SECONDS)):
                         raise CodingError("Hermes PR review did not finish")
                 except subprocess.TimeoutExpired as exc:
                     process.kill()

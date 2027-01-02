@@ -392,7 +392,7 @@ Signed pull request events wake the source. Scheduled reads also detect changes.
 
 Flywheel captures the PR's base, head and changed files. It rechecks the PR
 after fetching the files. The review supports complete textual diffs of up to
-50 files and 48 KB. Binary files, incomplete patches and unsupported sizes
+100 files and 200 KB. Binary files, incomplete patches and unsupported sizes
 are marked for human inspection. Hermes receives the captured diff in a
 disposable container with no checkout, publisher credential or host volume.
 The assigned reviewer sees functional findings in Flywheel, anchored to added or removed

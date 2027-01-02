@@ -1,4 +1,5 @@
 """Admission, review, corpus integrity and matched benchmark gates."""
+import io
 import json
 import hmac
 import hashlib
@@ -18,7 +19,7 @@ from intake.service import Intake
 from intake.store import db
 from runner.publisher import Publisher
 from runner.sessions import initialize
-from runner.pr_review import changed_lines, report, review_job
+from runner.pr_review import changed_lines, infer, report, review_job
 from runner.hermes_coding import CodingError
 
 
@@ -125,6 +126,31 @@ class Reviews(unittest.TestCase):
         rows=list(github({},dict(kind="pulls",selector="acme/repo",ready="flywheel-ready"),"k",self.get))
         self.assertFalse(rows[0]["valid"])
         self.assertEqual(rows[0]["evidence"]["files"],[])
+
+    def test_a_large_text_diff_is_collected_and_a_huge_one_is_not(self):
+        def collected(files,size):
+            patch_="@@ -0,0 +1 @@\n+"+"x"*size
+            rows=[dict(filename=f"f{i}.py",additions=1,deletions=0,patch=patch_) for i in range(files)]
+            self.pr["changed_files"]=files
+            get=lambda url,headers:rows if "/files?" in url else self.get(url,headers)
+            return list(github({},dict(kind="pulls",selector="acme/repo",ready="flywheel-ready"),"k",get))[0]["evidence"]
+        self.assertEqual(len(collected(60,1000)["files"]),60)
+        self.assertTrue(collected(2,60000)["complete"])
+        self.assertFalse(collected(2,120000)["complete"])
+        self.assertFalse(collected(101,10)["complete"])
+
+    def test_the_review_waits_for_its_own_limit(self):
+        waited=[]
+        class Agent:
+            def __init__(self,*a,**k):self.stdout=io.BytesIO(b'{"findings":[]}')
+            def __enter__(self):return self
+            def __exit__(self,*a):pass
+            def wait(self,timeout):waited.append(timeout);return 0
+        profile=dict(network="n",hermes_image="i",model="m",base_url="http://127.0.0.1")
+        with patch("runner.pr_review.subprocess.Popen",Agent),patch("runner.pr_review.subprocess.run"):
+            for extra in ({},dict(review_seconds=700)):
+                infer(dict(profile,**extra),dict(files=[self.file]),"")
+        self.assertEqual(waited,[300,700])
 
     def test_review_response_rejects_unanchored_findings(self):
         evidence={"repository":"acme/repo","number":19,"base":"a","head":"b","files":[self.file]}
