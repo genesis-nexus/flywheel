@@ -8,6 +8,10 @@ import sys
 import time
 
 ENV = "FLYWHEEL_CONTEXT_METRICS_DB"
+# Threads and processes share one journal, and every write is a short upsert, so the wait is
+# normally invisible. It has to outlast a burst of concurrent writers: at a quarter of a second
+# one writer's lock wait expired under load and the swallowed error dropped its increment.
+WRITE_TIMEOUT = 2.0
 HOUR = 3600
 RETENTION = 30 * 24 * HOUR
 MODES = {"B":"text", "C":"sqlite", "D":"helix"}
@@ -68,7 +72,7 @@ def update(owner,backend,operation,started,values,*,requested=None,index=None):
         v = dict(values,calls=1,elapsed_us=elapsed)
         cols = ",".join(COUNTS)
         increment = ",".join(k+"="+k+"+excluded."+k for k in COUNTS)
-        with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=rw",uri=True,timeout=.25)) as c, c:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri()+"?mode=rw",uri=True,timeout=WRITE_TIMEOUT)) as c, c:
             hour = now//HOUR*HOUR
             c.execute(f"""INSERT INTO context_hour(owner,hour,backend,operation,requested,{cols},max_us,peak_rss)
                  VALUES ({','.join('?' for _ in range(len(COUNTS)+7))})
@@ -87,8 +91,17 @@ def update(owner,backend,operation,started,values,*,requested=None,index=None):
                           (owner,backend,generation,now,gauges.get("sampled"),*(gauges.get(k) for k in GAUGES)))
             c.execute("DELETE FROM context_hour WHERE hour<=?",(hour-RETENTION,))
             c.execute("DELETE FROM context_generation WHERE observed<=?",(now-RETENTION,))
-    except (OSError,sqlite3.Error):
-        # A busy or offline collector must not delay or fail retrieval.
+    except sqlite3.Error as exc:
+        # A collector that is busy or broken must not delay or fail retrieval, but a dropped
+        # increment must not be invisible either: silence is how a lost write looked like a pass.
+        # Only a contended journal is worth a warning. A collector that is absent or unopenable is
+        # an ordinary state, and it raises here too, so it stays at debug or every retrieval warns.
+        if getattr(exc,"sqlite_errorcode",0)&0xFF in (getattr(sqlite3,"SQLITE_BUSY",5),getattr(sqlite3,"SQLITE_LOCKED",6)):
+            logging.warning("Context metrics write dropped (%s)",type(exc).__name__)
+        else:
+            logging.debug("Context metrics write unavailable",exc_info=False)
+    except OSError:
+        # No collector configured or reachable: nothing was meant to be written.
         logging.debug("Context metrics write unavailable",exc_info=False)
 
 

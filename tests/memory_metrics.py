@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -106,6 +107,33 @@ class Metrics(unittest.TestCase):
             write(1)
             self.assertEqual(metrics.report(self.journal,"alice",720)["operations"][0]["calls"],1)
             with closing(sqlite3.connect(self.journal)) as c:self.assertEqual(c.execute("select count(*) from context_hour").fetchone()[0],1)
+
+    def test_a_write_waits_for_the_lock_instead_of_being_dropped(self):
+        # A second writer held the journal past the old quarter-second busy timeout, the write
+        # raised, and the swallowed error dropped the whole increment: that is how twenty writes
+        # through a four-thread pool came back as nineteen. The lock is held here for longer than
+        # that window, so a short wait fails this test every time rather than by luck of scheduling.
+        ready=threading.Event()
+        def hold():
+            holder=sqlite3.connect(self.journal,timeout=5)
+            holder.execute("BEGIN IMMEDIATE")
+            ready.set();time.sleep(0.6)
+            holder.rollback();holder.close()
+        t=threading.Thread(target=hold);t.start()
+        ready.wait(5)
+        with metrics.retrieval("alice","text","search") as m:m["hits"]=1
+        t.join()
+        r=metrics.report(self.journal,"alice",24)["operations"][0]
+        self.assertEqual((r["calls"],r["hits"]),(1,1))
+
+    def test_an_unopenable_collector_stays_quiet(self):
+        # A missing collector path raises sqlite3.OperationalError, which is not an OSError, so
+        # separating the two does not keep it quiet on its own. It is an ordinary state and must
+        # not warn on every retrieval; only a contended journal does.
+        with patch.dict(os.environ,{metrics.ENV:str(self.root/"missing"/"journal")}):
+            with self.assertNoLogs(level="WARNING"):
+                for _ in range(2):
+                    with metrics.retrieval("alice","text","search") as m:m["hits"]=1
 
     def test_run_chart_counts_all_visible_runs_in_window(self):
         now = 2_000_000_123
