@@ -235,6 +235,8 @@ class HardeningTests(unittest.TestCase):
             source = (root / "fares.py").read_text()
             if argv[5] == h._TEST:
                 rows = row_for(source, count)
+                if rows is None:
+                    return subprocess.CompletedProcess(argv, 1, stdout="")
             else:
                 rows = [[source]] * count
             return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows))
@@ -275,6 +277,17 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual([(r["status"], r["reason"]) for r in rejected],
                          [("survived", "the suite failed in some runs and not others")])
         self.assertIn("the suite failed in some runs and not others", result["metrics"]["rejected_reasons"])
+
+    def test_a_tree_whose_runner_fails_says_which_failure_it_was(self):
+        def rows(source, count):
+            return None if "return 11" in source else [
+                dict(count=1, runtime=.01, skipped=0, errors=0, failures=0)] * count
+
+        result, rejected = self.mutant_run(rows)
+        self.assertEqual([(r["status"], r["reason"]) for r in rejected],
+                         [("invalid", "the runner exited 1 on this tree; dropped rather than counted")])
+        self.assertIn("the runner exited 1 on this tree; dropped rather than counted",
+                      result["metrics"]["rejected_reasons"])
 
     def test_a_mutation_that_does_not_change_the_source_is_refused(self):
         with self.assertRaisesRegex(ValueError, "does not change the source"):

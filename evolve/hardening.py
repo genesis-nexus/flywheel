@@ -230,6 +230,7 @@ print(json.dumps(rows))
 
 
 def _repeat(ctx, root, count, timeout, *argv):
+    """The rows the runner printed, and why there are none when there are none."""
     ctx.checkpoint()
     try:
         result = ctx.execute(root, ["python3", "-B", "-c", _REPEAT, str(count), *argv],
@@ -237,10 +238,13 @@ def _repeat(ctx, root, count, timeout, *argv):
         if result.returncode == 0:
             rows = json.loads(result.stdout)
             if isinstance(rows, list) and len(rows) == count:
-                return rows
-    except (subprocess.TimeoutExpired, json.JSONDecodeError):
-        pass
-    return []
+                return rows, ""
+            return [], "the runner printed an unexpected result"
+        return [], f"the runner exited {result.returncode}"
+    except subprocess.TimeoutExpired:
+        return [], "the runner timed out"
+    except json.JSONDecodeError:
+        return [], "the runner printed unreadable output"
 
 
 def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
@@ -254,9 +258,9 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
         raise ValueError("behavioural probes exceed the command size limit")
     path = config["module"]
     target = root / path
-    baseline = _repeat(ctx, root, 2, timeout, probe)
+    baseline, note = _repeat(ctx, root, 2, timeout, probe)
     if not baseline or baseline[0] != baseline[1]:
-        raise ValueError("behavioural probes failed or are nondeterministic")
+        raise ValueError(f"behavioural probes failed or are nondeterministic: {note or 'they disagree'}")
     observed = [baseline[0]]
     seen = {sha256(ast.dump(ast.parse(source)).encode()).hexdigest()}
     requested = _bounded_int(config.get("mutant_count", 50), "mutant_count", 500)
@@ -297,7 +301,7 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
             seen.add(mutation["id"])
             attempts += 1
             target.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
-            rows = _repeat(ctx, root, 2, timeout, probe)
+            rows, _ = _repeat(ctx, root, 2, timeout, probe)
             if not rows or rows[0] != rows[1] or rows[0] in observed:
                 continue
             observed.append(rows[0])
@@ -340,9 +344,9 @@ def _outcome(ctx, root, program, count, timeout, *, mutant=False):
     not an invalid result. A run that never finishes stays invalid either way, because it
     cannot be told apart from an infrastructure failure, and says so.
     """
-    rows = _repeat(ctx, root, count, timeout, _TEST, program)
+    rows, note = _repeat(ctx, root, count, timeout, _TEST, program)
     if not rows:
-        return "invalid", None, "the suite did not finish on this tree; dropped rather than counted"
+        return "invalid", None, f"{note} on this tree; dropped rather than counted"
     for row in rows:
         if not isinstance(row, dict):
             return "invalid", None, "the suite printed no result"
@@ -350,17 +354,17 @@ def _outcome(ctx, root, program, count, timeout, *, mutant=False):
             return "invalid", None, "the suite reported an impossible runtime"
         if any(type(row.get(k)) is not int or row[k] < 0 for k in ("count", "skipped", "errors", "failures")):
             return "invalid", None, "the suite reported an impossible count"
-        if row["errors"]:
-            if mutant:
-                return "killed", None, ""
+        if row["errors"] and not mutant:
             return "invalid", None, "the suite raised instead of asserting"
         if row["skipped"] >= row["count"]:
             return "invalid", None, "every test was skipped"
     times = [row["runtime"] for row in rows]
-    if not any(row["failures"] for row in rows):
-        return "clean", median(times), ""
-    if sum(bool(row["failures"]) for row in rows) > count // 2:
+    # A raise is the suite detecting the mutant, but only when most runs agree: one crash out
+    # of three says nothing about the mutant.
+    if sum(bool(row["failures"] or row["errors"]) for row in rows) > count // 2:
         return "killed", median(times), ""
+    if not any(row["failures"] or row["errors"] for row in rows):
+        return "clean", median(times), ""
     return "survived", median(times), "the suite failed in some runs and not others"
 
 
@@ -398,7 +402,7 @@ def _regressions(ctx, root, config, original, leader, timeout):
                     (root / key).write_text(value, encoding="utf-8")
                 for suite in (original, leader):
                     (root / config["program"]).write_text(suite, encoding="utf-8")
-                    outcomes.append(_outcome(ctx, root, config["program"], 3, timeout, mutant=True)[0])
+                    outcomes.append(_outcome(ctx, root, config["program"], 3, timeout)[0])
             checked.append({"id": task["id"], "outcomes": outcomes})
             if outcomes == ["clean", "clean", "clean", "killed"]:
                 found.append(task["id"])
