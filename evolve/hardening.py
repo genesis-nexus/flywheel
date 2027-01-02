@@ -179,7 +179,9 @@ start = time.monotonic()
 # working directory, so without this every such file errors and is counted invalid.
 here = os.path.dirname(os.path.abspath(sys.argv[1]))
 if here not in sys.path:
-    sys.path.insert(0, here)
+    # Appended, not prepended: a sibling import works, and a file in tests/ cannot shadow the
+    # standard library or the module under test.
+    sys.path.append(here)
 spec = importlib.util.spec_from_file_location("flywheel_target_tests", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
@@ -308,7 +310,7 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
     survivors, rejected = [], []
     for mutation in corpus:
         target.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
-        status, _, reason = _outcome(ctx, root, config["program"], 3, timeout)
+        status, _, reason = _outcome(ctx, root, config["program"], 3, timeout, mutant=True)
         if status == "clean":
             survivors.append(mutation)
         else:
@@ -316,9 +318,12 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
             rejected.append(dict(mutation, status=status, reason=reason))
     target.write_text(source, encoding="utf-8")
     corpus = survivors
-    random.Random(f"reserve/{seed}").shuffle(corpus)
-    for index, mutation in enumerate(corpus):
-        mutation["split"] = "train" if index % 2 == 0 else "heldout"
+    if method == "ast":
+        # The AST corpus is one pool of edits, so it needs a split. A model corpus already
+        # carries the split it was asked for: control flow for train, constants for held out.
+        random.Random(f"reserve/{seed}").shuffle(corpus)
+        for index, mutation in enumerate(corpus):
+            mutation["split"] = "train" if index % 2 == 0 else "heldout"
     if {m["split"] for m in corpus} != {"train", "heldout"}:
         raise ValueError("need at least two distinguishable mutants that survive the incumbent suite. "
                          "Add probes or choose more functions")
@@ -327,11 +332,17 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
     return corpus, attempts, rejected
 
 
-def _outcome(ctx, root, program, count, timeout):
-    """The suite's verdict on one tree, with the reason when it could not run at all."""
+def _outcome(ctx, root, program, count, timeout, *, mutant=False):
+    """The suite's verdict on one tree, with the reason when it could not run at all.
+
+    `mutant` says the tree carries a mutation and the same suite already ran clean on the
+    source, so an exception raised inside it was caused by the mutation: that is a detection,
+    not an invalid result. A run that never finishes stays invalid either way, because it
+    cannot be told apart from an infrastructure failure, and says so.
+    """
     rows = _repeat(ctx, root, count, timeout, _TEST, program)
     if not rows:
-        return "invalid", None, "the suite did not run to completion"
+        return "invalid", None, "the suite did not finish on this tree; dropped rather than counted"
     for row in rows:
         if not isinstance(row, dict):
             return "invalid", None, "the suite printed no result"
@@ -340,6 +351,8 @@ def _outcome(ctx, root, program, count, timeout):
         if any(type(row.get(k)) is not int or row[k] < 0 for k in ("count", "skipped", "errors", "failures")):
             return "invalid", None, "the suite reported an impossible count"
         if row["errors"]:
+            if mutant:
+                return "killed", None, ""
             return "invalid", None, "the suite raised instead of asserting"
         if row["skipped"] >= row["count"]:
             return "invalid", None, "every test was skipped"
@@ -348,7 +361,7 @@ def _outcome(ctx, root, program, count, timeout):
         return "clean", median(times), ""
     if sum(bool(row["failures"]) for row in rows) > count // 2:
         return "killed", median(times), ""
-    return "survived", median(times), ""
+    return "survived", median(times), "the suite failed in some runs and not others"
 
 
 def _score(ctx, root, config, corpus, source, timeout):
@@ -357,7 +370,7 @@ def _score(ctx, root, config, corpus, source, timeout):
     try:
         for mutation in corpus:
             module.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
-            status, _, _ = _outcome(ctx, root, config["program"], 3, timeout)
+            status, _, _ = _outcome(ctx, root, config["program"], 3, timeout, mutant=True)
             observations[mutation["id"]] = status
             if status == "killed":
                 kills.append(mutation["id"])
@@ -385,7 +398,7 @@ def _regressions(ctx, root, config, original, leader, timeout):
                     (root / key).write_text(value, encoding="utf-8")
                 for suite in (original, leader):
                     (root / config["program"]).write_text(suite, encoding="utf-8")
-                    outcomes.append(_outcome(ctx, root, config["program"], 3, timeout)[0])
+                    outcomes.append(_outcome(ctx, root, config["program"], 3, timeout, mutant=True)[0])
             checked.append({"id": task["id"], "outcomes": outcomes})
             if outcomes == ["clean", "clean", "clean", "killed"]:
                 found.append(task["id"])
@@ -486,8 +499,10 @@ def run(config: dict, ctx) -> dict:
             if r["outcomes"][0] == "clean" and (r["outcomes"][1] != "clean"
                 or (r["outcomes"][2] == "killed" and r["outcomes"][3] != "killed"))
         ]
+        # The original suite kills none of the survivors by construction, so comparing against
+        # it says nothing. Coverage that can be lost is what the blind proposal already caught.
         passed = bool(found and not broken_history and delta >= 0.10
-                      and set(scores["original"]) <= set(scores["leader"]))
+                      and set(scores["one_shot"]) <= set(scores["leader"]))
         return {
             "passed": passed, "winner": parent if passed else None,
             "metrics": {

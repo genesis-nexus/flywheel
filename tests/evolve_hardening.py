@@ -220,7 +220,8 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(result["metrics"]["rejected_mutants"], 1)
         self.assertEqual(result["metrics"]["corpus"], "survivors of the incumbent suite")
 
-    def test_an_invalid_mutant_records_its_reason(self):
+    def mutant_run(self, row_for):
+        """Run the mode with a suite double whose per-run rows come from row_for(source)."""
         self.config["mutant_count"] = 4
         train = {"mutants": [{"line": 3, "after": "        return 11"},
                              {"line": 2, "after": "    if n < 4:"}]}
@@ -233,18 +234,47 @@ class HardeningTests(unittest.TestCase):
             count = int(argv[4])
             source = (root / "fares.py").read_text()
             if argv[5] == h._TEST:
-                broken = "return 11" in source
-                row = dict(count=1, runtime=.01, skipped=0, errors=int(broken), failures=0)
+                rows = row_for(source, count)
             else:
-                row = [source]
-            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([row] * count))
+                rows = [[source]] * count
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(rows))
 
         self.ctx.execute.side_effect = simulate
         result = h.run(self.config, self.ctx)
-        rejected = json.loads(self.ctx.resolve("rejected.json").read_text())
+        return result, json.loads(self.ctx.resolve("rejected.json").read_text())
+
+    def test_a_mutant_that_makes_the_suite_raise_is_a_kill_not_an_invalid(self):
+        # The same suite ran clean on the source, so an exception on the mutant is a detection.
+        def rows(source, count):
+            raised = int("return 11" in source)
+            return [dict(count=1, runtime=.01, skipped=0, errors=raised, failures=0)] * count
+
+        result, rejected = self.mutant_run(rows)
         self.assertEqual([(r["status"], r["reason"]) for r in rejected],
-                         [("invalid", "the suite raised instead of asserting")])
-        self.assertIn("the suite raised instead of asserting", result["metrics"]["rejected_reasons"])
+                         [("killed", "the incumbent suite already kills it")])
+        self.assertEqual(result["metrics"]["rejected_reasons"], ["the incumbent suite already kills it"])
+
+    def test_an_invalid_mutant_records_its_reason(self):
+        def rows(source, count):
+            skipped = 1 if "return 11" in source else 0
+            return [dict(count=1, runtime=.01, skipped=skipped, errors=0, failures=0)] * count
+
+        result, rejected = self.mutant_run(rows)
+        self.assertEqual([(r["status"], r["reason"]) for r in rejected],
+                         [("invalid", "every test was skipped")])
+        self.assertIn("every test was skipped", result["metrics"]["rejected_reasons"])
+
+    def test_a_flaky_mutant_records_why_it_was_dropped(self):
+        def rows(source, count):
+            flaky = "return 11" in source
+            failed = dict(count=1, runtime=.01, skipped=0, errors=0, failures=1)
+            clean = dict(count=1, runtime=.01, skipped=0, errors=0, failures=0)
+            return ([failed] + [clean] * (count - 1)) if flaky else [clean] * count
+
+        result, rejected = self.mutant_run(rows)
+        self.assertEqual([(r["status"], r["reason"]) for r in rejected],
+                         [("survived", "the suite failed in some runs and not others")])
+        self.assertIn("the suite failed in some runs and not others", result["metrics"]["rejected_reasons"])
 
     def test_a_mutation_that_does_not_change_the_source_is_refused(self):
         with self.assertRaisesRegex(ValueError, "does not change the source"):
