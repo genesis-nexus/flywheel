@@ -235,9 +235,27 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Invalid model key environment variable")
     if p.get("token_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["token_env"]):
         raise CodingError("Invalid token environment variable")
+    if p.get("token_file"):
+        # A private file of NAME=value lines. The container reads it with --env-file, so the value never
+        # sits in the runner's environment or its argv; only the file on the host holds it.
+        source = Path(p["token_file"]).expanduser()
+        try:
+            mode = source.stat().st_mode
+        except OSError as exc:
+            raise CodingError(f"Could not read token_file {source}: {exc}") from exc
+        if not source.is_file():
+            raise CodingError(f"token_file {source} is not a regular file")
+        if mode & 0o077:
+            raise CodingError("token_file must not be readable by group or other (chmod 600)")
+        if p.get("token_env") and p["token_env"] not in token_values(source):
+            raise CodingError(f"token_file {source} has no {p['token_env']}= line")
+        p["token_file"] = str(source.resolve())
     harnesses.validate(p)
-    if p.get("agent") == harnesses.CLAUDE and not p.get("token_env"):
-        raise CodingError("Claude needs token_env naming the variable that holds the plan token")
+    if p.get("agent") == harnesses.CLAUDE:
+        if not p.get("token_env"):
+            raise CodingError("Claude needs token_env naming the variable that holds the plan token")
+        if not p.get("token_file"):
+            raise CodingError("Claude needs token_file: a 0600 file holding " + p["token_env"] + "=<plan token>")
     effort = p.get("reasoning_effort")
     if effort is not None:
         # Left out, no request carries an effort and every harness behaves as it does today.
@@ -763,6 +781,35 @@ def _drain_session_summary(stream, telemetry, summary):
                     pass
 
 
+def token_values(path):
+    """The NAME=value pairs in a token file, skipping blank lines and comments."""
+    values = {}
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        key, sep, value = line.strip().partition("=")
+        if sep and key.strip() and not key.strip().startswith("#"):
+            values[key.strip()] = value.strip()
+    return values
+
+
+def token_env_file(profile, directory):
+    """Write the plan token into a private env-file the container reads with --env-file.
+
+    The value comes from the profile's token_file, not from the runner's environment, and it never
+    reaches the container's argv: the file path travels, the value stays in this 0600 file.
+    """
+    name = profile["token_env"]
+    value = token_values(profile["token_file"]).get(name)
+    if not value:
+        raise CodingError(f"The plan token file has no {name}= line")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = Path(directory) / "plan-token.env"
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(f"{name}={value}\n")
+    path.chmod(0o600)
+    return path
+
+
 def _secret_names(profile):
     """Environment variables whose values must never reach a log: the model key and the Copilot token."""
     from . import harnesses
@@ -771,11 +818,21 @@ def _secret_names(profile):
     return [name for name in names if name]
 
 
+def _secret_values(profile):
+    """Every value that must never reach a log: the model key, the Copilot token and the plan token."""
+    values = [os.environ.get(name) for name in _secret_names(profile)]
+    path = profile.get("token_file")
+    if path:
+        try:
+            values.extend(token_values(path).values())
+        except OSError:
+            pass
+    return [value for value in values if value]
+
+
 def _redact(text, profile):
-    for name in _secret_names(profile):
-        value = os.environ.get(name)
-        if value:
-            text = text.replace(value, "[redacted]")
+    for value in _secret_values(profile):
+        text = text.replace(value, "[redacted]")
     return SECRET.sub(lambda m: (m.group(1) or "") + "[redacted]", text)
 
 
@@ -974,8 +1031,8 @@ def _coding_run(profile, job, session, metrics, phase, tail):
     # The volume holding a device-login credential is the normal case; a bare token is the fallback for a
     # container with no persistent home. Only the fallback needs a variable in the runner's environment.
     plan_token = profile.get("token_env")
-    if plan_token and not env.get(plan_token):
-        raise CodingError(f"{plan_token} is not set, so the agent cannot authenticate with its own plan")
+    if plan_token and not profile.get("token_file"):
+        raise CodingError(f"{plan_token} needs token_file: a 0600 file holding {plan_token}=<plan token>")
     copilot_token = None if copilot.get("auth_volume") else copilot.get("token_env")
     if copilot_token and not env.get(copilot_token):
         raise CodingError(f"{copilot_token} is not set, so OpenCode cannot reach GitHub Copilot. Sign in once with "
@@ -990,6 +1047,7 @@ def _coding_run(profile, job, session, metrics, phase, tail):
         inputs = Path(tmp) / "inputs"
         inputs.mkdir()
         inputs.chmod(0o755)
+        plan_env_file = token_env_file(profile, Path(tmp) / "secrets") if plan_token else None
         subscription = profile.get("subscription")
         # Keep the host bridge's status out of the container's mounts and telemetry output.
         status_file = Path(tmp) / "subscription-status"
@@ -1218,9 +1276,10 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 # Named only: the container inherits the value from the runner's environment, so it is never
                 # written to the image, the generated config, the run record or the telemetry log.
                 extra += ["--env", copilot_token]
-            if plan_token:
-                # Same rule for a plan token: the name travels, the value stays in the worker's environment.
-                extra += ["--env", plan_token]
+            if plan_env_file:
+                # The value never travels through the runner's environment or the container's argv: the
+                # engine reads this 0600 file and puts the variable in the container's environment.
+                extra += ["--env-file", str(plan_env_file)]
             # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
             extra += lessons.mount(profile)
             harness = None

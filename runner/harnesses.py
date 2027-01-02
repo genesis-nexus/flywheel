@@ -152,13 +152,14 @@ def _claude(profile):
     meter rather than a meter of zeros, `guest_mode` calls it native, and the profile has to name a
     network that can reach Anthropic. Auth is the plan token in the environment variable the
     profile names in `token_env`; the runner forwards that variable by name only, so the value never
-    reaches the image, the run record or the telemetry log. `acceptEdits` lets it change the
-    checkout without a prompt; a task that needs shell commands would need a wider mode, which is
-    the operator's decision, not this adapter's. `--model` carries the profile's model, so the run
+    reaches the image, the run record or the telemetry log. `bypassPermissions` is deliberate: the
+    agent has to run the repository's own tests to be comparable with the other harnesses, so it
+    gets shell inside the container, which keeps its unprivileged user, its read-only root, its
+    dropped capabilities and its lack of host mounts. `--model` carries the profile's model, so the run
     record names the model the harness was actually asked to use; `reasoning_effort` is refused in
     `validate` because it is applied by rewriting shim requests, which this harness never makes.
     """
-    return dict(argv=["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
+    return dict(argv=["claude", "-p", "--output-format", "json", "--permission-mode", "bypassPermissions",
                       "--model", "{model}"],
                 stdin="task", meter=False)
 

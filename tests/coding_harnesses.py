@@ -266,12 +266,19 @@ class GuestTests(GuestBase):
 
 
 class AdapterTests(unittest.TestCase):
+    def token_file(self, root):
+        path = root / "plan-token.env"
+        path.write_text("CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n", encoding="utf-8")
+        path.chmod(0o600)
+        return path
+
     def profile(self, agent, **extra):
         root = Path(tempfile.mkdtemp())
         self.addCleanup(__import__("shutil").rmtree, root, True)
         fields = base_profile(root, **{**extra})
         if agent == harnesses.CLAUDE:
             fields.setdefault("token_env", "CLAUDE_CODE_OAUTH_TOKEN")
+            fields.setdefault("token_file", str(self.token_file(root)))
         return validate_profile(fields | {"agent": agent}, root)
 
     def test_every_harness_has_a_loopback_only_chat_completions_adapter(self):
@@ -340,6 +347,7 @@ class AdapterTests(unittest.TestCase):
             fields = {**base, "agent": name}
             if name == harnesses.CLAUDE:
                 fields["token_env"] = "CLAUDE_CODE_OAUTH_TOKEN"
+                fields["token_file"] = str(self.token_file(root))
             self.assertEqual(validate_profile(fields, root)["harness_timeout_seconds"], harnesses.DEFAULT_TIMEOUT)
 
     def test_reported_usage_and_outcomes(self):
@@ -1278,9 +1286,17 @@ class ClaudeHarnessTests(unittest.TestCase):
         self.addCleanup(__import__("shutil").rmtree, root, True)
         return root
 
+    def token_file(self, root, value="plan-secret-value", name="CLAUDE_CODE_OAUTH_TOKEN", mode=0o600):
+        path = root / "plan-token.env"
+        path.write_text(f"# plan token\n{name}={value}\n", encoding="utf-8")
+        path.chmod(mode)
+        return path
+
     def profile(self, root, **extra):
-        return validate_profile({**base_profile(root), "agent": "claude",
-                                 "token_env": "CLAUDE_CODE_OAUTH_TOKEN", **extra}, root)
+        fields = {**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                  "token_file": str(self.token_file(root))}
+        fields.update(extra)
+        return validate_profile(fields, root)
 
     def test_claude_runs_headless_with_the_task_on_stdin(self):
         from runner import harnesses
@@ -1315,28 +1331,51 @@ class ClaudeHarnessTests(unittest.TestCase):
             validate_profile({**base_profile(self.root()), "agent": "claude",
                               "token_env": "not a name"}, self.root())
 
-    def test_the_token_is_kept_out_of_logs_and_the_run_record(self):
-        from unittest.mock import patch
-        profile = self.profile(self.root())
-        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "plan-secret-value"}):
-            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", hermes_coding._secret_names(profile))
-            self.assertNotIn("plan-secret-value", hermes_coding._redact("got plan-secret-value", profile))
+    def test_the_token_is_kept_out_of_logs(self):
+        root = self.root()
+        profile = self.profile(root)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", hermes_coding._secret_names(profile))
+        self.assertNotIn("plan-secret-value", hermes_coding._redact("got plan-secret-value", profile))
 
-    def test_the_container_is_given_the_token_by_name_only(self):
-        """The argv carries the variable name; the value stays in the worker's environment."""
+    def test_a_claude_profile_needs_a_token_file(self):
+        with self.assertRaisesRegex(CodingError, "token_file"):
+            validate_profile({**base_profile(self.root()), "agent": "claude",
+                              "token_env": "CLAUDE_CODE_OAUTH_TOKEN"}, self.root())
+
+    def test_a_group_readable_token_file_is_refused(self):
+        root = self.root()
+        path = self.token_file(root, mode=0o640)
+        with self.assertRaisesRegex(CodingError, "chmod 600"):
+            validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                              "token_file": str(path)}, root)
+
+    def test_a_token_file_without_the_named_line_is_refused(self):
+        root = self.root()
+        path = self.token_file(root, name="SOME_OTHER_TOKEN")
+        with self.assertRaisesRegex(CodingError, "CLAUDE_CODE_OAUTH_TOKEN= line"):
+            validate_profile({**base_profile(root), "agent": "claude", "token_env": "CLAUDE_CODE_OAUTH_TOKEN",
+                              "token_file": str(path)}, root)
+
+    def test_the_container_reads_the_token_from_a_private_env_file(self):
+        """The engine reads a 0600 file: the value is in neither the runner's environment nor the argv."""
         root = self.root()
         profile = self.profile(root)
         argvs = root / "argv.jsonl"
+        envfile = root / "envfile.json"
         engine = root / "engine"
         engine.write_text("#!" + sys.executable + f"""
-import json, sys
+import json, os, sys
 from pathlib import Path
 a = sys.argv[1:]
 if a[0] != 'run': sys.exit(0)
 if '--name' not in a:
     print(json.dumps([False for _ in json.load(sys.stdin)]))
     sys.exit(0)
-Path({str(argvs)!r}).open('a').write(json.dumps(a)+"\\n")
+seen = dict(argv=a)
+if '--env-file' in a:
+    path = a[a.index('--env-file') + 1]
+    seen['envfile'] = dict(mode=oct(os.stat(path).st_mode & 0o777), content=Path(path).read_text())
+Path({str(argvs)!r}).open('a').write(json.dumps(seen)+"\\n")
 stage = a[a.index('--name')+1].rsplit('-',1)[1]
 if stage == 'agent':
     sys.stdin.read()
@@ -1351,12 +1390,18 @@ if stage == 'rubric': print({RUBRIC!r})
         job = dict(run_id="run", attempt=1, lease_id="claim", instruction="Do the thing", brief="b",
                    feedback="", previous=None)
         from unittest.mock import patch
-        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "plan-secret-value"}):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
             coding_artifact(dict(profile, container_engine=str(engine)), job, None)
         started = [json.loads(line) for line in argvs.read_text().splitlines()]
-        flat = " ".join(" ".join(argv) for argv in started)
-        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", flat)
-        self.assertNotIn("plan-secret-value", flat)  # the name travels, the value does not
+        flat = " ".join(" ".join(seen["argv"]) for seen in started)
+        self.assertIn("--env-file", flat)
+        self.assertNotIn("plan-secret-value", flat)
+        self.assertNotIn("--env CLAUDE_CODE_OAUTH_TOKEN", flat)
+        carried = [seen["envfile"] for seen in started if "envfile" in seen]
+        self.assertTrue(carried, started)
+        self.assertEqual(carried[0]["mode"], "0o600")
+        self.assertEqual(carried[0]["content"], "CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n")
 
 
 class BenchTests(unittest.TestCase):
