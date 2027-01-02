@@ -315,6 +315,51 @@ class HardeningTests(unittest.TestCase):
         self.assertIn("the runner exited 1 on this tree; dropped rather than counted",
                       result["metrics"]["rejected_reasons"])
 
+    def test_a_leader_that_drops_a_blind_kill_fails_even_with_a_gain(self):
+        # Retention is the only thing that can fail here: the gain is 25 points, and the leader
+        # loses the one held-out mutant the blind proposal caught.
+        self.config["mutant_count"] = 8
+        self.config["proposals"] = [
+            [SIMPLE, "self.assertEqual(subject.fare(2), 0)"],
+            [SIMPLE, "self.assertEqual(subject.fare(11), 0)", "self.assertEqual(subject.fare(3), 0)",
+             "self.assertEqual(subject.fare(4), 0)", "self.assertEqual(subject.fare(5), 0)"],
+        ]
+        train = {"mutants": [{"line": 3, "after": "        return 11"},
+                             {"line": 3, "after": "        return 12"},
+                             {"line": 2, "after": "    if n < 4:"},
+                             {"line": 2, "after": "    if n < 7:"}]}
+        heldout = {"mutants": [{"line": 3, "after": "        return 2"},
+                               {"line": 3, "after": "        return 3"},
+                               {"line": 3, "after": "        return 4"},
+                               {"line": 2, "after": "    if n < 8:"}]}
+        self.ctx.model.side_effect = [train, heldout]
+
+        def simulate(root, argv, timeout):
+            count = int(argv[4])
+            source = (root / "fares.py").read_text()
+            if argv[5] == h._TEST:
+                suite = (root / "test_fares.py").read_text()
+                killed = any(
+                    marker in suite and text in source for marker, text in (
+                        ("fare(2), 0", "return 2"), ("fare(3), 0", "return 3"),
+                        ("fare(11), 0", "return 11"),
+                        ("fare(4), 0", "return 4"), ("fare(5), 0", "if n < 5"))
+                )
+                row = dict(count=1, runtime=.01, skipped=0, errors=0, failures=int(killed))
+            else:
+                row = [source]
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([row] * count))
+
+        self.ctx.execute.side_effect = simulate
+        result = h.run(self.config, self.ctx)
+        kills = result["metrics"]["heldout_kills"]
+        self.assertEqual(len(kills["one_shot"]), 1)
+        self.assertGreaterEqual(result["metrics"]["heldout_gain"], 0.10)
+        self.assertTrue(set(kills["one_shot"]) - set(kills["leader"]))
+        self.assertEqual(result["metrics"]["new_regressions"], ["past"])
+        self.assertFalse(result["passed"])
+        self.assertIsNone(result["winner"])
+
     def test_a_mutation_that_does_not_change_the_source_is_refused(self):
         with self.assertRaisesRegex(ValueError, "does not change the source"):
             h._mutant("fares.py", SOURCE, {"line": 3, "after": "        return 0"}, {2, 3, 4}, "model")
