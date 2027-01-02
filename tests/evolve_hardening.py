@@ -183,11 +183,90 @@ class HardeningTests(unittest.TestCase):
     def test_seeded_ast_generation_filters_duplicates_and_reserves_small_holdout(self):
         path = self.config["module"]
         config = dict(self.config, generation="ast", mutant_count=50)
-        corpus, _ = h._corpus(config, self.ctx, self.ctx.root, SOURCE, "fares", ["fare"], {2, 3, 4}, 2)
+        corpus, _, rejected = h._corpus(config, self.ctx, self.ctx.root, SOURCE, "fares", ["fare"], {2, 3, 4}, 2)
         self.assertEqual({row["split"] for row in corpus}, {"train", "heldout"})
         self.assertEqual(len({row["id"] for row in corpus}), len(corpus))
         self.assertEqual((self.ctx.root / path).read_text(), SOURCE)
         self.ctx.model.assert_not_called()
+
+    def test_the_corpus_is_built_from_survivors_and_records_why(self):
+        # The incumbent suite already catches one mutation. It must not enter the corpus, or
+        # every arm scores against mutants that are already dead and the gain is always zero.
+        self.config["mutant_count"] = 4
+        train = {"mutants": [{"line": 3, "after": "        return 11"},
+                             {"line": 2, "after": "    if n < 4:"}]}
+        heldout = {"mutants": [{"line": 3, "after": "        return 2"},
+                               {"line": 2, "after": "    if n < 7:"}]}
+        self.ctx.model.side_effect = [train, heldout, {"assertions": [SIMPLE]},
+                                      {"assertions": [SIMPLE]}, {"assertions": [SIMPLE, HARD]}]
+
+        def simulate(root, argv, timeout):
+            count = int(argv[4])
+            source = (root / "fares.py").read_text()
+            if argv[5] == h._TEST:
+                row = dict(count=1, runtime=.01, skipped=0, errors=0, failures=int("< 4" in source))
+            else:
+                row = [source]
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([row] * count))
+
+        self.ctx.execute.side_effect = simulate
+        result = h.run(self.config, self.ctx)
+        kept = json.loads(self.ctx.resolve("mutants.json").read_text())
+        rejected = json.loads(self.ctx.resolve("rejected.json").read_text())
+        self.assertEqual(len(kept), 3)
+        self.assertNotIn("    if n < 4:", [m["after"] for m in kept])
+        self.assertEqual([(r["after"], r["status"], r["reason"]) for r in rejected],
+                         [("    if n < 4:", "killed", "the incumbent suite already kills it")])
+        self.assertEqual(result["metrics"]["rejected_mutants"], 1)
+        self.assertEqual(result["metrics"]["corpus"], "survivors of the incumbent suite")
+
+    def test_an_invalid_mutant_records_its_reason(self):
+        self.config["mutant_count"] = 4
+        train = {"mutants": [{"line": 3, "after": "        return 11"},
+                             {"line": 2, "after": "    if n < 4:"}]}
+        heldout = {"mutants": [{"line": 3, "after": "        return 2"},
+                               {"line": 2, "after": "    if n < 7:"}]}
+        self.ctx.model.side_effect = [train, heldout, {"assertions": [SIMPLE]},
+                                      {"assertions": [SIMPLE]}, {"assertions": [SIMPLE, HARD]}]
+
+        def simulate(root, argv, timeout):
+            count = int(argv[4])
+            source = (root / "fares.py").read_text()
+            if argv[5] == h._TEST:
+                broken = "return 11" in source
+                row = dict(count=1, runtime=.01, skipped=0, errors=int(broken), failures=0)
+            else:
+                row = [source]
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps([row] * count))
+
+        self.ctx.execute.side_effect = simulate
+        result = h.run(self.config, self.ctx)
+        rejected = json.loads(self.ctx.resolve("rejected.json").read_text())
+        self.assertEqual([(r["status"], r["reason"]) for r in rejected],
+                         [("invalid", "the suite raised instead of asserting")])
+        self.assertIn("the suite raised instead of asserting", result["metrics"]["rejected_reasons"])
+
+    def test_a_mutation_that_does_not_change_the_source_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "does not change the source"):
+            h._mutant("fares.py", SOURCE, {"line": 3, "after": "        return 0"}, {2, 3, 4}, "model")
+        self.assertEqual(h._mutant("fares.py", SOURCE, {"line": 3, "after": "        return 1"},
+                                   {2, 3, 4}, "model")["after"], "        return 1")
+
+    def test_the_driver_can_run_a_test_file_that_imports_its_sibling(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "tests").mkdir()
+            (root / "tests" / "helper.py").write_text("VALUE = 7\n")
+            (root / "tests" / "test_sibling.py").write_text(
+                "import unittest\nfrom helper import VALUE\n\n\n"
+                "class T(unittest.TestCase):\n    def test_value(self):\n"
+                "        self.assertEqual(VALUE, 7)\n")
+            result = subprocess.run([sys.executable, "-B", "-c", h._TEST,
+                                     str(root / "tests" / "test_sibling.py")],
+                                    cwd=str(root), capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            row = json.loads(result.stdout.splitlines()[-1])
+            self.assertEqual((row["count"], row["errors"], row["failures"]), (1, 0, 0))
 
     @unittest.skipUnless(os.getenv("FLYWHEEL_HARDENING_IMAGE"), "set FLYWHEEL_HARDENING_IMAGE to run Docker replay")
     def test_real_lesson_regression_in_pinned_guest(self):

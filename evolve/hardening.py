@@ -149,6 +149,8 @@ def _mutant(path, source, edit, allowed_lines, method):
     if before[:len(before) - len(before.lstrip())] != after[:len(after) - len(after.lstrip())]:
         raise ValueError("do not move a mutation out of its block")
     changed = _replace(source, line, after)
+    if changed == source:
+        raise ValueError("mutation does not change the source")
     tree = ast.parse(changed)
     if method == "model":
         # Do not let a replacement introduce new imports, execution hooks,
@@ -171,8 +173,13 @@ def _mutant(path, source, edit, allowed_lines, method):
 # This driver runs in the pinned image, not on the host. Repeats use new Python
 # processes. An infrastructure error or a collection failure is never a kill.
 _TEST = """
-import importlib.util, json, sys, time, unittest
+import importlib.util, json, os, sys, time, unittest
 start = time.monotonic()
+# A test file in tests/ often imports a sibling module from tests/. The repository root is the
+# working directory, so without this every such file errors and is counted invalid.
+here = os.path.dirname(os.path.abspath(sys.argv[1]))
+if here not in sys.path:
+    sys.path.insert(0, here)
 spec = importlib.util.spec_from_file_location("flywheel_target_tests", sys.argv[1])
 module = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = module
@@ -295,32 +302,53 @@ def _corpus(config, ctx, root, source, module, allowed, lines, timeout):
             corpus.append(dict(mutation, split=split))
             count -= 1
         target.write_text(source, encoding="utf-8")
-    # A small module may exhaust all AST edits before filling the requested
-    # half. Reserve a fresh random subset before any search scores are read.
-    if method == "ast" and len(corpus) >= 2 and len(corpus) < requested:
-        random.Random(f"reserve/{seed}").shuffle(corpus)
-        for index, mutation in enumerate(corpus):
-            mutation["split"] = "train" if index % 2 == 0 else "heldout"
+    # The incumbent suite defines the corpus. A mutant it already kills says nothing about an
+    # added test, and a corpus full of them sits at a ceiling: every arm scores the same and the
+    # gain is always zero. Drop the killed and the invalid, and split what survives.
+    survivors, rejected = [], []
+    for mutation in corpus:
+        target.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
+        status, _, reason = _outcome(ctx, root, config["program"], 3, timeout)
+        if status == "clean":
+            survivors.append(mutation)
+        else:
+            reason = "the incumbent suite already kills it" if status == "killed" else reason
+            rejected.append(dict(mutation, status=status, reason=reason))
+    target.write_text(source, encoding="utf-8")
+    corpus = survivors
+    random.Random(f"reserve/{seed}").shuffle(corpus)
+    for index, mutation in enumerate(corpus):
+        mutation["split"] = "train" if index % 2 == 0 else "heldout"
     if {m["split"] for m in corpus} != {"train", "heldout"}:
-        raise ValueError("need at least two distinguishable mutants. Add probes or choose more functions")
+        raise ValueError("need at least two distinguishable mutants that survive the incumbent suite. "
+                         "Add probes or choose more functions")
     (ctx.output / "mutants.json").write_text(json.dumps(corpus, indent=2) + "\n", encoding="utf-8")
-    return corpus, attempts
+    (ctx.output / "rejected.json").write_text(json.dumps(rejected, indent=2) + "\n", encoding="utf-8")
+    return corpus, attempts, rejected
 
 
 def _outcome(ctx, root, program, count, timeout):
+    """The suite's verdict on one tree, with the reason when it could not run at all."""
     rows = _repeat(ctx, root, count, timeout, _TEST, program)
-    if not rows or any(
-        not isinstance(r, dict) or type(r.get("runtime")) not in (int, float)
-        or not 0 <= r["runtime"] <= timeout
-        or any(type(r.get(k)) is not int or r[k] < 0 for k in ("count", "skipped", "errors", "failures"))
-        or r["errors"] or r["skipped"] >= r["count"]
-        for r in rows
-    ):
-        return "invalid", None
-    times = [r["runtime"] for r in rows]
-    if not any(r["failures"] for r in rows):
-        return "clean", median(times)
-    return ("killed" if sum(bool(r["failures"]) for r in rows) > count // 2 else "survived"), median(times)
+    if not rows:
+        return "invalid", None, "the suite did not run to completion"
+    for row in rows:
+        if not isinstance(row, dict):
+            return "invalid", None, "the suite printed no result"
+        if type(row.get("runtime")) not in (int, float) or not 0 <= row["runtime"] <= timeout:
+            return "invalid", None, "the suite reported an impossible runtime"
+        if any(type(row.get(k)) is not int or row[k] < 0 for k in ("count", "skipped", "errors", "failures")):
+            return "invalid", None, "the suite reported an impossible count"
+        if row["errors"]:
+            return "invalid", None, "the suite raised instead of asserting"
+        if row["skipped"] >= row["count"]:
+            return "invalid", None, "every test was skipped"
+    times = [row["runtime"] for row in rows]
+    if not any(row["failures"] for row in rows):
+        return "clean", median(times), ""
+    if sum(bool(row["failures"]) for row in rows) > count // 2:
+        return "killed", median(times), ""
+    return "survived", median(times), ""
 
 
 def _score(ctx, root, config, corpus, source, timeout):
@@ -329,7 +357,7 @@ def _score(ctx, root, config, corpus, source, timeout):
     try:
         for mutation in corpus:
             module.write_text(_replace(source, mutation["line"], mutation["after"]), encoding="utf-8")
-            status, _ = _outcome(ctx, root, config["program"], 3, timeout)
+            status, _, _ = _outcome(ctx, root, config["program"], 3, timeout)
             observations[mutation["id"]] = status
             if status == "killed":
                 kills.append(mutation["id"])
@@ -395,7 +423,7 @@ def run(config: dict, ctx) -> dict:
         shutil.copytree(ctx.root, root, symlinks=True)
         if _outcome(ctx, root, program, 5, timeout)[0] != "clean":
             raise ValueError("original test suite failed its five-run clean gate")
-        corpus, attempted = _corpus(config, ctx, root, source, module, allowed, lines, timeout)
+        corpus, attempted, rejected = _corpus(config, ctx, root, source, module, allowed, lines, timeout)
         train, heldout = ([m for m in corpus if m["split"] == split] for split in ("train", "heldout"))
         initial, observations = _score(ctx, root, config, train, source, timeout)
         parent, best_kills, runtime = seed, initial, float("inf")
@@ -432,7 +460,7 @@ def run(config: dict, ctx) -> dict:
                 row["error"] = str(error)
             else:
                 (root / program).write_text(candidate, encoding="utf-8")
-                gate, seconds = _outcome(ctx, root, program, 5, timeout)
+                gate, seconds, _ = _outcome(ctx, root, program, 5, timeout)
                 if gate != "clean":
                     row["error"] = "failed clean gate"
                 else:
@@ -463,7 +491,10 @@ def run(config: dict, ctx) -> dict:
         return {
             "passed": passed, "winner": parent if passed else None,
             "metrics": {
-                "attempted_mutants": attempted, "train_count": len(train), "heldout_count": len(heldout),
+                "attempted_mutants": attempted, "rejected_mutants": len(rejected),
+                "rejected_reasons": sorted({r["reason"] for r in rejected if r["reason"]}),
+                "corpus": "survivors of the incumbent suite",
+                "train_count": len(train), "heldout_count": len(heldout),
                 "original_train_kills": initial, "leader_train_kills": best_kills, "heldout_kills": scores,
                 "heldout_outcomes": outcomes, "heldout_gain": delta, "new_regressions": found,
                 "regressions": checked,
