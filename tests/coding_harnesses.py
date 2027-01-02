@@ -1322,14 +1322,25 @@ class ClaudeHarnessTests(unittest.TestCase):
         self.assertEqual(spec["argv"][spec["argv"].index("--model") + 1], "{model}")
         self.assertEqual(harnesses.guest_mode(self.profile(self.root())), "native")
 
-    def test_a_claude_profile_must_name_the_token_variable(self):
-        with self.assertRaisesRegex(CodingError, "token_env"):
-            validate_profile({**base_profile(self.root()), "agent": "claude"}, self.root())
+    def test_the_credential_name_is_pinned_to_the_plan_token(self):
+        """A profile naming another variable is a different credential, and reads as a dead token."""
+        root = self.root()
+        path = self.token_file(root)
+        profile = validate_profile({**base_profile(root), "agent": "claude", "token_file": str(path)}, root)
+        self.assertEqual(profile["token_env"], "CLAUDE_CODE_OAUTH_TOKEN")
+        for other in ("ANTHROPIC_API_KEY", "CLAUDE_TOKEN", "GH_TOKEN"):
+            with self.assertRaisesRegex(CodingError, "CLAUDE_CODE_OAUTH_TOKEN"):
+                validate_profile({**base_profile(root), "agent": "claude", "token_env": other,
+                                  "token_file": str(path)}, root)
 
-    def test_a_token_variable_name_that_is_not_a_name_is_refused(self):
-        with self.assertRaisesRegex(CodingError, "token environment"):
-            validate_profile({**base_profile(self.root()), "agent": "claude",
-                              "token_env": "not a name"}, self.root())
+    def test_an_exported_line_reads_as_the_variable_it_names(self):
+        root = self.root()
+        path = root / "exported.env"
+        path.write_text("export CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n", encoding="utf-8")
+        path.chmod(0o600)
+        profile = validate_profile({**base_profile(root), "agent": "claude", "token_file": str(path)}, root)
+        self.assertEqual(profile["token_env"], "CLAUDE_CODE_OAUTH_TOKEN")
+        self.assertEqual(hermes_coding.token_values(path)["CLAUDE_CODE_OAUTH_TOKEN"], "plan-secret-value")
 
     def test_the_token_is_kept_out_of_logs(self):
         root = self.root()
@@ -1408,7 +1419,10 @@ if stage == 'rubric': print({RUBRIC!r})
         carried = [seen["envfile"] for seen in started if "envfile" in seen]
         self.assertTrue(carried, started)
         self.assertEqual(carried[0]["mode"], "0o600")
+        # One line, and the name is the plan token's, not whatever the profile might have said.
         self.assertEqual(carried[0]["content"], "CLAUDE_CODE_OAUTH_TOKEN=plan-secret-value\n")
+        self.assertEqual([line.split("=")[0] for line in carried[0]["content"].splitlines()],
+                         ["CLAUDE_CODE_OAUTH_TOKEN"])
 
 
 class BenchTests(unittest.TestCase):

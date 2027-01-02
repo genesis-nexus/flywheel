@@ -233,6 +233,12 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Install the independent check under /opt in the verifier image")
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
+    if p.get("agent") == harnesses.CLAUDE:
+        # One credential name, not whatever the profile says: any other name is a different credential
+        # (ANTHROPIC_API_KEY, say) and reproduces a 401 that reads as a dead token.
+        p.setdefault("token_env", CLAUDE_TOKEN_ENV)
+        if p["token_env"] != CLAUDE_TOKEN_ENV:
+            raise CodingError(f"The Claude harness reads {CLAUDE_TOKEN_ENV}; token_env cannot name another variable")
     if p.get("token_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["token_env"]):
         raise CodingError("Invalid token environment variable")
     if p.get("token_file"):
@@ -255,11 +261,8 @@ def validate_profile(value, base_dir, personal=None):
                 raise CodingError(f"token_file {source} has an empty {p['token_env']}= value")
         p["token_file"] = str(source.resolve())
     harnesses.validate(p)
-    if p.get("agent") == harnesses.CLAUDE:
-        if not p.get("token_env"):
-            raise CodingError("Claude needs token_env naming the variable that holds the plan token")
-        if not p.get("token_file"):
-            raise CodingError("Claude needs token_file: a 0600 file holding " + p["token_env"] + "=<plan token>")
+    if p.get("agent") == harnesses.CLAUDE and not p.get("token_file"):
+        raise CodingError("Claude needs token_file: a 0600 file holding " + p["token_env"] + "=<plan token>")
     effort = p.get("reasoning_effort")
     if effort is not None:
         # Left out, no request carries an effort and every harness behaves as it does today.
@@ -785,11 +788,21 @@ def _drain_session_summary(stream, telemetry, summary):
                     pass
 
 
+CLAUDE_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+
+
 def token_values(path):
-    """The NAME=value pairs in a token file, skipping blank lines and comments."""
+    """The NAME=value pairs in a token file, skipping blank lines and comments.
+
+    A leading `export ` is stripped, so a line copied straight out of a shell profile still reads as the
+    variable it names.
+    """
     values = {}
     for line in Path(path).read_text(encoding="utf-8").splitlines():
-        key, sep, value = line.strip().partition("=")
+        line = line.strip()
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, sep, value = line.partition("=")
         if sep and key.strip() and not key.strip().startswith("#"):
             values[key.strip()] = value.strip()
     return values

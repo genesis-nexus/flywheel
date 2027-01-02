@@ -105,8 +105,14 @@ Wiring the token, once, on the host: the only credential is the `CLAUDE_CODE_OAU
 to the profile's `token_file` as one line, owner-readable only:
 
 ```sh
-( umask 077; grep '^CLAUDE_CODE_OAUTH_TOKEN=' ~/.bashrc > ~/.config/flywheel/claude.env )
+( umask 077; awk -F= '/^(export )?CLAUDE_CODE_OAUTH_TOKEN=/{sub(/^export /,""); print; exit}' ~/.bashrc \
+    > ~/.config/flywheel/claude.env )
 ```
+
+The reader strips a leading `export ` too, so a line copied straight out of a shell profile still reads as
+the variable it names. The name itself is not configurable: `token_env` defaults to
+`CLAUDE_CODE_OAUTH_TOKEN` for this agent and any other name is refused, because a different name is a
+different credential and reproduces a 401 that reads as a dead token.
 
 Set no `ANTHROPIC_API_KEY` in that file or in the container, and never pass the seat bearer: the
 64-character file a seat adapter keeps (for example `~/claude-seat/token`) is that adapter's own HTTP
