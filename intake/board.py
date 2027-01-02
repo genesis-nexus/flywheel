@@ -56,7 +56,9 @@ def cards(c, user):
                json_array_length(r.snapshot,'$.workflow.steps') steps,
                json_extract(r.snapshot,'$.spent_cents') accounted,
                CASE WHEN json_extract(r.snapshot,'$.artifacts[#-1].attempt')=json_extract(r.snapshot,'$.attempt')
-                 THEN json_extract(r.snapshot,'$.artifacts[#-1].artifact.tests_passed') END verified,
+                 THEN CASE WHEN json_extract(r.snapshot,'$.artifacts[#-1].artifact.tests_passed')=1
+                            OR json_extract(r.snapshot,'$.artifacts[#-1].artifact.patch_verified')=1
+                            THEN 1 ELSE 0 END END verified,
                o.pr_number,
                json_extract(r.snapshot,'$.workflow.steps[' || json_extract(r.snapshot,'$.cursor') || '].name') step
         FROM intake_dispatch d
