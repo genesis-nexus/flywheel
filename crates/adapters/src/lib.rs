@@ -157,6 +157,7 @@ fn demo(j: &Job) -> Artifact {
     Artifact {
         verification_id: None,
         tests_passed: None,
+        patch_verified: None,
         repository: None,
         label: format!("Review brief · attempt {}", j.attempt),
         body,
@@ -297,6 +298,7 @@ where
                     Artifact {
                         verification_id: None,
                         tests_passed: None,
+                        patch_verified: None,
                         repository: None,
                         label: format!("Agent output · attempt {}", j.attempt),
                         body,
@@ -418,6 +420,7 @@ mod repository_tests {
         let mut a = Artifact {
             verification_id: None,
             tests_passed: None,
+            patch_verified: None,
             repository: Some("Acme/Widgets".into()),
             url: Some("https://github.com/acme/widgets/pull/7/files?diff=split".into()),
             label: "PR".into(),
