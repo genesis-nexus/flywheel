@@ -29,6 +29,7 @@ from .sessions import Conflict, LeaseExpired, WorkerSession, db, event
 PATCH_LIMIT = 24_000
 PATCH_WARNING = 18_000
 PATCH_POLL_SECONDS = 15
+REVIEW_SECONDS = 300
 REPAIR_LIMIT = 2  # the most repair turns a profile may ask for
 REPAIR_MIN_SECONDS = 60  # a repair turn is not started with less agent time than this
 # Held back from a repair turn for the patch, verify and rubric stages that follow it. The worker lease ends
@@ -241,6 +242,9 @@ def validate_profile(value, base_dir, personal=None):
         p["reasoning_effort"] = effort.strip().lower()
     if type(p.setdefault("lessons", False)) is not bool:
         raise CodingError("lessons must be true or false")
+    review = p.setdefault("review_seconds", REVIEW_SECONDS)
+    if type(review) is not int or not 55 <= review <= 900:
+        raise CodingError("review_seconds must be a whole number from 55 to 900")
     repairs = p.setdefault("repair_attempts", 1)
     if type(repairs) is not int or not 0 <= repairs <= REPAIR_LIMIT:
         raise CodingError(f"repair_attempts must be a whole number from 0 to {REPAIR_LIMIT}")

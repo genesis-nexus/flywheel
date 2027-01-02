@@ -23,7 +23,7 @@ def pull_requests(base, repo, spec, headers, get):
                 details = get(endpoint,headers)
                 if ref(details) != (base_sha, head):
                     raise ValueError("PR changed during collection. Retry the source.")
-                if 0 < details["changed_files"] <= 50:
+                if 0 < details["changed_files"] <= 100:
                     rows = get(endpoint+"/files?per_page=100",headers)
                     complete = len(rows)==details["changed_files"]
                     size = 0
@@ -35,7 +35,7 @@ def pull_requests(base, repo, spec, headers, get):
                         size += len(patch.encode())
                         added = sum(x.startswith("+") for x in patch.splitlines())
                         removed = sum(x.startswith("-") for x in patch.splitlines())
-                        if size > 48000 or (added,removed) != (row["additions"],row["deletions"]):
+                        if size > 200000 or (added,removed) != (row["additions"],row["deletions"]):
                             complete = False
                             break
                         files.append({"filename":row["filename"],"patch":patch})

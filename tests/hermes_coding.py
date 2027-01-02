@@ -560,6 +560,13 @@ esac
         self.assertTrue(any("Repair turn 1 of 1" in e and "FAIL: test_value on turn 1" in e for e in events), events)
         self.assertEqual(events[-1], "Independent check passed")
 
+    def test_review_seconds_is_bounded(self):
+        self.assertEqual(load_profile(self.path)["review_seconds"], 300)
+        for value in (54, 901, True, "300", None):
+            self.path.write_text(json.dumps(dict(self.profile, review_seconds=value)))
+            with self.subTest(value), self.assertRaisesRegex(CodingError, "review_seconds"):
+                load_profile(self.path)
+
     def test_repair_attempts_is_bounded(self):
         self.assertEqual(load_profile(self.path)["repair_attempts"], 1)
         for value in (-1, 3, True, "1", None):
