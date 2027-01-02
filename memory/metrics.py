@@ -94,7 +94,12 @@ def update(owner,backend,operation,started,values,*,requested=None,index=None):
     except sqlite3.Error as exc:
         # A collector that is busy or broken must not delay or fail retrieval, but a dropped
         # increment must not be invisible either: silence is how a lost write looked like a pass.
-        logging.warning("Context metrics write dropped (%s)",type(exc).__name__)
+        # Only a contended journal is worth a warning. A collector that is absent or unopenable is
+        # an ordinary state, and it raises here too, so it stays at debug or every retrieval warns.
+        if getattr(exc,"sqlite_errorcode",0)&0xFF in (sqlite3.SQLITE_BUSY,sqlite3.SQLITE_LOCKED):
+            logging.warning("Context metrics write dropped (%s)",type(exc).__name__)
+        else:
+            logging.debug("Context metrics write unavailable",exc_info=False)
     except OSError:
         # No collector configured or reachable: nothing was meant to be written.
         logging.debug("Context metrics write unavailable",exc_info=False)

@@ -126,6 +126,15 @@ class Metrics(unittest.TestCase):
         r=metrics.report(self.journal,"alice",24)["operations"][0]
         self.assertEqual((r["calls"],r["hits"]),(1,1))
 
+    def test_an_unopenable_collector_stays_quiet(self):
+        # A missing collector path raises sqlite3.OperationalError, which is not an OSError, so
+        # separating the two does not keep it quiet on its own. It is an ordinary state and must
+        # not warn on every retrieval; only a contended journal does.
+        with patch.dict(os.environ,{metrics.ENV:str(self.root/"missing"/"journal")}):
+            with self.assertNoLogs(level="WARNING"):
+                for _ in range(2):
+                    with metrics.retrieval("alice","text","search") as m:m["hits"]=1
+
     def test_run_chart_counts_all_visible_runs_in_window(self):
         now = 2_000_000_123
         hour = now // 3600 * 3600
