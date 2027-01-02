@@ -477,6 +477,9 @@ def launch(args, parser):
             if coding.publisher and "webhook_secret_env" in coding.publisher.cfg:
                 fixture_env.pop(coding.publisher.cfg["webhook_secret_env"], None)
             fixture_env["FLYWHEEL_SHIM_TOKEN"] = runtime_env["FLYWHEEL_SHIM_TOKEN"]
+            token_env = (coding_profile or {}).get("token_env")
+            if token_env and token_env in os.environ:
+                fixture_env[token_env] = os.environ[token_env]
             start(command, **fixture_env)
         start(
             [str(binary), "hub"],

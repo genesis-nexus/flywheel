@@ -29,7 +29,8 @@ import re
 
 HERMES = "hermes"
 OPENCODE = "opencode"
-NAMES = (HERMES, "mini-swe-agent", "pi", OPENCODE, "freehand", "goose")
+CLAUDE = "claude"
+NAMES = (HERMES, "mini-swe-agent", "pi", OPENCODE, "freehand", "goose", CLAUDE)
 # The coding agent a profile runs when it does not name one. OpenCode is the default harness; Hermes stays
 # selectable and is the benchmark control. Switching back is this one line.
 DEFAULT_AGENT = OPENCODE
@@ -144,6 +145,20 @@ def _goose(profile):
                      "XDG_STATE_HOME": "{home}/goose/state"}, stdin="task")
 
 
+def _claude(profile):
+    """Claude Code on the operator's own Claude plan.
+
+    It reaches its provider directly instead of through the loopback shim, so it reports no token
+    meter rather than a meter of zeros. Auth is the plan token in the environment variable the
+    profile names in `token_env`; the runner forwards that variable by name only, so the value never
+    reaches the image, the run record or the telemetry log. `acceptEdits` lets it change the
+    checkout without a prompt; a task that needs shell commands would need a wider mode, which is
+    the operator's decision, not this adapter's.
+    """
+    return dict(argv=["claude", "-p", "--output-format", "json", "--permission-mode", "acceptEdits"],
+                stdin="task", meter=False)
+
+
 def _hermes(profile):
     """Hermes through the same meter. Used only for the benchmark control (profile "metered": true)."""
     return dict(argv=["hermes", "chat", "--quiet", "--query-file", "-", "--toolsets", profile.get("toolsets", "file"),
@@ -165,7 +180,7 @@ ACP_FILES = {
                                                          "platform_toolsets": {"acp": ["file"]}})},
 }
 ADAPTERS = {"mini-swe-agent": _mini, "pi": _pi, "opencode": _opencode, "freehand": _freehand, "goose": _goose,
-            HERMES: _hermes}
+            HERMES: _hermes, CLAUDE: _claude}
 # Default agent images. Build them with runner/images/<name>/Dockerfile and pin by digest.
 IMAGES = {name: f"flywheel-{name}:local" for name in NAMES}
 

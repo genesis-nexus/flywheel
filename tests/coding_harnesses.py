@@ -1245,6 +1245,79 @@ if stage == 'rubric': print({RUBRIC!r})
         self.assertEqual(Archive(archive_home(profile)).read(0), "pytest is the runner")
 
 
+class ClaudeHarnessTests(unittest.TestCase):
+    """Claude Code on the operator's own plan: no shim meter, and a token that is only ever named."""
+
+    def root(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, root, True)
+        return root
+
+    def profile(self, root, **extra):
+        return validate_profile({**base_profile(root), "agent": "claude",
+                                 "token_env": "CLAUDE_CODE_OAUTH_TOKEN", **extra}, root)
+
+    def test_claude_runs_headless_with_the_task_on_stdin(self):
+        from runner import harnesses
+        spec = harnesses.ADAPTERS["claude"](self.profile(self.root()))
+        self.assertEqual(spec["argv"][:2], ["claude", "-p"])
+        self.assertIn("--permission-mode", spec["argv"])
+        self.assertEqual(spec["stdin"], "task")
+        self.assertIs(spec["meter"], False)  # it reaches its provider directly, so there is no shim meter
+
+    def test_a_claude_profile_must_name_the_token_variable(self):
+        with self.assertRaisesRegex(CodingError, "token_env"):
+            validate_profile({**base_profile(self.root()), "agent": "claude"}, self.root())
+
+    def test_a_token_variable_name_that_is_not_a_name_is_refused(self):
+        with self.assertRaisesRegex(CodingError, "token environment"):
+            validate_profile({**base_profile(self.root()), "agent": "claude",
+                              "token_env": "not a name"}, self.root())
+
+    def test_the_token_is_kept_out_of_logs_and_the_run_record(self):
+        from unittest.mock import patch
+        profile = self.profile(self.root())
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "plan-secret-value"}):
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", hermes_coding._secret_names(profile))
+            self.assertNotIn("plan-secret-value", hermes_coding._redact("got plan-secret-value", profile))
+
+    def test_the_container_is_given_the_token_by_name_only(self):
+        """The argv carries the variable name; the value stays in the worker's environment."""
+        root = self.root()
+        profile = self.profile(root)
+        argvs = root / "argv.jsonl"
+        engine = root / "engine"
+        engine.write_text("#!" + sys.executable + f"""
+import json, sys
+from pathlib import Path
+a = sys.argv[1:]
+if a[0] != 'run': sys.exit(0)
+if '--name' not in a:
+    print(json.dumps([False for _ in json.load(sys.stdin)]))
+    sys.exit(0)
+Path({str(argvs)!r}).open('a').write(json.dumps(a)+"\\n")
+stage = a[a.index('--name')+1].rsplit('-',1)[1]
+if stage == 'agent':
+    sys.stdin.read()
+    Path({str(root/'workspace.patch')!r}).write_text({PATCH!r}, encoding='utf-8')
+    print('FLYWHEEL_HARNESS_RESULT ' + json.dumps(dict(exit_code=0, timed_out=False, error='', wall_seconds=1,
+        meter=dict(requests=0, errors=0, prompt_tokens=0, completion_tokens=0, cached_tokens=0, model_seconds=0))))
+if stage in ('diff','measure'): sys.stdout.buffer.write(Path({str(root/'workspace.patch')!r}).read_bytes())
+if stage == 'verify': Path({str(root/'verified')!r}).touch()
+if stage == 'rubric': print({RUBRIC!r})
+""")
+        engine.chmod(0o755)
+        job = dict(run_id="run", attempt=1, lease_id="claim", instruction="Do the thing", brief="b",
+                   feedback="", previous=None)
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "plan-secret-value"}):
+            coding_artifact(dict(profile, container_engine=str(engine)), job, None)
+        started = [json.loads(line) for line in argvs.read_text().splitlines()]
+        flat = " ".join(" ".join(argv) for argv in started)
+        self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", flat)
+        self.assertNotIn("plan-secret-value", flat)  # the name travels, the value does not
+
+
 class BenchTests(unittest.TestCase):
     def test_starter_tasks_are_valid_offline(self):
         self.assertEqual(bench.check_tasks(), [])

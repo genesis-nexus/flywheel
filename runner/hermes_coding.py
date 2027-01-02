@@ -196,7 +196,7 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Choose one of the coding agents: " + ", ".join(harnesses.NAMES))
     if personal is not None:
         provider, owner, model = personal
-        for key in ("network", "key_env", "base_url"):
+        for key in ("network", "key_env", "base_url", "token_env"):
             p.pop(key, None)
         p.update(subscription={"provider":provider, "owner":owner}, model=model)
     if "subscription" in p:
@@ -233,7 +233,11 @@ def validate_profile(value, base_dir, personal=None):
         raise CodingError("Install the independent check under /opt in the verifier image")
     if p.get("key_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["key_env"]):
         raise CodingError("Invalid model key environment variable")
+    if p.get("token_env") and not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", p["token_env"]):
+        raise CodingError("Invalid token environment variable")
     harnesses.validate(p)
+    if p.get("agent") == harnesses.CLAUDE and not p.get("token_env"):
+        raise CodingError("Claude needs token_env naming the variable that holds the plan token")
     effort = p.get("reasoning_effort")
     if effort is not None:
         # Left out, no request carries an effort and every harness behaves as it does today.
@@ -763,7 +767,7 @@ def _secret_names(profile):
     """Environment variables whose values must never reach a log: the model key and the Copilot token."""
     from . import harnesses
     copilot = harnesses.native_copilot(profile) or {}
-    names = [profile.get("key_env"), copilot.get("token_env")]
+    names = [profile.get("key_env"), copilot.get("token_env"), profile.get("token_env")]
     return [name for name in names if name]
 
 
@@ -969,6 +973,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
     copilot = harnesses.native_copilot(profile) or {}
     # The volume holding a device-login credential is the normal case; a bare token is the fallback for a
     # container with no persistent home. Only the fallback needs a variable in the runner's environment.
+    plan_token = profile.get("token_env")
+    if plan_token and not env.get(plan_token):
+        raise CodingError(f"{plan_token} is not set, so the agent cannot authenticate with its own plan")
     copilot_token = None if copilot.get("auth_volume") else copilot.get("token_env")
     if copilot_token and not env.get(copilot_token):
         raise CodingError(f"{copilot_token} is not set, so OpenCode cannot reach GitHub Copilot. Sign in once with "
@@ -1211,6 +1218,9 @@ def _coding_run(profile, job, session, metrics, phase, tail):
                 # Named only: the container inherits the value from the runner's environment, so it is never
                 # written to the image, the generated config, the run record or the telemetry log.
                 extra += ["--env", copilot_token]
+            if plan_token:
+                # Same rule for a plan token: the name travels, the value stays in the worker's environment.
+                extra += ["--env", plan_token]
             # What earlier runs on this repository learned, read-only: a run reads it, never writes it.
             extra += lessons.mount(profile)
             harness = None
